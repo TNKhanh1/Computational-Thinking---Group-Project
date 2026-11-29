@@ -48,7 +48,10 @@ from smartschedule.core.models import (
 )
 from smartschedule.nlp.chat_brain import (
     get_chat_brain_status,
+    save_deepseek_api_key_to_env,
     save_gemini_api_key_to_env,
+    save_llm_provider_to_env,
+    verify_deepseek_api_key,
     verify_gemini_api_key,
 )
 from smartschedule.nlp.parser_controller import parse_natural_language_task
@@ -806,10 +809,18 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
             else None
         )
         api_key_override = str(enriched_payload.get("gemini_api_key") or "").strip() or None
+        deepseek_key_override = str(enriched_payload.get("deepseek_api_key") or "").strip() or None
+        provider_override = str(enriched_payload.get("llm_provider") or "").strip() or None
         llm_active = (
             not enriched_payload.get("attachments")
             and mode_hint.upper() in ("", "AUTO")
-            and bool(get_chat_brain_status(api_key_override=api_key_override).get("llm_active"))
+            and bool(
+                get_chat_brain_status(
+                    api_key_override=api_key_override,
+                    deepseek_api_key_override=deepseek_key_override,
+                    provider_override=provider_override,
+                ).get("llm_active")
+            )
         )
         if not llm_active and is_disruption_intent(prompt_str, mode_hint=mode_hint, pending_draft=pending_draft):
             return handle_disruption_chat_turn(enriched_payload)
@@ -822,16 +833,38 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
 
 @app.get("/api/chat/status")
 def api_chat_status():
-    """Return active AI engine status (Gemini LLM vs offline deterministic fallback)."""
+    """Return active AI engine status (Gemini / DeepSeek LLM vs offline deterministic fallback)."""
     return get_chat_brain_status()
 
 
 @app.post("/api/chat/config")
 def api_chat_config(payload: Dict[str, Any] = Body(...)):
-    """Save or clear `GEMINI_API_KEY` in `environments/.env`, verify it live, and return status."""
-    key = str(payload.get("gemini_api_key") or "").strip()
+    """Save or clear `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` in `environments/.env`, verify live, and return status."""
+    provider = str(payload.get("provider") or "").strip().lower()
+    has_ds_field = "deepseek_api_key" in payload
+    has_gem_field = "gemini_api_key" in payload
+
+    if provider == "deepseek" or (has_ds_field and not has_gem_field):
+        key = str(payload.get("deepseek_api_key") if has_ds_field else payload.get("api_key") or "").strip()
+        save_deepseek_api_key_to_env(key)
+        if not key:
+            save_llm_provider_to_env("auto")
+        status = get_chat_brain_status(provider_override="deepseek" if key else None)
+        if key:
+            check = verify_deepseek_api_key(key)
+            status.update(check)
+            if check.get("key_valid") is False:
+                status["llm_active"] = False
+                status["provider"] = "offline"
+        else:
+            status.update({"key_valid": None, "error_code": None, "error_vi": None})
+        return status
+
+    key = str(payload.get("gemini_api_key") if has_gem_field else payload.get("api_key") or "").strip()
     save_gemini_api_key_to_env(key)
-    status = get_chat_brain_status()
+    if not key:
+        save_llm_provider_to_env("auto")
+    status = get_chat_brain_status(provider_override="gemini" if key else None)
     if key:
         check = verify_gemini_api_key(key)
         status.update(check)

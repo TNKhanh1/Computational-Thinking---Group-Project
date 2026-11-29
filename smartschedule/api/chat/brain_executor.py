@@ -166,11 +166,12 @@ def execute_brain_plan(
         payload=payload,
     )
     if out is not None:
+        provider_mode = str(meta.get("provider") or "gemini").strip().lower()
         out.setdefault(
             "chat_engine",
             {
-                "mode": "gemini",
-                "model": str(meta.get("model_used") or "gemini-flash"),
+                "mode": provider_mode,
+                "model": str(meta.get("model_used") or ("deepseek-chat" if provider_mode == "deepseek" else "gemini-flash")),
                 "parse_ms": float(meta.get("parse_ms") or 0.0),
                 "error_code": None,
                 "error_vi": None,

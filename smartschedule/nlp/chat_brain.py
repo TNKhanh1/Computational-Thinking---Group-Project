@@ -51,6 +51,8 @@ _DEPRECATED_BRAIN_MODELS = {
     "gemini-3-flash-preview",
 }
 _UNAVAILABLE_BRAIN_MODELS: set[str] = set()
+_DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 _ENV_TARGET_PATH = _REPO_ROOT / "environments" / ".env"
 
 
@@ -215,59 +217,143 @@ def _resolve_active_model(env_key: str) -> str:
     return candidates[0] if candidates else ("gemini-3.5-flash" if env_key else "")
 
 
-def get_chat_brain_status(api_key_override: Optional[str] = None) -> Dict[str, Any]:
+def _get_deepseek_base_url() -> str:
+    return (str(os.getenv("DEEPSEEK_BASE_URL") or _DEFAULT_DEEPSEEK_BASE_URL).strip()).rstrip("/")
+
+
+def _get_deepseek_model() -> str:
+    return str(os.getenv("DEEPSEEK_MODEL") or _DEFAULT_DEEPSEEK_MODEL).strip() or _DEFAULT_DEEPSEEK_MODEL
+
+
+def _normalize_provider_name(raw: Optional[str]) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("deepseek", "ds"):
+        return "deepseek"
+    if val in ("gemini", "google", "vertex", "vertex-ai"):
+        return "gemini"
+    return "auto"
+
+
+def _resolve_provider_and_key(
+    *,
+    api_key_override: Optional[str] = None,
+    deepseek_api_key_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Resolve active LLM provider ('gemini' | 'deepseek' | 'offline') and its API key."""
+    _load_local_env()
+    pref = _normalize_provider_name(provider_override)
+    if pref == "auto":
+        pref = _normalize_provider_name(os.getenv("LLM_PROVIDER"))
+
+    gem_override = _clean_api_key_input(api_key_override or "")
+    ds_override = _clean_api_key_input(deepseek_api_key_override or "")
+    env_gem = _clean_api_key_input(os.getenv("GEMINI_API_KEY") or "")
+    env_ds = _clean_api_key_input(os.getenv("DEEPSEEK_API_KEY") or "")
+
+    # Auto-detect DeepSeek key pasted into the generic api_key_override slot
+    if pref == "auto" and gem_override.startswith("sk-") and not ds_override:
+        return "deepseek", gem_override
+
+    gem_key = gem_override or env_gem
+    ds_key = ds_override or env_ds
+    gemini_sdk_ok = genai is not None and genai_types is not None
+
+    if pref == "deepseek":
+        chosen = ds_override or (gem_override if gem_override.startswith("sk-") else "") or env_ds
+        return ("deepseek", chosen) if chosen else ("offline", "")
+
+    if pref == "gemini":
+        return ("gemini", gem_key) if (gem_key and gemini_sdk_ok) else ("offline", "")
+
+    # Auto mode: prefer explicit override first, then configured env keys
+    if ds_override:
+        return "deepseek", ds_override
+    if gem_override and gemini_sdk_ok:
+        return "gemini", gem_override
+    if env_gem and gemini_sdk_ok:
+        return "gemini", env_gem
+    if env_ds:
+        return "deepseek", env_ds
+    return "offline", ""
+
+
+def get_chat_brain_status(
+    api_key_override: Optional[str] = None,
+    *,
+    provider_override: Optional[str] = None,
+    deepseek_api_key_override: Optional[str] = None,
+) -> Dict[str, Any]:
     """Return non-sensitive AI brain availability status (never exposes key contents)."""
     _load_local_env()
-    override = str(api_key_override or "").strip()
-    env_key = str(os.getenv("GEMINI_API_KEY") or "").strip()
-    effective_key = override or env_key
+    env_gem = _clean_api_key_input(os.getenv("GEMINI_API_KEY") or "")
+    env_ds = _clean_api_key_input(os.getenv("DEEPSEEK_API_KEY") or "")
     sdk_available = genai is not None and genai_types is not None
-    llm_active = bool(effective_key and sdk_available)
-    provider = (
-        ("vertex-ai" if _is_vertex_express_key(effective_key) else "gemini")
-        if llm_active
-        else "offline"
+
+    chosen_provider, effective_key = _resolve_provider_and_key(
+        api_key_override=api_key_override,
+        deepseek_api_key_override=deepseek_api_key_override,
+        provider_override=provider_override,
     )
+    llm_active = chosen_provider in ("gemini", "deepseek") and bool(effective_key)
+
+    if chosen_provider == "deepseek" and llm_active:
+        provider_label = "deepseek"
+        model_label = _get_deepseek_model()
+    elif chosen_provider == "gemini" and llm_active:
+        provider_label = "vertex-ai" if _is_vertex_express_key(effective_key) else "gemini"
+        model_label = _resolve_active_model(effective_key)
+    else:
+        provider_label = "offline"
+        model_label = ""
+
     return {
         "llm_active": llm_active,
-        "provider": provider,
-        "model": _resolve_active_model(effective_key) if llm_active else "",
-        "has_env_key": bool(env_key),
+        "provider": provider_label,
+        "model": model_label,
+        "has_env_key": bool(env_gem or env_ds),
+        "has_gemini_key": bool(env_gem),
+        "has_deepseek_key": bool(env_ds),
+        "active_provider_pref": _normalize_provider_name(provider_override or os.getenv("LLM_PROVIDER")),
         "sdk_available": sdk_available,
     }
 
 
 def _clean_api_key_input(raw_key: str) -> str:
     clean = str(raw_key or "").strip()
-    if clean.upper().startswith("GEMINI_API_KEY="):
-        clean = clean.split("=", 1)[1].strip()
+    for prefix in ("GEMINI_API_KEY=", "DEEPSEEK_API_KEY="):
+        if clean.upper().startswith(prefix):
+            clean = clean.split("=", 1)[1].strip()
     if (clean.startswith('"') and clean.endswith('"')) or (clean.startswith("'") and clean.endswith("'")):
         clean = clean[1:-1].strip()
     return clean
 
 
-def save_gemini_api_key_to_env(api_key: str, env_path: Optional[Path] = None) -> bool:
-    """Persist or clear `GEMINI_API_KEY` in `environments/.env` and live `os.environ`."""
+def _upsert_env_vars(updates: Dict[str, str], env_path: Optional[Path] = None) -> bool:
+    """Persist one or more key=value pairs in `environments/.env` and live `os.environ`."""
     target = env_path or _ENV_TARGET_PATH
-    clean = _clean_api_key_input(api_key)
-
-    if clean:
-        os.environ["GEMINI_API_KEY"] = clean
-    else:
-        os.environ.pop("GEMINI_API_KEY", None)
+    for k, v in updates.items():
+        if v:
+            os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
 
     target.parent.mkdir(parents=True, exist_ok=True)
     existing_lines: List[str] = []
     if target.is_file():
         existing_lines = target.read_text(encoding="utf-8").splitlines()
 
+    remaining = dict(updates)
     new_lines: List[str] = []
-    replaced = False
     for line in existing_lines:
         stripped = line.strip()
-        if stripped.startswith("GEMINI_API_KEY="):
-            new_lines.append(f"GEMINI_API_KEY={clean}")
-            replaced = True
+        matched_key = None
+        for k in list(remaining.keys()):
+            if stripped.startswith(f"{k}="):
+                matched_key = k
+                break
+        if matched_key is not None:
+            new_lines.append(f"{matched_key}={remaining.pop(matched_key)}")
         elif stripped.startswith("GEMINI_MODEL="):
             cur_m = stripped.split("=", 1)[1].strip()
             if not cur_m or cur_m in _DEPRECATED_BRAIN_MODELS:
@@ -278,19 +364,45 @@ def save_gemini_api_key_to_env(api_key: str, env_path: Optional[Path] = None) ->
         else:
             new_lines.append(line)
 
-    if not replaced:
+    if remaining:
         if not new_lines:
             new_lines.extend(
                 [
                     "# SmartSchedule AI Configuration",
                     "NL_PARSER_ENGINE=auto",
                     "GEMINI_MODEL=gemini-3.5-flash",
+                    f"DEEPSEEK_MODEL={_DEFAULT_DEEPSEEK_MODEL}",
                 ]
             )
-        new_lines.append(f"GEMINI_API_KEY={clean}")
+        for k, v in remaining.items():
+            new_lines.append(f"{k}={v}")
 
     target.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
     return True
+
+
+def save_gemini_api_key_to_env(api_key: str, env_path: Optional[Path] = None) -> bool:
+    """Persist or clear `GEMINI_API_KEY` in `environments/.env` and live `os.environ`."""
+    clean = _clean_api_key_input(api_key)
+    updates = {"GEMINI_API_KEY": clean}
+    if clean:
+        updates["LLM_PROVIDER"] = "gemini"
+    return _upsert_env_vars(updates, env_path=env_path)
+
+
+def save_deepseek_api_key_to_env(api_key: str, env_path: Optional[Path] = None) -> bool:
+    """Persist or clear `DEEPSEEK_API_KEY` in `environments/.env` and live `os.environ`."""
+    clean = _clean_api_key_input(api_key)
+    updates = {"DEEPSEEK_API_KEY": clean}
+    if clean:
+        updates["LLM_PROVIDER"] = "deepseek"
+    return _upsert_env_vars(updates, env_path=env_path)
+
+
+def save_llm_provider_to_env(provider: str, env_path: Optional[Path] = None) -> bool:
+    """Persist preferred `LLM_PROVIDER` ('gemini' | 'deepseek' | 'auto') in `environments/.env`."""
+    norm = _normalize_provider_name(provider)
+    return _upsert_env_vars({"LLM_PROVIDER": norm}, env_path=env_path)
 
 
 def _build_14day_lookup(profile: CommitmentsProfile, now_day: str) -> List[str]:
@@ -494,15 +606,11 @@ def _extract_response_text(resp: Any) -> str:
         return ""
 
 
-def _parse_brain_plan_response(resp: Any) -> Optional[ChatBrainPlan]:
-    """Parse `ChatBrainPlan` resiliently from `resp.parsed` or markdown/JSON `resp.text`."""
-    parsed = getattr(resp, "parsed", None)
-    if isinstance(parsed, ChatBrainPlan):
-        return parsed
-    raw = _extract_response_text(resp)
-    if not raw:
+def _parse_brain_plan_text(raw: str) -> Optional[ChatBrainPlan]:
+    """Parse `ChatBrainPlan` resiliently from a raw JSON or fenced markdown string."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
         return None
-    cleaned = raw.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if lines and lines[0].startswith("```"):
@@ -521,6 +629,127 @@ def _parse_brain_plan_response(resp: Any) -> Optional[ChatBrainPlan]:
             except Exception:
                 return None
     return None
+
+
+def _parse_brain_plan_response(resp: Any) -> Optional[ChatBrainPlan]:
+    """Parse `ChatBrainPlan` resiliently from `resp.parsed` or markdown/JSON `resp.text`."""
+    parsed = getattr(resp, "parsed", None)
+    if isinstance(parsed, ChatBrainPlan):
+        return parsed
+    return _parse_brain_plan_text(_extract_response_text(resp))
+
+
+def _classify_deepseek_error(
+    *, status_code: Optional[int] = None, body_text: str = "", exc: Optional[Exception] = None
+) -> Tuple[str, str]:
+    """Classify DeepSeek HTTP/API errors into safe user-facing Vietnamese diagnostics."""
+    txt = f"{body_text or ''} {exc or ''}".lower()
+    if status_code in (401, 403) or any(tok in txt for tok in ("authentication", "invalid api key", "unauthorized", "401")):
+        return (
+            "INVALID_API_KEY",
+            "🔑 DEEPSEEK_API_KEY không hợp lệ hoặc đã bị thu hồi. Hãy kiểm tra lại key trong ⚙️ Cài đặt.",
+        )
+    if status_code == 402 or "insufficient balance" in txt or "insufficient_balance" in txt:
+        return (
+            "QUOTA_EXCEEDED",
+            "💳 Tài khoản DeepSeek API đã hết số dư (402 Insufficient Balance). Đang tạm chạy chế độ Offline Regex.",
+        )
+    if status_code == 429 or any(tok in txt for tok in ("rate limit", "too many requests", "quota", "429")):
+        return (
+            "QUOTA_EXCEEDED",
+            "⏳ DeepSeek API đang chạm giới hạn tốc độ (429). Đang tạm chạy chế độ Offline Regex.",
+        )
+    if status_code in (500, 502, 503, 504) or any(tok in txt for tok in ("overloaded", "unavailable", "server_error", "timeout")):
+        return (
+            "MODEL_BUSY",
+            "⏳ Máy chủ DeepSeek đang bận tạm thời. Đang tạm chạy chế độ Offline Regex.",
+        )
+    return (
+        "API_ERROR",
+        "⚠️ Không gọi được DeepSeek API (lỗi mạng hoặc dịch vụ). Đang tạm chạy chế độ Offline Regex.",
+    )
+
+
+def _deepseek_chat_completion(
+    *,
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    max_tokens: Optional[int] = None,
+    temperature: float = 0.2,
+    json_mode: bool = False,
+    timeout_s: float = 30.0,
+) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
+    """Execute an OpenAI-compatible POST to DeepSeek `/chat/completions` via `httpx`."""
+    import httpx
+
+    url = f"{_get_deepseek_base_url()}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    body: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": False,
+    }
+    if max_tokens is not None:
+        body["max_tokens"] = int(max_tokens)
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+
+    try:
+        resp = httpx.post(url, headers=headers, json=body, timeout=timeout_s)
+    except Exception as exc:
+        return None, _classify_deepseek_error(exc=exc)
+
+    if resp.status_code != 200:
+        return None, _classify_deepseek_error(status_code=resp.status_code, body_text=resp.text[:400])
+
+    try:
+        data = resp.json()
+        choices = data.get("choices") or []
+        content = str((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
+        if not content:
+            return None, ("API_ERROR", "⚠️ DeepSeek API trả về phản hồi rỗng.")
+        return content, None
+    except Exception as exc:
+        return None, _classify_deepseek_error(exc=exc)
+
+
+def verify_deepseek_api_key(api_key: str) -> Dict[str, Any]:
+    """Verify a newly saved DEEPSEEK_API_KEY immediately via a tiny live ping."""
+    clean = _clean_api_key_input(api_key)
+    if not clean:
+        return {"key_valid": None, "error_code": None, "error_vi": None}
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
+        return {"key_valid": True, "provider": "deepseek", "model": _get_deepseek_model(), "error_code": None, "error_vi": None}
+
+    model_name = _get_deepseek_model()
+    content, err = _deepseek_chat_completion(
+        api_key=clean,
+        model=model_name,
+        messages=[{"role": "user", "content": "ping"}],
+        max_tokens=8,
+        temperature=0.0,
+        json_mode=False,
+        timeout_s=15.0,
+    )
+    if err is None and content:
+        return {"key_valid": True, "provider": "deepseek", "model": model_name, "error_code": None, "error_vi": None}
+    code, msg = err or ("API_ERROR", "⚠️ Không xác thực được DEEPSEEK_API_KEY.")
+    return {"key_valid": False, "error_code": code, "error_vi": msg}
+
+
+def _build_deepseek_system_prompt() -> str:
+    schema_json = json.dumps(ChatBrainPlan.model_json_schema(), ensure_ascii=False)
+    return (
+        "You are SmartSchedule AI. You MUST respond with ONE valid JSON object (no markdown fences, no extra text) "
+        "strictly conforming to this JSON Schema for `ChatBrainPlan`:\n"
+        f"{schema_json}\n"
+        "Always populate `action` and a concise Vietnamese `reply_vi`."
+    )
 
 
 def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
@@ -555,7 +784,7 @@ def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
                 config=gen_config,
             )
             os.environ["GEMINI_MODEL"] = model_name
-            return {"key_valid": True, "model": model_name, "error_code": None, "error_vi": None}
+            return {"key_valid": True, "provider": "gemini", "model": model_name, "error_code": None, "error_vi": None}
         except Exception as exc:
             err_txt = str(exc).lower()
             code, msg = _classify_gemini_error(exc)
@@ -577,18 +806,25 @@ def plan_chat_turn_with_llm(
     chat_history: Optional[List[Dict[str, Any]]] = None,
     pending_draft: Optional[Dict[str, Any]] = None,
     api_key_override: Optional[str] = None,
+    deepseek_api_key_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
     error_out: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
-    Ask Gemini Flash to understand the user's turn into a structured `ChatBrainPlan`.
+    Ask the configured LLM (Gemini Flash or DeepSeek Chat) to understand the user's turn
+    into a structured `ChatBrainPlan`.
     Returns `None` when disabled (e.g. unit tests without opt-in), unconfigured, or on API error.
     """
     _load_local_env()
     if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
         return None
 
-    api_key = (str(api_key_override or "") or str(os.getenv("GEMINI_API_KEY") or "")).strip()
-    if not api_key or genai is None or genai_types is None:
+    provider, api_key = _resolve_provider_and_key(
+        api_key_override=api_key_override,
+        deepseek_api_key_override=deepseek_api_key_override,
+        provider_override=provider_override,
+    )
+    if provider == "offline" or not api_key:
         return None
 
     full_prompt = build_chat_brain_prompt(
@@ -599,6 +835,39 @@ def plan_chat_turn_with_llm(
         chat_history=chat_history,
         pending_draft=pending_draft,
     )
+
+    t0 = time.perf_counter()
+
+    if provider == "deepseek":
+        model_name = _get_deepseek_model()
+        content, err = _deepseek_chat_completion(
+            api_key=api_key,
+            model=model_name,
+            messages=[
+                {"role": "system", "content": _build_deepseek_system_prompt()},
+                {"role": "user", "content": full_prompt},
+            ],
+            temperature=0.2,
+            json_mode=True,
+            timeout_s=30.0,
+        )
+        if err is not None:
+            if error_out is not None:
+                error_out["code"], error_out["message_vi"] = err
+            return None
+        parsed = _parse_brain_plan_text(content or "")
+        if isinstance(parsed, ChatBrainPlan):
+            if error_out is not None:
+                error_out.clear()
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return parsed, {"provider": "deepseek", "model_used": model_name, "parse_ms": elapsed_ms}
+        if error_out is not None:
+            error_out["code"] = "PARSE_ERROR"
+            error_out["message_vi"] = "⚠️ DeepSeek trả về JSON không đúng cấu trúc. Đang tạm dùng Offline Regex."
+        return None
+
+    if genai is None or genai_types is None:
+        return None
 
     try:
         client = _build_genai_client(api_key)
@@ -620,7 +889,6 @@ def plan_chat_turn_with_llm(
 
     model_candidates = _get_model_candidates(api_key)
 
-    t0 = time.perf_counter()
     for model_name in model_candidates:
         try:
             resp = client.models.generate_content(
@@ -633,7 +901,7 @@ def plan_chat_turn_with_llm(
                 if error_out is not None:
                     error_out.clear()
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                return parsed, {"model_used": model_name, "parse_ms": elapsed_ms}
+                return parsed, {"provider": "gemini", "model_used": model_name, "parse_ms": elapsed_ms}
         except Exception as exc:
             err_txt = str(exc).lower()
             code, msg = _classify_gemini_error(exc)

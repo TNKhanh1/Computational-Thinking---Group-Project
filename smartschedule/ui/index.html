@@ -156,8 +156,12 @@
               </div>
 
               <div class="settings-section" id="aiConfigSettingsSection">
-                <div class="popover-section-title">🤖 AI Chatbot (Gemini)</div>
+                <div class="popover-section-title">🤖 AI Chatbot (Gemini / DeepSeek)</div>
                 <div id="txtGeminiKeyStatus" style="font-size:11.5px;color:var(--p-muted);margin-bottom:6px;">Đang kiểm tra trạng thái AI…</div>
+                <select id="selAiProvider" class="select" aria-label="Chọn nhà cung cấp AI" style="min-height:30px;padding:3px 8px;font-size:12px;width:100%;margin-bottom:6px;">
+                  <option value="gemini">Gemini (Google AI Studio)</option>
+                  <option value="deepseek">DeepSeek (api.deepseek.com)</option>
+                </select>
                 <input type="password" id="inpGeminiApiKey" class="input mono" placeholder="Dán GEMINI_API_KEY miễn phí..." autocomplete="off" style="min-height:30px;padding:4px 8px;font-size:12px;width:100%;" />
                 <div style="display:flex;gap:6px;margin-top:6px;">
                   <button type="button" class="btn btn-primary btn-sm" id="btnSaveGeminiKey" style="flex:1;">Lưu Key</button>

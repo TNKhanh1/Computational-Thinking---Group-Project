@@ -502,3 +502,115 @@ def test_deadlock_reply_leads_with_warning_before_claiming_success():
     assert res_bump["edge_case"]["type"] == "DEADLOCK"
     assert res_bump["reply_vi"].startswith("⚠️ Lưu ý: Lịch đang bị kẹt")
     assert "Bài tập cũ" in res_bump["reply_vi"]
+
+
+def test_deepseek_provider_status_env_and_error_classification(tmp_path, monkeypatch):
+    from smartschedule.nlp.chat_brain import (
+        _classify_deepseek_error,
+        save_deepseek_api_key_to_env,
+        verify_deepseek_api_key,
+    )
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+
+    env_file = tmp_path / ".env"
+    save_deepseek_api_key_to_env("DEEPSEEK_API_KEY=sk-test-deepseek-1234", env_path=env_file)
+    assert "DEEPSEEK_API_KEY=sk-test-deepseek-1234" in env_file.read_text(encoding="utf-8")
+    assert "LLM_PROVIDER=deepseek" in env_file.read_text(encoding="utf-8")
+
+    st = get_chat_brain_status()
+    assert st["llm_active"] is True
+    assert st["provider"] == "deepseek"
+    assert st["model"] == "deepseek-chat"
+    assert st["has_deepseek_key"] is True
+
+    # Test verification bypass in pytest
+    chk = verify_deepseek_api_key("sk-test-deepseek-1234")
+    assert chk["key_valid"] is True
+    assert chk["provider"] == "deepseek"
+
+    # Error classification checks
+    assert _classify_deepseek_error(status_code=401, body_text="Unauthorized")[0] == "INVALID_API_KEY"
+    assert _classify_deepseek_error(status_code=402, body_text="Insufficient Balance")[0] == "QUOTA_EXCEEDED"
+    assert _classify_deepseek_error(status_code=429, body_text="Rate limit")[0] == "QUOTA_EXCEEDED"
+    assert _classify_deepseek_error(status_code=503, body_text="Server overloaded")[0] == "MODEL_BUSY"
+
+
+def test_deepseek_chat_brain_plan_mocked_http(monkeypatch):
+    import json
+    import httpx
+    from smartschedule.nlp.chat_brain import plan_chat_turn_with_llm
+
+    monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-mock-deepseek")
+    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
+
+    plan_json = json.dumps(
+        {
+            "action": "QUERY_OR_CHAT",
+            "reply_vi": "Chào bạn! Mình là DeepSeek AI đang hỗ trợ xếp lịch giúp bạn.",
+            "thinking_summary_vi": "Chào hỏi tự nhiên qua DeepSeek.",
+        },
+        ensure_ascii=False,
+    )
+
+    class _FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"choices": [{"message": {"content": plan_json}}]}
+
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["body"] = json
+        return _FakeResp()
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+
+    prof = _sunday_profile()
+    res = plan_chat_turn_with_llm(prompt="Xin chào DeepSeek", profile=prof, tasks_raw=[])
+    assert res is not None
+    plan, meta = res
+    assert plan.action == "QUERY_OR_CHAT"
+    assert meta["provider"] == "deepseek"
+    assert meta["model_used"] == "deepseek-chat"
+    assert captured["url"].endswith("/chat/completions")
+    assert captured["headers"]["Authorization"] == "Bearer sk-mock-deepseek"
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+
+    # Verify executor propagates mode='deepseek'
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="test_ds_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    out = execute_brain_plan(
+        plan=plan,
+        meta=meta,
+        profile=prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="test_ds_ws",
+        auto_save=False,
+        now_day="Sunday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={},
+    )
+    assert out["chat_engine"]["mode"] == "deepseek"
+    assert out["chat_engine"]["model"] == "deepseek-chat"

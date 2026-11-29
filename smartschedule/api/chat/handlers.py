@@ -647,7 +647,7 @@ def _process_chat_turn_impl(
         t0=t0,
     )
 
-    # LLM-First Structured Action Planner (Gemini Flash + full chat memory & live schedule)
+    # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
     if not payload.get("attachments") and mode_hint in ("", "AUTO"):
         brain_res = plan_chat_turn_with_llm(
             prompt=prompt,
@@ -657,6 +657,8 @@ def _process_chat_turn_impl(
             chat_history=payload.get("chat_history"),
             pending_draft=pending_draft,
             api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+            deepseek_api_key_override=str(payload.get("deepseek_api_key") or "").strip() or None,
+            provider_override=str(payload.get("llm_provider") or "").strip() or None,
             error_out=llm_error,
         )
         if brain_res is not None:
