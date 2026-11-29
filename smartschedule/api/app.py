@@ -46,6 +46,11 @@ from smartschedule.core.models import (
     SleepSchedule,
     Task,
 )
+from smartschedule.nlp.chat_brain import (
+    get_chat_brain_status,
+    save_gemini_api_key_to_env,
+    verify_gemini_api_key,
+)
 from smartschedule.nlp.parser_controller import parse_natural_language_task
 from smartschedule.core.solvers.local_repair import LocalRepairEngine
 from smartschedule.core.storage import (
@@ -661,6 +666,35 @@ def api_validate_move(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/blocks/suggest-moves")
+def api_suggest_block_moves(payload: Dict[str, Any] = Body(...)):
+    """Suggest up to 3 valid, future, conflict-free slots for moving a block."""
+    try:
+        profile, tasks, algorithm, _ = _extract_profile_and_tasks(payload, apply_buffer=False)
+        raw_blocks = payload.get("blocks")
+        if raw_blocks is None:
+            raw_blocks = payload.get("current_blocks")
+        if raw_blocks is None and "schedule" in payload and isinstance(payload["schedule"], dict):
+            raw_blocks = payload["schedule"].get("blocks", [])
+        if raw_blocks is None:
+            sched, _ = ScheduleController.solve_schedule(profile, tasks, algorithm=algorithm)
+            current_blocks = sched.blocks
+        else:
+            current_blocks = [ScheduleBlock.model_validate(b) for b in raw_blocks]
+
+        block_id = str(payload.get("block_id") or "")
+        max_suggestions = max(1, min(6, int(payload.get("max_suggestions") or 3)))
+        return ScheduleController.suggest_block_moves(
+            profile=profile,
+            tasks=tasks,
+            current_blocks=current_blocks,
+            block_id=block_id,
+            max_suggestions=max_suggestions,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/determinism-check")
 def api_determinism_check(payload: Dict[str, Any] = Body(...)):
     """Run the solver 3 times on the same input and compare SHA-256 output hashes."""
@@ -771,13 +805,42 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
             if isinstance(enriched_payload.get("pending_draft"), dict)
             else None
         )
-        if is_disruption_intent(prompt_str, mode_hint=mode_hint, pending_draft=pending_draft):
+        api_key_override = str(enriched_payload.get("gemini_api_key") or "").strip() or None
+        llm_active = (
+            not enriched_payload.get("attachments")
+            and mode_hint.upper() in ("", "AUTO")
+            and bool(get_chat_brain_status(api_key_override=api_key_override).get("llm_active"))
+        )
+        if not llm_active and is_disruption_intent(prompt_str, mode_hint=mode_hint, pending_draft=pending_draft):
             return handle_disruption_chat_turn(enriched_payload)
         return process_chat_turn(enriched_payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/chat/status")
+def api_chat_status():
+    """Return active AI engine status (Gemini LLM vs offline deterministic fallback)."""
+    return get_chat_brain_status()
+
+
+@app.post("/api/chat/config")
+def api_chat_config(payload: Dict[str, Any] = Body(...)):
+    """Save or clear `GEMINI_API_KEY` in `environments/.env`, verify it live, and return status."""
+    key = str(payload.get("gemini_api_key") or "").strip()
+    save_gemini_api_key_to_env(key)
+    status = get_chat_brain_status()
+    if key:
+        check = verify_gemini_api_key(key)
+        status.update(check)
+        if check.get("key_valid") is False:
+            status["llm_active"] = False
+            status["provider"] = "offline"
+    else:
+        status.update({"key_valid": None, "error_code": None, "error_vi": None})
+    return status
 
 
 @app.post("/api/tasks/complete")

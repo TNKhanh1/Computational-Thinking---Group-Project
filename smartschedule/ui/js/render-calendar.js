@@ -21,6 +21,7 @@ import {
   getSleepSegmentsForDay,
   minToHHMM,
   parseWeekStartDate,
+  resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
   slotToMinuteInDay,
@@ -34,7 +35,7 @@ export function renderCalendarView(container, callbacks) {
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
   const todayDayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
-  const nowMinInDay = slotToMinuteInDay(nowSlot);
+  const nowMinInDay = resolveNowExactMinute(state.commitments);
 
   const isNarrow = window.innerWidth < 768;
   const requestedDays = Number(state.visibleDaysCount) || 7;
@@ -97,14 +98,20 @@ export function renderCalendarView(container, callbacks) {
       </div>`;
   }
 
-  // Edge Case Banner (Yellow Density Warning or Red Deadlock Banner)
+  // Edge Case Banner (Yellow Density / Past-Time Warning or Red Deadlock Banner)
   let edgeBannerHtml = "";
   if (state.edgeCaseBanner) {
     const isDeadlock = state.edgeCaseBanner.type === "DEADLOCK";
+    const isPastTime = state.edgeCaseBanner.type === "PAST_TIME";
+    const bannerTitle = isDeadlock
+      ? "🚨 Lịch bị kẹt / Trùng hạn chót:"
+      : isPastTime
+        ? "⏰ Thời gian đặt lịch đã qua:"
+        : "⚠️ Cảnh báo lịch trình dày đặc:";
     edgeBannerHtml = `
       <div class="alert-banner ${isDeadlock ? "danger" : "warn"}">
         <div>
-          <strong>${isDeadlock ? "🚨 Lịch bị kẹt / Trùng hạn chót:" : "⚠️ Cảnh báo lịch trình dày đặc:"}</strong>
+          <strong>${bannerTitle}</strong>
           <span>${esc(state.edgeCaseBanner.message_vi)}</span>
         </div>
         ${isDeadlock ? `<button type="button" class="btn btn-sm btn-primary" id="btnOpenOverloadRescueFromBanner">Xem hướng gỡ rối</button>` : ""}
@@ -167,6 +174,10 @@ export function renderCalendarView(container, callbacks) {
           <strong>${esc(u.title || u.task_id)}</strong>
           <span class="mono">${u.duration_min}p</span>
           <span style="color:var(--p-muted)">· hạn ${d ? `${fmtDDMM(d.date)}${d.time ? ` ${d.time}` : ""}` : esc(u.deadline || "trước tuần này")}</span>
+          <span style="display:inline-flex;gap:4px;margin-left:6px;">
+            <button type="button" class="btn btn-sm" data-edit-unplaced-task="${esc(u.task_id)}" title="Sửa giờ / hạn chót công việc này">✏️ Sửa</button>
+            <button type="button" class="btn btn-sm btn-danger" data-del-unplaced-task="${esc(u.task_id)}" title="Xóa công việc này khỏi lịch">🗑️ Xóa</button>
+          </span>
         </div>`;
       })
       .join("");
@@ -197,6 +208,10 @@ export function renderCalendarView(container, callbacks) {
           <strong>${esc(u.title || u.task_id)}</strong>
           <span class="mono">${u.duration_min}p</span>
           <span style="color:var(--p-muted)">· ${esc(u.reason || "Chưa đủ giờ trống")}</span>
+          <span style="display:inline-flex;gap:4px;margin-left:6px;">
+            <button type="button" class="btn btn-sm" data-edit-unplaced-task="${esc(u.task_id)}" title="Sửa giờ / hạn chót công việc này">✏️ Sửa</button>
+            <button type="button" class="btn btn-sm btn-danger" data-del-unplaced-task="${esc(u.task_id)}" title="Xóa công việc này khỏi lịch">🗑️ Xóa</button>
+          </span>
         </div>`
       )
       .join("");
@@ -510,6 +525,12 @@ export function renderCalendarView(container, callbacks) {
 
   container.querySelector("#btnOpenOverloadRescue")?.addEventListener("click", () => callbacks.onOpenOverloadRescue());
   container.querySelector("#btnOpenOverloadRescueFromBanner")?.addEventListener("click", () => callbacks.onOpenOverloadRescue());
+  container.querySelectorAll("[data-edit-unplaced-task]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onEditTask?.(btn.getAttribute("data-edit-unplaced-task")))
+  );
+  container.querySelectorAll("[data-del-unplaced-task]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onDeleteTask?.(btn.getAttribute("data-del-unplaced-task")))
+  );
   container.querySelector("#btnJumpToDueWeek")?.addEventListener("click", (e) => {
     callbacks.onShiftWeek?.(Number(e.currentTarget.getAttribute("data-week-shift")));
   });

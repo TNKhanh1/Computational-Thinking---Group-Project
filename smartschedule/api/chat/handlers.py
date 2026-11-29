@@ -21,8 +21,10 @@ import functools
 import inspect
 import re
 import time
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
+from smartschedule.api.chat.brain_executor import execute_brain_plan
 from smartschedule.api.chat.edge_cases import (
     analyze_schedule_edge_cases,
     compute_remaining_and_habit_buffer,
@@ -54,7 +56,8 @@ from smartschedule.core.task_tracer import (
     extract_hidden_criteria_updates,
     resolve_target_task_from_prompt,
 )
-from smartschedule.core.utils import round_up_to_15
+from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
+from smartschedule.nlp.chat_brain import plan_chat_turn_with_llm
 from smartschedule.nlp.clause_condenser import (
     _OFFLINE_NL,
     _WEEKDAY_VI_MAP,
@@ -115,9 +118,25 @@ def _call_with_supported_kwargs(fn: Callable[..., Any], **kwargs: Any) -> Any:
     return fn(**{k: v for k, v in kwargs.items() if k in params})
 
 
-def _build_thinking_summary_compat(*, pattern_rules: Optional[List[Dict[str, str]]] = None, has_dag: bool = False, **base: Any) -> Dict[str, Any]:
+def _build_thinking_summary_compat(
+    *,
+    pattern_rules: Optional[List[Dict[str, str]]] = None,
+    has_dag: bool = False,
+    avoided_windows: Optional[List[str]] = None,
+    parser_engine_used: Optional[str] = None,
+    parse_ms: Optional[float] = None,
+    **base: Any,
+) -> Dict[str, Any]:
     """M2 may or may not have added `pattern_rules` / `has_dag` yet; inject them afterwards if not."""
-    summary = _call_with_supported_kwargs(build_thinking_summary, pattern_rules=pattern_rules, has_dag=has_dag, **base)
+    summary = _call_with_supported_kwargs(
+        build_thinking_summary,
+        pattern_rules=pattern_rules,
+        has_dag=has_dag,
+        avoided_windows=avoided_windows,
+        parser_engine_used=parser_engine_used,
+        parse_ms=parse_ms,
+        **base,
+    )
     if pattern_rules and not summary.get("pattern_rules"):
         summary["pattern_rules"] = list(pattern_rules)
     return summary
@@ -206,6 +225,9 @@ def _finalize_solve_and_package(
     remaining_estimation: Optional[Dict[str, Any]] = None,
     pattern_rules: Optional[List[Dict[str, str]]] = None,
     has_dag: bool = False,
+    avoided_windows: Optional[List[str]] = None,
+    parser_engine_used: Optional[str] = None,
+    parse_ms: Optional[float] = None,
     quick_chips: Optional[List[Dict[str, str]]] = None,
     extra_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -258,16 +280,61 @@ def _finalize_solve_and_package(
         "batched_pairs": insights.get("batched_pairs", 0),
     }
 
-    if mutated_task_id:
-        placed_for_task = [b for b in out.blocks if b.task_id == mutated_task_id]
-        if placed_for_task:
-            slots_txt = ", ".join(
-                f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
-                for b in placed_for_task
-            )
-            reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
-
     edge_case = analyze_schedule_edge_cases(profile, out, task_models)
+    unplaced_list = list(out.unplaced_tasks or [])
+    unplaced_by_id = {str(u.get("task_id") or ""): u for u in unplaced_list}
+    placed_for_task = [b for b in out.blocks if mutated_task_id and b.task_id == mutated_task_id]
+    mutated_title = next((str(t.get("title") or "") for t in tasks_raw if t.get("task_id") == mutated_task_id), "")
+
+    if edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"):
+        if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
+            u_info = unplaced_by_id[str(mutated_task_id)]
+            title_show = mutated_title or str(u_info.get("title") or "công việc này")
+            reason_show = str(u_info.get("reason") or "không còn đủ khung giờ trống phù hợp").strip()
+            if edge_case.get("type") == "PAST_TIME":
+                reply_vi = (
+                    f"⏰ Chưa thể xếp **{title_show}** lên lịch vì thời gian hoặc hạn chót đã qua ({reason_show}). "
+                    "Bạn hãy dời giờ hoặc xóa bên dưới nhé."
+                )
+            else:
+                partial_txt = (
+                    f" (mới xếp được một phần vào {', '.join(f'{b.start_time}–{b.end_time}' for b in placed_for_task)})"
+                    if placed_for_task
+                    else ""
+                )
+                reply_vi = (
+                    f"⚠️ Chưa thể xếp đủ **{title_show}** lên lịch{partial_txt} vì đang bị kẹt ({reason_show}). "
+                    "Bạn hãy chọn hướng gỡ rối bên dưới nhé."
+                )
+        else:
+            other_titles = [
+                str(u.get("title") or u.get("task_id") or "Công việc")
+                for u in unplaced_list
+                if str(u.get("task_id") or "") != str(mutated_task_id or "")
+            ]
+            if placed_for_task and other_titles:
+                slots_txt = ", ".join(
+                    f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
+                    for b in placed_for_task
+                )
+                bumped_txt = ", ".join(f"**{t}**" for t in other_titles[:3])
+                reply_vi = (
+                    f"⚠️ Lưu ý: Lịch đang bị kẹt — hiện có {len(other_titles)} việc chưa xếp được ({bumped_txt}). "
+                    f"Tạm thời **{mutated_title or 'công việc mới'}** đang nằm ở {slots_txt}; bạn chọn hướng gỡ rối bên dưới trước khi chốt nhé."
+                )
+            elif unplaced_list:
+                all_unp = ", ".join(f"**{str(u.get('title') or u.get('task_id'))}**" for u in unplaced_list[:3])
+                reply_vi = (
+                    f"⚠️ Lưu ý: Sau khi cập nhật, lịch đang bị kẹt với {len(unplaced_list)} việc chưa xếp được ({all_unp}). "
+                    "Bạn chọn hướng gỡ rối bên dưới nhé."
+                )
+    elif placed_for_task:
+        slots_txt = ", ".join(
+            f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
+            for b in placed_for_task
+        )
+        reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
+
     comm_dict = profile.model_dump(mode="json")
 
     if auto_save:
@@ -295,15 +362,20 @@ def _finalize_solve_and_package(
         tasks_total=int(out.summary.total_tasks_requested),
         pattern_rules=pattern_rules,
         has_dag=has_dag,
+        avoided_windows=avoided_windows,
+        parser_engine_used=parser_engine_used,
+        parse_ms=parse_ms,
     )
 
     response = {
         "status": "APPLIED",
         "intent": intent,
-        "finalized": edge_case is None or edge_case.get("type") != "DEADLOCK",
+        "finalized": edge_case is None or edge_case.get("type") not in ("DEADLOCK", "PAST_TIME"),
         "finalized_message_vi": (
             "⚠️ Lịch trình đang bị kẹt — hãy chọn một hướng gỡ rối bên dưới."
             if edge_case and edge_case.get("type") == "DEADLOCK"
+            else "⏰ Một số công việc có thời gian đã qua nên chưa thể xếp."
+            if edge_case and edge_case.get("type") == "PAST_TIME"
             else "✅ Đã hoàn tất và chốt lịch trình mới!"
         ),
         "reply_vi": reply_vi,
@@ -327,8 +399,191 @@ def _finalize_solve_and_package(
     return response
 
 
+def _resolve_profile_now_dt(profile: CommitmentsProfile) -> Optional[datetime]:
+    raw_now = str(getattr(profile, "now", "") or "").strip()
+    if not raw_now:
+        return None
+    try:
+        return parse_iso_datetime(raw_now)
+    except Exception:
+        return None
+
+
+def _resolve_day_time_dt(profile: CommitmentsProfile, day_label: str, hhmm: str) -> Optional[datetime]:
+    try:
+        day_iso = _date_iso_for_weekday(profile, str(day_label or "Monday"))
+        base_dt = datetime.strptime(day_iso, "%Y-%m-%d")
+        t_clean = str(hhmm or "23:59").strip()
+        if t_clean == "24:00":
+            dt_naive = base_dt + timedelta(days=1)
+        else:
+            hh, mm = map(int, t_clean.split(":"))
+            dt_naive = base_dt.replace(hour=max(0, min(23, hh)), minute=max(0, min(59, mm)))
+        return parse_iso_datetime(dt_naive.strftime("%Y-%m-%dT%H:%M:00+07:00"))
+    except Exception:
+        return None
+
+
+def _build_past_time_clarification(
+    *,
+    intent: str,
+    title: str,
+    target_day: str,
+    deadline_time: str,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    has_explicit_window: bool,
+    profile: CommitmentsProfile,
+    now_day: str,
+    draft: Optional[Dict[str, Any]],
+    tasks_raw: List[Dict[str, Any]],
+    pinned_raw: List[Dict[str, Any]],
+    t0: float,
+) -> Optional[Dict[str, Any]]:
+    now_dt = _resolve_profile_now_dt(profile)
+    if now_dt is None:
+        return None
+    dl_dt = _resolve_day_time_dt(profile, target_day, deadline_time or "23:59")
+    if dl_dt is None:
+        return None
+    start_dt = _resolve_day_time_dt(profile, target_day, start_time) if (has_explicit_window and start_time) else None
+
+    past_deadline = dl_dt <= now_dt
+    past_window_start = bool(has_explicit_window and start_dt is not None and start_dt < now_dt)
+    if not past_deadline and not past_window_start:
+        return None
+
+    day_vi = _WEEKDAY_VI_MAP.get(str(target_day), str(target_day))
+    now_day_vi = _WEEKDAY_VI_MAP.get(str(now_day), str(now_day))
+    now_hm = now_dt.strftime("%H:%M")
+
+    if has_explicit_window and start_time and end_time:
+        reply_vi = (
+            f"⏰ Không thể đặt lịch **{title}** vì khung giờ **{start_time} – {end_time} {day_vi}** "
+            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn muốn dời sang khung giờ khác không?"
+        )
+    else:
+        reply_vi = (
+            f"⏰ Không thể đặt lịch **{title}** vì hạn chót **{deadline_time or '23:59'} {day_vi}** "
+            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn thời điểm ở tương lai nhé:"
+        )
+
+    chips: List[Dict[str, Any]] = []
+    if intent == "ADJUST_DEADLINE":
+        if now_dt.hour < 23:
+            chips.append({"label": "📅 Hôm nay 23:59", "prompt": "dời hạn sang 23:59 hôm nay"})
+        chips.append({"label": "📅 Ngày mai 23:59", "prompt": "dời hạn sang 23:59 ngày mai"})
+    else:
+        if now_dt.hour < 21:
+            next_h = min(21, now_dt.hour + 1)
+            chips.append(
+                {
+                    "label": f"🕒 Hôm nay {next_h:02d}:00 – {next_h + 1:02d}:00",
+                    "prompt": f"hôm nay từ {next_h:02d}:00 đến {next_h + 1:02d}:00",
+                }
+            )
+        chips.append({"label": "🌅 Ngày mai 08:00 – 09:00", "prompt": "ngày mai từ 08:00 đến 09:00"})
+    chips.append({"label": "❌ Hủy", "prompt": "Hủy thao tác"})
+
+    retry_draft = None
+    if draft is not None:
+        retry_draft = dict(draft)
+        for clear_k in (
+            "start_time",
+            "end_time",
+            "deadline_day",
+            "deadline_time",
+            "start_after_day",
+            "start_after_time",
+            "has_time_bounds",
+        ):
+            retry_draft.pop(clear_k, None)
+
+    return {
+        "status": "NEEDS_CLARIFICATION",
+        "intent": intent,
+        "conflict": "TIME_IN_PAST",
+        "reply_vi": reply_vi,
+        "pending_draft": retry_draft,
+        "missing_fields": ["time_range", "deadline_day"] if intent == "ADD_TASK" else ["deadline_day"],
+        "quick_chips": chips,
+        "post_actions": build_post_actions(),
+        "updated_commitments": profile.model_dump(mode="json"),
+        "updated_tasks": tasks_raw,
+        "updated_pinned_blocks": pinned_raw,
+        "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def _maybe_offline_smalltalk_reply(
+    *,
+    norm_prompt: str,
+    profile: CommitmentsProfile,
+    tasks_raw: List[Dict[str, Any]],
+    pinned_raw: List[Dict[str, Any]],
+    t0: float,
+) -> Optional[Dict[str, Any]]:
+    """Handle pure greetings/thanks/help in offline regex mode instead of treating them as tasks."""
+    cleaned = re.sub(r"[?!.,~]+", " ", norm_prompt).strip()
+    if not cleaned or len(cleaned) > 60:
+        return None
+    if re.search(r"\d|\b(?:thu\s*[2-7]|chu\s*nhat|hom\s*nay|ngay\s*mai|tuan|phut|tieng|gio|deadline|xoa|huy|doi)\b", cleaned):
+        return None
+    if not re.match(
+        r"^(?:(?:xin\s+)?chao(?:\s+(?:ban|bot|ai|tro\s*ly|nhe|nha))*|hello|hi|hey|"
+        r"cam\s+on(?:\s+(?:ban|bot|ai|tro\s*ly|rat\s+nhieu|nhieu|nhe|nha))*|thanks|thank\s+you|"
+        r"ban\s+la\s+ai|ban\s+(?:co\s+the\s+)?(?:lam\s+duoc\s+gi|biet\s+lam\s+gi|giup\s+duoc\s+gi)|"
+        r"giup\s+(?:minh|toi)(?:\s+voi)?|huong\s+dan|ok|oke|okay|tot\s+qua|hay\s+qua|tuyet)$",
+        cleaned,
+    ):
+        return None
+
+    return {
+        "status": "ANSWERED",
+        "intent": "QUERY_SCHEDULE",
+        "reply_vi": (
+            "Chào bạn! Mình là trợ lý xếp lịch **SmartSchedule**. "
+            "Bạn có thể nhắn tự nhiên việc cần làm kèm giờ hoặc hạn chót (VD: *\"Tập gym 1 tiếng tối nay\"*, "
+            "*\"Hôm nay có lịch gì?\"*), hoặc vào **⚙️ Cài đặt → AI Chatbot (Gemini)** dán `GEMINI_API_KEY` miễn phí "
+            "để mình hiểu câu tự do và ngữ cảnh hội thoại thông minh hơn nhiều nhé."
+        ),
+        "pending_draft": None,
+        "missing_fields": [],
+        "quick_chips": [
+            {"label": "📅 Hôm nay có lịch gì?", "prompt": "Hôm nay có lịch gì?"},
+            {"label": "🏋️ Tập gym tối nay 19:00–20:00", "prompt": "Tập gym tối nay từ 19:00 đến 20:00"},
+            {"label": "📚 Ôn bài 60p trước Thứ 6", "prompt": "Ôn bài 60 phút trước Thứ 6"},
+        ],
+        "post_actions": build_post_actions(),
+        "updated_commitments": profile.model_dump(mode="json"),
+        "updated_tasks": tasks_raw,
+        "updated_pinned_blocks": pinned_raw,
+        "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a single conversational scheduling turn cleanly in < 10s SLA."""
+    llm_error: Dict[str, Any] = {}
+    resp = _process_chat_turn_impl(payload, llm_error=llm_error)
+    resp.setdefault(
+        "chat_engine",
+        {
+            "mode": "offline",
+            "model": "regex",
+            "error_code": llm_error.get("code"),
+            "error_vi": llm_error.get("message_vi"),
+        },
+    )
+    return resp
+
+
+def _process_chat_turn_impl(
+    payload: Dict[str, Any],
+    *,
+    llm_error: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Internal implementation of a conversational scheduling turn."""
     t0 = time.perf_counter()
     prompt = str(payload.get("prompt") or "").strip()
     if not prompt:
@@ -384,10 +639,70 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
             "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm=algorithm,
+        workspace_id=workspace_id,
+        auto_save=auto_save,
+        t0=t0,
+    )
+
+    # LLM-First Structured Action Planner (Gemini Flash + full chat memory & live schedule)
+    if not payload.get("attachments") and mode_hint in ("", "AUTO"):
+        brain_res = plan_chat_turn_with_llm(
+            prompt=prompt,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            current_schedule=payload.get("current_schedule"),
+            chat_history=payload.get("chat_history"),
+            pending_draft=pending_draft,
+            api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+            error_out=llm_error,
+        )
+        if brain_res is not None:
+            brain_plan, brain_meta = brain_res
+            dis_fn = (
+                (lambda d: _normalize_delegated_response(_m5_disruption_turn(d), algorithm))
+                if _m5_disruption_turn is not None
+                else None
+            )
+            executed = execute_brain_plan(
+                plan=brain_plan,
+                meta=brain_meta,
+                profile=profile,
+                tasks_raw=tasks_raw,
+                pinned_raw=pinned_raw,
+                completed_blocks=completed_blocks,
+                algorithm=algorithm,
+                workspace_id=workspace_id,
+                auto_save=auto_save,
+                now_day=now_day,
+                t0=t0,
+                last_task_id=last_task_id,
+                finalize_fn=finalize,
+                past_time_checker=_build_past_time_clarification,
+                disruption_handler=dis_fn,
+                payload=payload,
+            )
+            if executed is not None:
+                return executed
+
+    effective_draft = None if (pending_draft and pending_draft.get("intent") == "LLM_FOLLOWUP") else pending_draft
+    if not effective_draft and not payload.get("attachments") and mode_hint in ("", "AUTO"):
+        smalltalk = _maybe_offline_smalltalk_reply(
+            norm_prompt=norm_prompt,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            t0=t0,
+        )
+        if smalltalk is not None:
+            return smalltalk
+
     routing: IntentResult = classify_intent(
         prompt,
         mode_hint=mode_hint,
-        pending_draft=pending_draft,
+        pending_draft=effective_draft,
         tasks=tasks_raw,
         last_task_id=last_task_id,
         legacy_detector=lambda: _detect_intent(prompt, "AUTO", None, tasks_raw, last_task_id, profile),
@@ -414,16 +729,9 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         now_day=now_day,
         t0=t0,
         last_task_id=last_task_id,
-        pending_draft=pending_draft,
+        pending_draft=effective_draft,
         payload=payload,
         saved_state=saved_state,
-    )
-    finalize = functools.partial(
-        _finalize_solve_and_package,
-        algorithm=algorithm,
-        workspace_id=workspace_id,
-        auto_save=auto_save,
-        t0=t0,
     )
 
     if intent == "DISRUPTION_REPAIR":
@@ -597,6 +905,32 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         target_id = trace["task_id"]
         new_dl_day, day_inferred = _OFFLINE_NL.extract_deadline_day(norm_prompt, now_day)
         new_dl_time, time_inferred, _, _ = _OFFLINE_NL.extract_clock_time(norm_prompt)
+
+        existing_task = next((t for t in tasks_raw if t.get("task_id") == target_id), {})
+        cand_day = new_dl_day if (not day_inferred and new_dl_day) else existing_task.get("deadline_day")
+        cand_time = new_dl_time if (not time_inferred and new_dl_time) else (existing_task.get("deadline_time") or "23:59")
+        if cand_day:
+            past_adj = _build_past_time_clarification(
+                intent="ADJUST_DEADLINE",
+                title=str(existing_task.get("title") or "công việc"),
+                target_day=str(cand_day),
+                deadline_time=str(cand_time),
+                start_time=None,
+                end_time=None,
+                has_explicit_window=False,
+                profile=profile,
+                now_day=now_day,
+                draft={
+                    "intent": "ADJUST_DEADLINE",
+                    "target_task_id": target_id,
+                    "trace_hash": trace.get("trace_hash"),
+                },
+                tasks_raw=tasks_raw,
+                pinned_raw=pinned_raw,
+                t0=t0,
+            )
+            if past_adj is not None:
+                return past_adj
 
         mutated_task = None
         rem_info: Optional[Dict[str, Any]] = None
@@ -854,8 +1188,22 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
                 draft["work_rhythm"] = "FLOW"
         if "cognitive_load" not in hidden["updates"] and online_ctx.get("cognitive_load"):
             cog_load = int(online_ctx["cognitive_load"])
+        if online_ctx.get("avoid_windows"):
+            avoid_wins = [str(w).upper() for w in online_ctx["avoid_windows"] if w]
+            draft["avoid_windows"] = avoid_wins
+            if draft.get("preferred_window") in avoid_wins:
+                draft["preferred_window"] = "ANYTIME"
+        if online_ctx.get("week_offset_hint") == 1:
+            if dl_day in WEEKDAYS:
+                dl_day = f"Next {dl_day}"
+            if draft.get("start_after_day") in WEEKDAYS:
+                draft["start_after_day"] = f"Next {draft['start_after_day']}"
+            if draft.get("deadline_day") in WEEKDAYS:
+                draft["deadline_day"] = f"Next {draft['deadline_day']}"
         if "preferred_window" not in hidden["updates"] and online_ctx.get("preferred_window"):
-            draft["preferred_window"] = str(online_ctx["preferred_window"])
+            pw = str(online_ctx["preferred_window"]).upper()
+            if pw not in (draft.get("avoid_windows") or []):
+                draft["preferred_window"] = pw
 
     if title_parsed and ((online_ctx and online_ctx.get("concise_title")) or not draft.get("title")):
         draft["title"] = title_parsed
@@ -904,6 +1252,16 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     draft.setdefault("cognitive_load", cog_load)
     for k, v in hidden["updates"].items():
         draft[k] = v
+    if draft.get("avoid_windows"):
+        if draft.get("preferred_window") in draft["avoid_windows"]:
+            draft["preferred_window"] = "ANYTIME"
+        if draft.get("title"):
+            draft["title"] = re.sub(
+                r"[\s,;:-]*(?:không(?:\s+làm|\s+xếp)?|đừng|tránh|né|trừ)\s*(?:vào\s*)?(?:buổi\s*)?(?:sáng|chiều|tối|đêm)?\s*$",
+                "",
+                str(draft["title"]),
+                flags=re.IGNORECASE,
+            ).strip(" ,.;:-") or str(draft["title"])
 
     # (P14a) Cross-check the typed duration against an attached assignment spec (M7 digest)
     if not draft.get("doc_checked") and payload.get("attachments"):
@@ -992,7 +1350,18 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     new_tid = f"T_CHAT_{int(time.time() * 1000) % 100000}_{len(tasks_raw) + 1}"
-    target_day = draft.get("deadline_day") or now_day
+    now_idx = WEEKDAYS.index(now_day) if now_day in WEEKDAYS else 0
+    target_day = str(draft.get("deadline_day") or now_day)
+    if target_day in WEEKDAYS and WEEKDAYS.index(target_day) < now_idx:
+        target_day = f"Next {target_day}"
+    sa_day_val = draft.get("start_after_day")
+    if sa_day_val in WEEKDAYS and WEEKDAYS.index(sa_day_val) < now_idx:
+        draft["start_after_day"] = f"Next {sa_day_val}"
+    if (target_day.startswith("Next ") or str(draft.get("start_after_day") or "").startswith("Next ")) and int(
+        getattr(profile, "horizon_days", 7) or 7
+    ) < 14:
+        profile = profile.model_copy(update={"horizon_days": 14})
+
     final_dur = int(draft.get("duration_min") or 60)
     start_after_iso = None
     buf_mode = str(draft.get("buffer_mode") or "COGNITIVE_LOAD")
@@ -1005,6 +1374,24 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         sa_iso = _date_iso_for_weekday(profile, str(draft["start_after_day"]))
         sa_time = str(draft.get("start_after_time") or "08:00")
         start_after_iso = f"{sa_iso}T{sa_time}:00+07:00"
+
+    past_add = _build_past_time_clarification(
+        intent="ADD_TASK",
+        title=str(draft["title"]),
+        target_day=str(target_day),
+        deadline_time=str(draft.get("deadline_time") or "23:59"),
+        start_time=draft.get("start_time"),
+        end_time=draft.get("end_time"),
+        has_explicit_window=has_explicit_window,
+        profile=profile,
+        now_day=now_day,
+        draft=draft,
+        tasks_raw=tasks_raw,
+        pinned_raw=pinned_raw,
+        t0=t0,
+    )
+    if past_add is not None:
+        return past_add
 
     explicit_split_req = "is_splittable" in hidden["updates"]
     if explicit_split_req:
@@ -1036,6 +1423,8 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         depends_on=[str(d) for d in (draft.get("depends_on") or [])],
     )
     enriched_new = enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
+    if draft.get("avoid_windows"):
+        enriched_new["avoid_windows"] = list(draft["avoid_windows"])
     for prereq_id in list(task_obj.depends_on):
         cycle = find_dependency_cycle(tasks_raw + [enriched_new], new_tid, prereq_id)
         if cycle is not None:
@@ -1065,8 +1454,10 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         time_desc = f"{task_obj.duration_min} phút, hạn {task_obj.deadline_time} {day_vi}"
 
     parser_tag = (
-        f"Online AI ({online_ctx.get('model_used', 'gemini')})"
-        if online_ctx
+        f"Online AI ({online_ctx.get('model_used')})"
+        if online_ctx and online_ctx.get("model_used")
+        else f"Free NLP ({online_ctx.get('parser_engine_used')})"
+        if online_ctx and online_ctx.get("parser_engine_used")
         else "Hybrid Clause Condenser"
     )
     ai_note = (
@@ -1103,4 +1494,7 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
         t0=t0,
         pattern_rules=rules_used or None,
         has_dag=bool(task_obj.depends_on),
+        avoided_windows=list(draft.get("avoid_windows") or []) or None,
+        parser_engine_used=online_ctx.get("parser_engine_used") if online_ctx else None,
+        parse_ms=online_ctx.get("parse_ms") if online_ctx else None,
     )

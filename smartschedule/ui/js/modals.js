@@ -8,20 +8,48 @@
  */
 
 import { state } from "./state.js";
-import { CATEGORY_LABELS, LOAD_LABELS, USER_LOAD_LABELS, WEEKDAYS_EN, esc, formatDeadlineCountdown, humanizeWeekdaysVi, resolveNowSlot } from "./utils.js";
+import {
+  CATEGORY_LABELS,
+  LOAD_LABELS,
+  USER_LOAD_LABELS,
+  WEEKDAYS_EN,
+  addDays,
+  esc,
+  fmtDDMM,
+  formatDeadlineCountdown,
+  humanizeWeekdaysVi,
+  minToHHMM,
+  parseHHMMToMin,
+  parseWeekStartDate,
+  resolveNowSlot,
+} from "./utils.js";
 
-export function showToast(message, tone = "ok") {
+export function showToast(message, tone = "ok", options = {}) {
   const stack = document.getElementById("toastStack");
   if (!stack) return;
   const el = document.createElement("div");
   el.className = `toast ${tone}`;
   el.innerHTML = `<span>${esc(message)}</span>`;
+  const hasUndo = typeof options?.onUndo === "function";
+  if (hasUndo) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "btn btn-sm toast-undo-btn";
+    undoBtn.textContent = "↩ Hoàn tác";
+    undoBtn.addEventListener("click", () => {
+      el.remove();
+      options.onUndo();
+    });
+    el.appendChild(undoBtn);
+  }
   stack.appendChild(el);
+  const ttl = Number(options?.durationMs || (hasUndo ? 6000 : 3600));
   setTimeout(() => {
+    if (!el.isConnected) return;
     el.style.opacity = "0";
     el.style.transition = "opacity 220ms ease";
     setTimeout(() => el.remove(), 240);
-  }, 3600);
+  }, ttl);
 }
 
 export function renderTestSuitePopover(popoverEl, callbacks) {
@@ -317,6 +345,24 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
           : "Được xếp vào khung giờ trống phù hợp nhất với độ ưu tiên và hạn hoàn thành của bạn."
       }</div>`;
 
+  const durSlots = Math.max(
+    1,
+    Number(block.end_slot || 0) - Number(block.start_slot || 0) || Math.ceil((block.duration_min || 60) / 15)
+  );
+  const todayDayIdx = Math.max(0, Math.min(13, Math.floor(nowSlot / 96)));
+  const blockDayIdx = Math.max(todayDayIdx, Math.min(13, Math.floor(Number(block.start_slot || 0) / 96)));
+  const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
+  const dayOptionsHtml = [];
+  for (let d = todayDayIdx; d <= 13; d += 1) {
+    const dayEn = d < 7 ? WEEKDAYS_EN[d] : `Next ${WEEKDAYS_EN[d - 7]}`;
+    const dateStr = fmtDDMM(addDays(wsDate, d));
+    const relPrefix = d === todayDayIdx ? "Hôm nay · " : d === todayDayIdx + 1 ? "Ngày mai · " : "";
+    const selectedAttr = d === blockDayIdx ? " selected" : "";
+    dayOptionsHtml.push(
+      `<option value="${d}"${selectedAttr}>${esc(relPrefix + humanizeWeekdaysVi(dayEn))} (${esc(dateStr)})</option>`
+    );
+  }
+
   modalEl.querySelector("#blockModalTitle").textContent = block.title || block.task_id;
   const body = modalEl.querySelector("#blockModalBody");
   body.innerHTML = `
@@ -329,51 +375,223 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
       ${isPinned ? `<span class="badge badge-dark">📌 Đã ghim</span>` : ""}
     </div>
 
-    <!-- Tại sao xếp giờ này? -->
-    <div style="display:flex;flex-direction:column;gap:6px;">
-      <h4>${isDev ? "Tại sao thuật toán xếp giờ này?" : "Vì sao ứng dụng chọn khung giờ này?"}</h4>
-      <div style="display:flex;flex-direction:column;gap:6px;">${reasonsHtml}</div>
+    <!-- 4 nút hành động chính -->
+    <div class="block-primary-actions">
+      <button type="button" class="btn btn-primary" id="btnQuickCompleteBlock">✅ Đã hoàn thành</button>
+      <button type="button" class="btn" id="btnToggleIncompletePanel" aria-expanded="false">⏳ Chưa hoàn thành</button>
+      <button type="button" class="btn" id="btnModalTogglePin">${isPinned ? "Bỏ ghim" : isDev ? "📌 Ghim (PINNED)" : "📌 Ghim"}</button>
+      ${srcTask ? `<button type="button" class="btn btn-danger" id="btnModalDeleteTask">🗑️ Xóa task</button>` : ""}
     </div>
 
-    <!-- Check-in thực tế & Điều chỉnh thời lượng -->
-    <div class="form-grid-2">
-      <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:8px;" id="secCheckinM7">
-        <h4>${isDev ? "Check-in thời gian thực tế (M7)" : "Xác nhận hoàn thành"}</h4>
-        <div class="field">
-          <label for="inpActualMin">Số phút thực tế bạn đã làm</label>
-          <input type="number" id="inpActualMin" class="input mono" min="5" step="5" value="${doneInfo?.actual_min || block.duration_min}" />
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btnSubmitCheckin">${isDev ? "Ghi nhận hoàn thành M7 (xóa khỏi lịch)" : "Đã làm xong &amp; xóa khỏi lịch"}</button>
-        <span style="font-size:11px;color:var(--p-muted);">Lưu thời gian thực tế và giải phóng khung giờ cho việc khác.</span>
+    <!-- Bảng tùy chọn khi bấm "Chưa hoàn thành" -->
+    <div class="incomplete-panel" id="incompleteOptionsPanel" hidden>
+      <div class="incomplete-mode-tabs" role="tablist">
+        <button type="button" class="incomplete-mode-btn active" data-incomplete-mode="extend">⏱️ 1. Kéo dài thêm giờ</button>
+        <button type="button" class="incomplete-mode-btn" data-incomplete-mode="move">📅 2. Dời sang khung giờ khác</button>
       </div>
 
-      <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
-        <h4>${isDev ? "Báo phát sinh / Đặt lại thời lượng" : "Thay đổi thời lượng việc này"}</h4>
+      <div id="incompleteExtendPane" class="incomplete-pane">
+        <div class="pill-choices">
+          <button type="button" class="pill-choice" data-quick-extend="15">+15 phút</button>
+          <button type="button" class="pill-choice" data-quick-extend="30">+30 phút</button>
+          <button type="button" class="pill-choice" data-quick-extend="60">+60 phút</button>
+        </div>
         <div class="field">
-          <label for="inpOverrunExtra">Cần thêm bao nhiêu phút phát sinh?</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="number" id="inpOverrunExtra" class="input mono" min="15" step="15" value="30" style="width:92px;" />
+          <label for="inpOverrunExtra">Hoặc nhập số phút cần thêm</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="number" id="inpOverrunExtra" class="input mono" min="15" step="15" value="30" style="width:96px;" />
             <button type="button" class="btn btn-danger btn-sm" id="btnTriggerOverrun" style="flex:1;">Thêm giờ &amp; xếp lại</button>
           </div>
         </div>
-        <div class="field" style="border-top:1px solid var(--p-line);padding-top:10px;">
-          <label for="inpSetTaskDuration">Tự đặt lại tổng thời lượng (phút)</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="number" id="inpSetTaskDuration" class="input mono" min="15" step="15" value="${currentTaskDur}" style="width:92px;" />
-            <button type="button" class="btn btn-sm" id="btnSetTaskDuration" style="flex:1;border-color:var(--p-accent);color:var(--p-accent);">Đặt thời lượng mới</button>
+      </div>
+
+      <div id="incompleteMovePane" class="incomplete-pane" hidden>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span style="font-size:12px;font-weight:600;color:var(--p-ink-soft);">3 khung giờ gợi ý từ thuật toán</span>
+          <div id="moveSuggestionsList" class="move-suggestion-list">
+            <div style="font-size:12px;color:var(--p-muted);">Bấm để tải gợi ý khung giờ trống...</div>
           </div>
-          <span style="font-size:11px;color:var(--p-muted);">Đang đặt: ${currentTaskDur}p (làm tròn lên bội 15p &amp; tự xếp lại lịch).</span>
+        </div>
+        <div class="field" style="border-top:1px solid var(--p-line);padding-top:10px;">
+          <label for="inpMoveCustomDay">Hoặc tự chọn ngày &amp; giờ muốn dời sang</label>
+          <div class="move-manual-row">
+            <select id="inpMoveCustomDay" class="select">${dayOptionsHtml.join("")}</select>
+            <input type="time" id="inpMoveCustomTime" class="input mono" step="900" value="${esc(block.start_time || "09:00")}" />
+            <button type="button" class="btn btn-primary btn-sm" id="btnApplyCustomMove">Dời sang giờ này</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--p-line);">
-      <button type="button" class="btn" id="btnModalTogglePin">${isPinned ? "Bỏ ghim cố định" : isDev ? "Ghim cố định giờ này (PINNED)" : "Ghim cố định khung giờ này"}</button>
-      <button type="button" class="btn btn-ghost" id="btnCloseBlockModalFooter">Đóng</button>
+    <!-- Chi tiết nâng cao (thu gọn mặc định) -->
+    <details class="adv-details" id="blockModalDetails"${focusSection === "checkin" ? " open" : ""}>
+      <summary>Xem lý do xếp lịch &amp; tùy chỉnh nâng cao (số phút thực tế, đổi thời lượng)</summary>
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <h4>${isDev ? "Tại sao thuật toán xếp giờ này?" : "Vì sao ứng dụng chọn khung giờ này?"}</h4>
+          <div style="display:flex;flex-direction:column;gap:6px;">${reasonsHtml}</div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;" id="secCheckinM7">
+            <h4>${isDev ? "Check-in thực tế (M7)" : "Nhập số phút thực tế"}</h4>
+            <div class="field">
+              <label for="inpActualMin">Số phút thực tế bạn đã làm</label>
+              <input type="number" id="inpActualMin" class="input mono" min="5" step="5" value="${doneInfo?.actual_min || block.duration_min}" />
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSubmitCheckin">${isDev ? "Ghi nhận hoàn thành M7" : "Xác nhận theo số phút này"}</button>
+          </div>
+
+          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;">
+            <h4>Đổi tổng thời lượng</h4>
+            <div class="field">
+              <label for="inpSetTaskDuration">Tổng thời lượng mới (phút)</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" id="inpSetTaskDuration" class="input mono" min="15" step="15" value="${currentTaskDur}" style="width:90px;" />
+                <button type="button" class="btn btn-sm" id="btnSetTaskDuration" style="flex:1;border-color:var(--p-accent);color:var(--p-accent);">Đặt thời lượng mới</button>
+              </div>
+              <span style="font-size:11px;color:var(--p-muted);">Đang đặt: ${currentTaskDur}p (làm tròn lên bội 15p).</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <div style="display:flex;justify-content:flex-end;">
+      <button type="button" class="btn btn-ghost btn-sm" id="btnCloseBlockModalFooter">Đóng</button>
     </div>
   `;
 
+  let moveSuggestionsLoaded = false;
+  let cachedSuggestions = null;
+
+  async function ensureMoveSuggestionsLoaded() {
+    const listEl = body.querySelector("#moveSuggestionsList");
+    if (!listEl || moveSuggestionsLoaded) return;
+    moveSuggestionsLoaded = true;
+    listEl.innerHTML = `<div style="font-size:12px;color:var(--p-muted);">Đang tìm 3 khung giờ trống phù hợp...</div>`;
+    try {
+      const items = (await callbacks.onFetchMoveSuggestions?.(block)) || [];
+      cachedSuggestions = items;
+      if (!items.length) {
+        listEl.innerHTML = `<div style="font-size:12px;color:var(--p-muted);">Không còn khe trống tự động phù hợp — bạn có thể tự chọn ngày &amp; giờ bên dưới.</div>`;
+        return;
+      }
+      listEl.innerHTML = items
+        .map(
+          (s, idx) => `
+          <button type="button" class="move-suggestion-card" data-suggestion-idx="${idx}">
+            <div class="move-suggestion-top">
+              <span class="badge badge-info">${esc(s.tag_vi || `Gợi ý ${idx + 1}`)}</span>
+              <strong>${esc(humanizeWeekdaysVi(s.day))} · ${esc(s.start_time)}–${esc(s.end_time)}</strong>
+              ${s.extends_deadline ? `<span class="badge badge-warn">Nới hạn chót</span>` : ""}
+            </div>
+            <span class="move-suggestion-reason">${esc(humanizeWeekdaysVi(s.reason_vi || ""))}</span>
+          </button>`
+        )
+        .join("");
+
+      listEl.querySelectorAll("[data-suggestion-idx]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const item = cachedSuggestions?.[Number(btn.dataset.suggestionIdx)];
+          if (!item) return;
+          btn.disabled = true;
+          try {
+            await callbacks.onMoveBlockToSlot?.(block, item);
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      moveSuggestionsLoaded = false;
+      listEl.innerHTML = `<div style="font-size:12px;color:var(--p-danger);">Không tải được gợi ý: ${esc(err?.message || "lỗi kết nối")}</div>`;
+    }
+  }
+
+  const incompleteBtn = body.querySelector("#btnToggleIncompletePanel");
+  const incompletePanel = body.querySelector("#incompleteOptionsPanel");
+  const extendPane = body.querySelector("#incompleteExtendPane");
+  const movePane = body.querySelector("#incompleteMovePane");
+
+  incompleteBtn.addEventListener("click", () => {
+    const isHidden = incompletePanel.hasAttribute("hidden");
+    if (isHidden) {
+      incompletePanel.removeAttribute("hidden");
+      incompleteBtn.setAttribute("aria-expanded", "true");
+      incompleteBtn.classList.add("is-active");
+    } else {
+      incompletePanel.setAttribute("hidden", "");
+      incompleteBtn.setAttribute("aria-expanded", "false");
+      incompleteBtn.classList.remove("is-active");
+    }
+  });
+
+  body.querySelectorAll("[data-incomplete-mode]").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const mode = tabBtn.dataset.incompleteMode;
+      body.querySelectorAll("[data-incomplete-mode]").forEach((b) => b.classList.toggle("active", b === tabBtn));
+      if (mode === "move") {
+        extendPane.setAttribute("hidden", "");
+        movePane.removeAttribute("hidden");
+        ensureMoveSuggestionsLoaded();
+      } else {
+        movePane.setAttribute("hidden", "");
+        extendPane.removeAttribute("hidden");
+      }
+    });
+  });
+
+  body.querySelectorAll("[data-quick-extend]").forEach((chipBtn) => {
+    chipBtn.addEventListener("click", () => {
+      const mins = Math.max(15, Number(chipBtn.dataset.quickExtend) || 30);
+      callbacks.onOverrunBlock(block, mins);
+    });
+  });
+
+  body.querySelector("#btnQuickCompleteBlock").addEventListener("click", () => {
+    callbacks.onCheckinBlock(block, block.duration_min);
+  });
+
+  body.querySelector("#btnApplyCustomMove").addEventListener("click", async () => {
+    const dayIdx = Number(body.querySelector("#inpMoveCustomDay").value);
+    const timeVal = body.querySelector("#inpMoveCustomTime").value;
+    const mins = parseHHMMToMin(timeVal);
+    const slotOffset = Math.max(0, Math.min(95, Math.floor(mins / 15)));
+    const startSlot = dayIdx * 96 + slotOffset;
+    const endSlot = startSlot + durSlots;
+
+    if (startSlot < nowSlot) {
+      showToast("Không thể dời công việc về thời điểm đã qua.", "danger");
+      return;
+    }
+    if (Math.floor((endSlot - 1) / 96) !== dayIdx) {
+      showToast("Thời lượng công việc vượt quá 24:00 trong ngày đã chọn.", "danger");
+      return;
+    }
+    if (startSlot === Number(block.start_slot)) {
+      showToast("Khung giờ bạn chọn trùng với giờ hiện tại.", "warn");
+      return;
+    }
+
+    const dayEn = dayIdx < 7 ? WEEKDAYS_EN[dayIdx] : `Next ${WEEKDAYS_EN[dayIdx - 7]}`;
+    const startTimeStr = minToHHMM(slotOffset * 15);
+    const endMinOfDay = ((endSlot - 1) % 96 + 1) * 15;
+    const endTimeStr = endMinOfDay >= 1440 ? "24:00" : minToHHMM(endMinOfDay);
+
+    await callbacks.onMoveBlockToSlot?.(block, {
+      day: dayEn,
+      start_time: startTimeStr,
+      end_time: endTimeStr,
+      start_slot: startSlot,
+      end_slot: endSlot,
+      needs_horizon_14: endSlot > 672,
+      extends_deadline: block.deadline_slot != null && endSlot > Number(block.deadline_slot),
+    });
+  });
+
   body.querySelector("#btnModalTogglePin").addEventListener("click", () => callbacks.onTogglePin(block.block_id));
+  body.querySelector("#btnModalDeleteTask")?.addEventListener("click", () => callbacks.onDeleteTask?.(block.task_id));
   body.querySelector("#btnSubmitCheckin").addEventListener("click", () => {
     const actualMin = Number(body.querySelector("#inpActualMin").value) || block.duration_min;
     callbacks.onCheckinBlock(block, actualMin);

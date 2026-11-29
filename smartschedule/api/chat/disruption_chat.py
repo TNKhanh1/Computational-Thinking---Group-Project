@@ -402,6 +402,7 @@ def _build_p8_thinking_summary(
     summary = build_thinking_summary(**base_kwargs)
     if not summary.get("pattern_rules"):
         summary["pattern_rules"] = pattern_rules
+    summary["repair_engine"] = "LOCAL_INSERTION"
     summary["headline_vi"] = (
         f"Đã chèn sự cố & sửa cục bộ LOCAL_INSERTION (Giữ ổn định {stability_pct:.1f}% lịch tuần, {exec_ms:.0f}ms)"
     )
@@ -462,7 +463,7 @@ def handle_disruption_chat_turn(
             if pl.get("completed_blocks") is not None
             else (saved_state_data.get("completedBlocks") or {})
         )
-        raw_sched_in = pl.get("schedule") or pl.get("current_schedule") or saved_state_data.get("currentSchedule")
+        raw_sched_in = pl.get("current_schedule") or pl.get("schedule") or saved_state_data.get("currentSchedule")
     else:
         prompt_text = str(prompt if prompt is not None else (payload_or_prompt or "")).strip()
         saved_rec = load_workspace_state(workspace_id=workspace_id)
@@ -706,7 +707,7 @@ def handle_disruption_chat_turn(
     )
     thinking = _build_p8_thinking_summary(
         context_note_vi=context_note,
-        chosen_solver="LOCAL_INSERTION",
+        chosen_solver=eff_algo,
         exec_ms=exec_ms,
         peak_match_pct=float(sched_dict["metrics"].get("peak_match_rate_pct", 100.0)),
         tasks_placed=rep_out.schedule.summary.tasks_placed,
@@ -716,11 +717,25 @@ def handle_disruption_chat_turn(
 
     edge_case_dict = None
     if rep_out.schedule.overload is not None:
+        raw_opts = list(getattr(rep_out.schedule.overload, "options", None) or [])
+        suggestions = [
+            {
+                "label": opt.get("title") or opt.get("label") or opt.get("option_id") or "Gỡ kẹt",
+                "action": "OVERLOAD_OPTION",
+                "option_id": opt.get("option_id") or "",
+                "option_code": opt.get("code") or "",
+                "target_task_id": opt.get("target_task_id") or "",
+            }
+            for opt in raw_opts
+            if isinstance(opt, dict)
+        ]
         edge_case_dict = {
             "has_edge_case": True,
+            "type": "DEADLOCK",
             "severity": "WARNING",
             "code": "POST_DISRUPTION_OVERLOAD",
             "message_vi": rep_out.schedule.overload.message,
+            "suggestions": suggestions,
         }
 
     return {

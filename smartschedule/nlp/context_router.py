@@ -10,18 +10,21 @@ to the deterministic Clause-Level Condenser when offline or during unit tests.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 from smartschedule.nlp.clause_condenser import _clean_conversational_title
+from smartschedule.nlp.free_context_engine import extract_context_free_model
 from smartschedule.nlp.parser_controller import _load_local_env, genai, genai_types
 
 _ONLINE_CONTEXT_MODELS = (
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 )
 _UNAVAILABLE_CONTEXT_MODELS: set[str] = set()
 
@@ -53,6 +56,9 @@ class ChatContextExtractionSchema(BaseModel):
     )
     cognitive_load: Optional[int] = Field(default=None, ge=1, le=3)
     preferred_window: Optional[Literal["MORNING", "AFTERNOON", "EVENING", "ANYTIME"]] = None
+    avoid_windows: List[str] = Field(default_factory=list)
+    prerequisite_hint: Optional[str] = None
+    week_offset_hint: int = 0
     human_thinking_summary_vi: str = Field(
         default="",
         description="1 short natural Vietnamese sentence explaining how context and hidden criteria were parsed.",
@@ -65,16 +71,37 @@ def parse_context_with_online_model(
     api_key_override: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Invoke the online lightweight Gemini context model if available.
-    Returns `None` in unit tests (unless `ENABLE_ONLINE_CONTEXT_MODEL_IN_TESTS=1`) or when offline.
+    Invoke the online lightweight Gemini context model if available, merged with
+    deterministic/lazy-NLP negation (`avoid_windows`), prerequisite (`prerequisite_hint`),
+    and next-week hints (`week_offset_hint`).
     """
+    free_ctx = extract_context_free_model(prompt, now_day=now_day)
+
+    def _offline_free_result() -> Optional[Dict[str, Any]]:
+        if (
+            free_ctx.get("avoid_windows")
+            or free_ctx.get("prerequisite_hint")
+            or int(free_ctx.get("week_offset_hint") or 0) > 0
+        ):
+            return {
+                "intent": "ADD_TASK",
+                "is_single_task": True,
+                "concise_title": "",
+                "avoid_windows": list(free_ctx.get("avoid_windows") or []),
+                "prerequisite_hint": free_ctx.get("prerequisite_hint"),
+                "week_offset_hint": int(free_ctx.get("week_offset_hint") or 0),
+                "parser_engine_used": free_ctx.get("parser_engine_used", "free_deterministic_rules"),
+                "parse_ms": free_ctx.get("parse_ms", 0.0),
+            }
+        return None
+
     _load_local_env()
     if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_ONLINE_CONTEXT_MODEL_IN_TESTS") != "1":
-        return None
+        return _offline_free_result()
 
     api_key = (api_key_override or os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key or genai is None or genai_types is None:
-        return None
+        return _offline_free_result()
 
     sys_prompt = (
         "You are SmartSchedule's fast context extraction engine for Vietnamese & English student scheduling.\n"
@@ -90,7 +117,11 @@ def parse_context_with_online_model(
     )
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = (
+            genai.Client(vertexai=True, api_key=api_key)
+            if os.getenv("GEMINI_USE_VERTEX", "").strip() == "1"
+            else genai.Client(api_key=api_key)
+        )
     except Exception:
         return None
 
@@ -99,8 +130,6 @@ def parse_context_with_online_model(
         "response_schema": ChatContextExtractionSchema,
         "temperature": 0.0,
     }
-    if hasattr(genai_types, "ThinkingConfig"):
-        cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=0)
 
     try:
         gen_config = genai_types.GenerateContentConfig(**cfg_kwargs)
@@ -126,6 +155,16 @@ def parse_context_with_online_model(
             raw_title = str(data.get("concise_title") or "").strip()
             if raw_title:
                 data["concise_title"] = _clean_conversational_title(raw_title) or raw_title
+            merged_avoid = list(dict.fromkeys([*(data.get("avoid_windows") or []), *(free_ctx.get("avoid_windows") or [])]))
+            data["avoid_windows"] = merged_avoid
+            if data.get("preferred_window") in merged_avoid:
+                data["preferred_window"] = "ANYTIME"
+            if not data.get("prerequisite_hint") and free_ctx.get("prerequisite_hint"):
+                data["prerequisite_hint"] = free_ctx["prerequisite_hint"]
+            if not data.get("week_offset_hint") and free_ctx.get("week_offset_hint"):
+                data["week_offset_hint"] = int(free_ctx["week_offset_hint"])
+            data["parser_engine_used"] = model_name
+            data["parse_ms"] = free_ctx.get("parse_ms", 0.0)
             data["model_used"] = model_name
             return data
         except Exception as exc:
@@ -134,4 +173,4 @@ def parse_context_with_online_model(
                 _UNAVAILABLE_CONTEXT_MODELS.add(model_name)
             continue
 
-    return None
+    return _offline_free_result()

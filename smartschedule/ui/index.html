@@ -123,6 +123,48 @@
                 <button type="button" id="btnOpenDisruption" class="sr-only" hidden aria-hidden="true"></button>
               </div>
 
+              <div class="settings-section" id="userProfileSettingsSection">
+                <div class="popover-section-title">Hồ sơ cá nhân</div>
+                <div class="form-grid-2" style="gap:6px;">
+                  <div class="field">
+                    <label for="inpUserSleepStart" style="font-size:11px;">Giờ ngủ</label>
+                    <input type="time" id="inpUserSleepStart" class="input mono" value="23:30" style="min-height:30px;padding:3px 6px;font-size:12px;" />
+                  </div>
+                  <div class="field">
+                    <label for="inpUserSleepEnd" style="font-size:11px;">Thức dậy</label>
+                    <input type="time" id="inpUserSleepEnd" class="input mono" value="06:30" style="min-height:30px;padding:3px 6px;font-size:12px;" />
+                  </div>
+                </div>
+                <div class="form-grid-2" style="gap:6px;margin-top:6px;">
+                  <select id="selUserFocusPref" class="select" aria-label="Nhịp sinh học" style="min-height:30px;padding:3px 6px;font-size:11.5px;">
+                    <option value="BALANCED">Cân bằng</option>
+                    <option value="MORNING">Tỉnh táo sáng</option>
+                    <option value="AFTERNOON">Tỉnh táo chiều</option>
+                    <option value="EVENING">Tỉnh táo tối</option>
+                  </select>
+                  <select id="selUserEstimateHabit" class="select" aria-label="Thói quen ước lượng" style="min-height:30px;padding:3px 6px;font-size:11.5px;">
+                    <option value="RARELY">Hiếm khi trễ</option>
+                    <option value="SOMETIMES">Thỉnh thoảng lố</option>
+                    <option value="OFTEN">Hay làm lâu hơn</option>
+                  </select>
+                </div>
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSaveUserProfile" style="flex:1;">Lưu hồ sơ</button>
+                  <button type="button" class="btn btn-sm" id="btnSettingsImportIcs" title="Nhập thời khóa biểu .ics">📅 Nhập .ics</button>
+                  <input type="file" id="inpSettingsIcsFile" accept=".ics" hidden />
+                </div>
+              </div>
+
+              <div class="settings-section" id="aiConfigSettingsSection">
+                <div class="popover-section-title">🤖 AI Chatbot (Gemini)</div>
+                <div id="txtGeminiKeyStatus" style="font-size:11.5px;color:var(--p-muted);margin-bottom:6px;">Đang kiểm tra trạng thái AI…</div>
+                <input type="password" id="inpGeminiApiKey" class="input mono" placeholder="Dán GEMINI_API_KEY miễn phí..." autocomplete="off" style="min-height:30px;padding:4px 8px;font-size:12px;width:100%;" />
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSaveGeminiKey" style="flex:1;">Lưu Key</button>
+                  <button type="button" class="btn btn-sm" id="btnClearGeminiKey">Xóa</button>
+                </div>
+              </div>
+
               <div class="settings-section" id="exportPopover">
                 <div class="popover-section-title">Lưu & Xuất lịch</div>
                 <div class="settings-export-grid">
@@ -132,7 +174,8 @@
                   <button type="button" class="btn btn-sm" id="btnExportJson">Xuất .json</button>
                 </div>
                 <button type="button" class="btn btn-sm btn-danger" id="btnClearAllSchedule" style="width:100%;margin-top:4px;">Xóa tất cả lịch…</button>
-                <button type="button" class="btn btn-sm" id="btnResetState" style="width:100%;margin-top:4px;">Đặt lại về lịch mẫu</button>
+                <button type="button" class="btn btn-sm" id="btnResetRealWeek" style="width:100%;margin-top:4px;">🔄 Đặt lại tuần hiện tại (Real-time)</button>
+                <button type="button" class="btn btn-sm dev-mode-only" id="btnResetState" style="width:100%;margin-top:4px;">Đặt lại về lịch mẫu</button>
               </div>
             </div>
           </div>
@@ -399,6 +442,17 @@
         <button type="button" class="btn btn-sm btn-icon" data-close-modal="overloadModal" aria-label="Đóng">✕</button>
       </div>
       <div class="modal-body" id="overloadModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: 30-SECOND ONBOARDING -->
+  <div class="modal-backdrop" id="onboardingModal" role="dialog" aria-modal="true" aria-labelledby="onboardingModalTitle">
+    <div class="modal-dialog modal-md">
+      <div class="modal-header">
+        <strong style="font-size:14px;">Thiết lập nhanh</strong>
+        <button type="button" class="btn btn-sm btn-icon" data-close-modal="onboardingModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="onboardingModalBody"></div>
     </div>
   </div>
 

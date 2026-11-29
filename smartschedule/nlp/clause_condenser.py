@@ -29,6 +29,12 @@ _WEEKDAY_VI_MAP: Dict[str, str] = {
     "Saturday": "Thứ Bảy",
     "Sunday": "Chủ Nhật",
     "Next Monday": "Thứ Hai tuần sau",
+    "Next Tuesday": "Thứ Ba tuần sau",
+    "Next Wednesday": "Thứ Tư tuần sau",
+    "Next Thursday": "Thứ Năm tuần sau",
+    "Next Friday": "Thứ Sáu tuần sau",
+    "Next Saturday": "Thứ Bảy tuần sau",
+    "Next Sunday": "Chủ Nhật tuần sau",
 }
 
 _DAY_CHIP_PATTERNS: Tuple[Tuple[str, str], ...] = (
@@ -95,22 +101,27 @@ def _parse_clock_token(hour_raw: str, min_raw: Optional[str], ampm_raw: Optional
 
 def _resolve_day_token(day_fragment: str, now_day: str) -> Optional[str]:
     norm = _strip_accents(day_fragment).lower()
+    has_next = bool(re.search(r"\b(?:tuan\s*(?:sau|toi)|next)\b", norm))
     for pat, wd in _DAY_CHIP_PATTERNS:
         if re.search(pat, norm):
-            return wd
+            return f"Next {wd}" if has_next else wd
     now_idx = WEEKDAYS.index(now_day) if now_day in WEEKDAYS else 0
     if re.search(r"\b(?:hom\s*nay|today)\b", norm):
         return now_day
     if re.search(r"\b(?:ngay\s*mai|mai|tomorrow)\b", norm):
-        return WEEKDAYS[(now_idx + 1) % 7]
+        target_idx = now_idx + 1
+        wd = WEEKDAYS[target_idx % 7]
+        return f"Next {wd}" if target_idx >= 7 else wd
     if re.search(r"\b(?:ngay\s*kia|ngay\s*mot)\b", norm):
-        return WEEKDAYS[(now_idx + 2) % 7]
+        target_idx = now_idx + 2
+        wd = WEEKDAYS[target_idx % 7]
+        return f"Next {wd}" if target_idx >= 7 else wd
     return None
 
 
 def _extract_cross_day_window(norm_text: str, now_day: str) -> Optional[Dict[str, str]]:
     """Detect a start-anchor + end-deadline window spanning days."""
-    day_expr = r"(?:ngay\s+)?(?:thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|hom\s*nay|ngay\s*mai|mai|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    day_expr = r"(?:ngay\s+)?(?:next\s+)?(?:thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|hom\s*nay|ngay\s*mai|mai|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+tuan\s*(?:sau|toi))?"
     time_expr = r"(\d{1,2})\s*(?::|h|gio)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?"
 
     pat_a = re.compile(

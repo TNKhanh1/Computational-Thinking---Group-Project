@@ -15,6 +15,25 @@ function _renderThinkingStage(thinkingSummary) {
     : "EDF, WSPT, LST";
   const selected = thinkingSummary.selected_algorithm || state.activeSolver || "SCORED_GREEDY";
 
+  const patternRules = Array.isArray(thinkingSummary.pattern_rules) ? thinkingSummary.pattern_rules : [];
+  const patternRulesHtml = patternRules.length
+    ? `<div class="thinking-pattern-rules">
+         <div class="thinking-pattern-title">🔗 Pattern → Quy tắc Logic Tất định:</div>
+         <div class="thinking-pattern-list">
+           ${patternRules
+             .map(
+               (r) => `
+             <div class="thinking-pattern-item">
+               <span class="badge badge-info mono">${esc(r.pattern_id || "P?")}</span>
+               <strong>${esc(r.pattern_name || "")}</strong>
+               <code class="mono">${esc(r.deterministic_rule || "")}</code>
+             </div>`
+             )
+             .join("")}
+         </div>
+       </div>`
+    : "";
+
   return `
     <details class="chat-thinking-stage" open>
       <summary class="chat-thinking-summary">
@@ -34,6 +53,7 @@ function _renderThinkingStage(thinkingSummary) {
           <strong>3. Kết quả thực thi:</strong>
           <span>${esc(thinkingSummary.outcome_summary_vi || "")}</span>
         </div>
+        ${patternRulesHtml}
         <div class="chat-thinking-pills mono">
           <span class="thinking-pill is-pruned" title="Trường hợp tốt nhất của nhóm này vẫn kém hơn trường hợp tệ nhất của nhóm có nhịp sinh học">Đã loại: ${esc(pruned)}</span>
           <span class="thinking-pill is-selected">Tối ưu: ${esc(selected)}</span>
@@ -52,6 +72,9 @@ function _renderHiddenParamDebugCard(task) {
     ? `Chia nhỏ (${task.work_rhythm || "BALANCED"}: ${task.min_chunk_min || 45}–${task.max_chunk_min || 90}p)`
     : "Giữ liền 1 khối (Atomic)";
 
+  const dagTxt = Array.isArray(task.depends_on) && task.depends_on.length ? task.depends_on.join(", ") : "Độc lập";
+  const avoidTxt = Array.isArray(task.avoid_windows) && task.avoid_windows.length ? task.avoid_windows.join(", ") : "";
+
   return `
     <div class="dev-hidden-card">
       <div class="dev-hidden-title">🛠️ Thông số ẩn của công việc</div>
@@ -61,20 +84,36 @@ function _renderHiddenParamDebugCard(task) {
         <span>Cường độ: <strong>L${task.cognitive_load || 2} · P${task.priority || 3}</strong></span>
         <span>Fallacy Buffer: <strong>${task.duration_min}p → ${plannedMin}p (×${effectiveMult.toFixed(2)})</strong></span>
         <span>Tách task: <strong>${esc(splitTxt)}</strong></span>
+        <span>Phụ thuộc DAG: <strong>${esc(dagTxt)}</strong></span>
+        ${avoidTxt ? `<span>Khung né: <strong>${esc(avoidTxt)}</strong></span>` : ""}
       </div>
     </div>`;
 }
 
-function _renderEdgeCaseCard(edgeCase) {
+function _renderEdgeCaseCard(edgeCase, msgId = "") {
   if (!edgeCase) return "";
+  if (edgeCase.resolved) {
+    return `
+      <div class="chat-alert-card chat-alert-ok">
+        <strong>✅ Đã xử lý gỡ kẹt</strong>
+        <p>Đã áp dụng: <strong>${esc(edgeCase.resolved.label || "Phương án gỡ kẹt")}</strong></p>
+      </div>`;
+  }
   const isDeadlock = edgeCase.type === "DEADLOCK";
+  const isPastTime = edgeCase.type === "PAST_TIME";
   const cls = isDeadlock ? "chat-alert-danger" : "chat-alert-warn";
-  const title = isDeadlock ? "🚨 Lịch bị kẹt / Trùng hạn chót" : "⚠️ Cảnh báo lịch trình dày đặc";
+  const title = isDeadlock
+    ? "🚨 Lịch bị kẹt / Trùng hạn chót"
+    : isPastTime
+      ? "⏰ Thời gian đặt lịch đã qua"
+      : "⚠️ Cảnh báo lịch trình dày đặc";
   const buttons = (edgeCase.suggestions || [])
     .map(
       (s, i) => `
       <button type="button"
               class="btn btn-sm ${i === 0 ? "btn-primary" : ""}"
+              data-edge-msg-id="${esc(msgId || "")}"
+              data-edge-label="${esc(s.label || "")}"
               data-edge-action="${esc(s.action || "PROMPT")}"
               data-edge-prompt="${esc(s.prompt || "")}"
               data-edge-opt-id="${esc(s.option_id || "")}"
@@ -141,6 +180,47 @@ function _renderMessageBubble(msg) {
     ? (state.tasks || []).find((t) => t.task_id === msg.tracedTaskId)
     : null;
 
+  const metaParts = [];
+  if (msg.attachmentDigest?.filename) {
+    const msCount = Array.isArray(msg.attachmentDigest.milestones) ? msg.attachmentDigest.milestones.length : 0;
+    metaParts.push(
+      `<div class="chat-meta-card">📄 <strong>Đề bài đính kèm:</strong> ${esc(msg.attachmentDigest.filename)} (${msCount} phần · gợi ý ~<strong>${esc(msg.attachmentDigest.suggested_total_min || 0)}p</strong>)</div>`
+    );
+  }
+  if (msg.conflict === "USER_VS_DOC_UNDERESTIMATE") {
+    metaParts.push(
+      `<div class="chat-meta-card is-warn">⚠️ Thời lượng bạn nhập đang thấp hơn đáng kể so với phân tích từ file đính kèm — hãy chọn một phương án bên dưới.</div>`
+    );
+  } else if (msg.conflict === "CIRCULAR_DEPENDENCY") {
+    metaParts.push(
+      `<div class="chat-meta-card is-warn">🔁 Phát hiện vòng lặp phụ thuộc (A → B → A) nên hệ thống tạm giữ thứ tự an toàn.</div>`
+    );
+  } else if (msg.conflict === "TIME_IN_PAST") {
+    metaParts.push(
+      `<div class="chat-meta-card is-warn">⏰ Thời gian hoặc hạn chót bạn yêu cầu đã ở quá khứ nên hệ thống chưa thêm vào lịch.</div>`
+    );
+  }
+  if (msg.adaptation?.preference_shifts?.length) {
+    metaParts.push(
+      `<div class="chat-meta-card">🔄 <strong>Thích nghi tuần mới:</strong> ${esc(msg.adaptation.preference_shifts.map((s) => s.reason_vi || s.shift || "").filter(Boolean).slice(0, 2).join(" · "))}</div>`
+    );
+  }
+  if (msg.chatEngine?.error_vi) {
+    metaParts.push(
+      `<div class="chat-meta-card is-warn">${esc(msg.chatEngine.error_vi)}</div>`
+    );
+  }
+
+  const engineTagHtml = msg.chatEngine
+    ? `<div style="margin-top:6px;font-size:11px;color:var(--p-muted);display:flex;align-items:center;gap:6px;">
+         ${
+           msg.chatEngine.mode === "gemini"
+             ? `<span>✨ ${esc(msg.chatEngine.model || "Gemini AI")}</span>`
+             : `<span>⚙️ Offline Regex${msg.chatEngine.error_code ? ` (${esc(msg.chatEngine.error_code)})` : ""}</span>`
+         }
+       </div>`
+    : "";
+
   return `
     <div class="chat-msg chat-msg-ai">
       <div class="chat-avatar" aria-hidden="true">AI</div>
@@ -148,11 +228,13 @@ function _renderMessageBubble(msg) {
         ${_renderThinkingStage(msg.thinkingSummary)}
         ${finalizedHtml}
         <div class="chat-ai-text">${esc(msg.text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>
+        ${metaParts.join("")}
         ${remHtml}
-        ${_renderEdgeCaseCard(msg.edgeCase)}
+        ${_renderEdgeCaseCard(msg.edgeCase, msg.id)}
         ${_renderHiddenParamDebugCard(tracedTaskObj)}
         ${chipsHtml ? `<div class="chat-chip-row">${chipsHtml}</div>` : ""}
         ${postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}
+        ${engineTagHtml}
       </div>
     </div>`;
 }
@@ -193,10 +275,20 @@ function _renderChatSurface(container, { compact = false } = {}) {
     ADD_TASK: "Nhập việc cần làm, khung giờ hoặc thời lượng & hạn chót (VD: Làm bài tập Giải tích 2 tiếng trước 21h thứ 5)...",
   };
 
+  const aiStatus = state.chatBrainStatus || {};
+  const hasLocalKey = Boolean(localStorage.getItem("smartschedule_gemini_key"));
+  const keyFailed = aiStatus.key_valid === false;
+  const llmOn = !keyFailed && Boolean(aiStatus.llm_active || hasLocalKey);
+  const aiBadgeHtml = keyFailed
+    ? `<span class="badge badge-danger" title="${esc(aiStatus.error_vi || "GEMINI_API_KEY không hợp lệ")}">❌ Gemini Key lỗi · Mở ⚙️ để kiểm tra</span>`
+    : llmOn
+      ? `<span class="badge badge-ok" title="Chatbot đang dùng Gemini AI để hiểu ngữ cảnh tự nhiên">✨ AI Gemini (${esc(aiStatus.model || "flash")})</span>`
+      : `<span class="badge badge-warn" title="Chưa có GEMINI_API_KEY — mở Cài đặt (⚙️) để dán key miễn phí">⚙️ Chế độ Offline (Regex) · Dán Gemini Key ở ⚙️</span>`;
+
   const heroHtml = !hasMessages && !compact
     ? `
       <div class="chat-empty-hero">
-        <div class="chat-hero-badge">Trợ lý xếp lịch</div>
+        <div class="chat-hero-badge">Trợ lý xếp lịch · ${aiBadgeHtml}</div>
         <h1>Hôm nay bạn muốn sắp xếp lịch trình thế nào?</h1>
         <p>Nhắn tự nhiên việc cần làm cùng khung giờ (hoặc hạn chót). Nếu thiếu thông tin, mình sẽ hỏi lại ngắn gọn.</p>
         ${_renderSuggestionCards(false)}
@@ -210,10 +302,18 @@ function _renderChatSurface(container, { compact = false } = {}) {
           <strong>Trợ lý tinh chỉnh trực tiếp</strong>
           <div style="font-size:11.5px;color:var(--p-muted);">Nhắn để dời, thêm hoặc gỡ kẹt ngay trên lịch</div>
         </div>
-        <button type="button" class="btn btn-sm btn-ghost" id="btnToggleCopilotDrawer" title="Thu gọn trợ lý để mở rộng lịch trình" aria-label="Thu gọn trợ lý">⇥</button>
+        <div style="display:flex;gap:4px;align-items:center;">
+          ${hasMessages ? `<button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới đoạn chat (giữ nguyên lịch)">🧹</button>` : ""}
+          <button type="button" class="btn btn-sm btn-ghost" id="btnToggleCopilotDrawer" title="Thu gọn trợ lý để mở rộng lịch trình" aria-label="Thu gọn trợ lý">⇥</button>
+        </div>
       </div>
       ${!hasMessages ? _renderSuggestionCards(true) : ""}`
-    : "";
+    : hasMessages
+      ? `<div class="chat-full-head">
+           <span style="font-size:12px;color:var(--p-muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Lịch sử trò chuyện được giữ tự động qua F5 ${aiBadgeHtml}</span>
+           <button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới chat (giữ nguyên lịch)">🧹 Làm mới chat</button>
+         </div>`
+      : "";
 
   const streamHtml = hasMessages
     ? `<div class="chat-messages-stream" data-chat-stream>${state.chatMessages.map(_renderMessageBubble).join("")}</div>`
@@ -237,6 +337,15 @@ function _renderChatSurface(container, { compact = false } = {}) {
        </div>`
     : "";
 
+  const pendingAttachBadges = (state.pendingAttachments || [])
+    .map(
+      (att, idx) => `<div class="chat-mode-pill">
+         <span>📎 <strong>${esc(att.filename)}</strong></span>
+         <button type="button" data-remove-attachment="${idx}" aria-label="Bỏ tệp">✕</button>
+       </div>`
+    )
+    .join("");
+
   container.innerHTML = `
     <div class="chat-surface ${compact ? "is-copilot" : "is-full"}">
       ${copilotHeaderHtml}
@@ -244,9 +353,11 @@ function _renderChatSurface(container, { compact = false } = {}) {
         ${heroHtml}
         ${streamHtml}
       </div>
-      <div class="chat-composer-wrap">
-        ${activeModeBadge || pendingBadge ? `<div class="chat-status-pills">${activeModeBadge}${pendingBadge}</div>` : ""}
+      <div class="chat-composer-wrap" data-chat-dropzone>
+        ${activeModeBadge || pendingBadge || pendingAttachBadges ? `<div class="chat-status-pills">${activeModeBadge}${pendingBadge}${pendingAttachBadges}</div>` : ""}
         <form class="chat-composer-form" data-chat-form>
+          <input type="file" data-chat-file-input accept=".ics,.txt,.md,.pdf" hidden />
+          <button type="button" class="btn btn-ghost btn-icon chat-attach-btn" data-chat-attach-trigger title="Đính kèm lịch .ics hoặc đề bài (.pdf, .md, .txt)" aria-label="Đính kèm tệp" ${state.chatBusy ? "disabled" : ""}>📎</button>
           <textarea class="chat-input"
                     data-chat-input
                     rows="${compact ? 2 : 1}"
@@ -267,6 +378,65 @@ function _wireChatContainer(container, callbacks) {
   if (!container) return;
   const inputEl = container.querySelector("[data-chat-input]");
   const formEl = container.querySelector("[data-chat-form]");
+  const fileInp = container.querySelector("[data-chat-file-input]");
+  const attachBtn = container.querySelector("[data-chat-attach-trigger]");
+  const dropZone = container.querySelector("[data-chat-dropzone]");
+
+  const handleFilesSelected = (files) => {
+    const file = files?.[0];
+    if (!file) return;
+    const lowerName = String(file.name || "").toLowerCase();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || "");
+      if (lowerName.endsWith(".ics")) {
+        callbacks.onImportIcsFile?.(file.name, content);
+      } else {
+        state.pendingAttachments = [
+          ...(state.pendingAttachments || []).filter((a) => a.filename !== file.name),
+          { filename: file.name, content },
+        ];
+        renderChatWorkspaces(callbacks);
+      }
+    };
+    if (lowerName.endsWith(".pdf")) {
+      reader.readAsDataURL(file);
+    } else {
+      reader.readAsText(file);
+    }
+  };
+
+  attachBtn?.addEventListener("click", () => fileInp?.click());
+  fileInp?.addEventListener("change", (e) => {
+    handleFilesSelected(e.target.files);
+    e.target.value = "";
+  });
+  dropZone?.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      dropZone.classList.add("is-drag-over");
+    }
+  });
+  dropZone?.addEventListener("dragleave", () => dropZone.classList.remove("is-drag-over"));
+  dropZone?.addEventListener("drop", (e) => {
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      dropZone.classList.remove("is-drag-over");
+      handleFilesSelected(e.dataTransfer.files);
+    }
+  });
+
+  container.querySelectorAll("[data-remove-attachment]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-remove-attachment"));
+      state.pendingAttachments = (state.pendingAttachments || []).filter((_, i) => i !== idx);
+      renderChatWorkspaces(callbacks);
+    });
+  });
+
+  container.querySelectorAll("[data-clear-chat-history]").forEach((btn) => {
+    btn.addEventListener("click", () => callbacks.onClearChat?.());
+  });
 
   container.querySelector("#btnToggleCopilotDrawer")?.addEventListener("click", () => {
     callbacks.onToggleCopilotDrawer?.();
@@ -275,13 +445,20 @@ function _wireChatContainer(container, callbacks) {
   formEl?.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = inputEl?.value.trim();
-    if (!val || state.chatBusy) return;
-    inputEl.value = "";
-    callbacks.onSendChatPrompt(val, state.chatModeHint);
+    const atts = [...(state.pendingAttachments || [])];
+    if ((!val && atts.length === 0) || state.chatBusy) return;
+    if (inputEl) inputEl.value = "";
+    state.pendingAttachments = [];
+    callbacks.onSendChatPrompt(val || `Phân tích tệp đính kèm ${atts[0]?.filename || ""}`, state.chatModeHint, atts);
+  });
+
+  inputEl?.addEventListener("input", () => {
+    inputEl.style.height = "auto";
+    inputEl.style.height = `${Math.min(130, Math.max(36, inputEl.scrollHeight))}px`;
   });
 
   inputEl?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       formEl?.requestSubmit();
     }
@@ -329,16 +506,24 @@ function _wireChatContainer(container, callbacks) {
   container.querySelectorAll("[data-edge-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const act = btn.getAttribute("data-edge-action");
+      const msgId = btn.getAttribute("data-edge-msg-id") || "";
+      const label = btn.getAttribute("data-edge-label") || btn.textContent.trim();
       if (act === "OVERLOAD_OPTION") {
-        callbacks.onPreviewOverloadOption?.(
-          btn.getAttribute("data-edge-opt-id"),
-          btn.getAttribute("data-edge-opt-code"),
-          btn.getAttribute("data-edge-opt-task")
-        );
+        callbacks.onApplyChatOverloadOption?.({
+          msgId,
+          label,
+          optionId: btn.getAttribute("data-edge-opt-id"),
+          optionCode: btn.getAttribute("data-edge-opt-code"),
+          targetTaskId: btn.getAttribute("data-edge-opt-task"),
+        });
       } else if (act === "PROMPT") {
+        const targetMsg = state.chatMessages.find((m) => m.id === msgId);
+        if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label, appliedAt: Date.now() };
         const p = btn.getAttribute("data-edge-prompt");
         if (p) callbacks.onSendChatPrompt(p, "AUTO");
       } else if (act === "DISMISS") {
+        const targetMsg = state.chatMessages.find((m) => m.id === msgId);
+        if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label: "Giữ nguyên lịch hiện tại", appliedAt: Date.now() };
         state.edgeCaseBanner = null;
         renderChatWorkspaces(callbacks);
       }

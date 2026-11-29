@@ -24,6 +24,7 @@ export const state = {
   tasks: [],
   pinnedBlocks: [],
   completedBlocks: {}, // block_id -> { actual_min, completed_at }
+  completedHistory: [], // persisted log of completed tasks shown in "Quá khứ" tab
   disruptionPreset: null,
   overrunPreset: null,
 
@@ -49,6 +50,7 @@ export const state = {
   leftSidebarOpen: true,
   copilotCollapsed: false,
   developerMode: false,
+  isDevSample: false,
   devPanelOpen: false,
   theme: localStorage.getItem("smartschedule_theme") || "botanical", // botanical | light | dark
   inputTab: "tasks", // tasks | commitments | profile
@@ -57,6 +59,9 @@ export const state = {
 
   // Chat-First Assistant & Synchronized Calendar Copilot State
   chatMessages: [], // shared transcript across #viewChat and #calendarCopilotDrawer
+  chatBrainStatus: { llm_active: false, provider: "offline", model: "" },
+  pendingAttachments: [], // [{ filename, content }] queued on composer
+  hasCompletedOnboarding: false,
   chatModeHint: "AUTO", // AUTO | ADD_RECURRING | ADD_TASK | MODIFY_HIDDEN | ADJUST_DEADLINE
   pendingChatDraft: null,
   lastMutatedTaskId: null,
@@ -107,6 +112,26 @@ export function invalidateSolverCaches() {
   state.benchmarkData = null;
   state.weightsData = null;
   state.overloadPreview = null;
+}
+
+export function serializeChatMessages(messages, maxCount = 30) {
+  const list = Array.isArray(messages) ? messages.slice(-Math.max(1, maxCount)) : [];
+  return list.map((m) => ({
+    id: m.id,
+    role: m.role,
+    text: m.text || "",
+    quickChips: Array.isArray(m.quickChips) ? m.quickChips : [],
+    postActions: Array.isArray(m.postActions) ? m.postActions : [],
+    edgeCase: m.edgeCase || null,
+    remainingEstimation: m.remainingEstimation || null,
+    thinkingSummary: m.thinkingSummary || null,
+    finalizedMessage: m.finalizedMessage || "",
+    tracedTaskId: m.tracedTaskId || null,
+    conflict: m.conflict || null,
+    attachmentDigest: m.attachmentDigest || null,
+    adaptation: m.adaptation || null,
+    chatEngine: m.chatEngine || null,
+  }));
 }
 
 export function buildApiPayload(algorithmOverride = null) {
