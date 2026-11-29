@@ -155,6 +155,45 @@ export function slotToMinuteInDay(slot) {
   return (Number(slot || 0) % 96) * 15;
 }
 
+export function formatLocalIsoWithOffset(dt = new Date()) {
+  const yyyy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  const hh = String(dt.getHours()).padStart(2, "0");
+  const min = String(dt.getMinutes()).padStart(2, "0");
+  const tzMin = -dt.getTimezoneOffset();
+  const sign = tzMin >= 0 ? "+" : "-";
+  const absMin = Math.abs(tzMin);
+  const tzH = String(Math.floor(absMin / 60)).padStart(2, "0");
+  const tzM = String(absMin % 60).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}:00${sign}${tzH}:${tzM}`;
+}
+
+export function getCurrentRealWeekAnchors(dt = new Date()) {
+  const diffToMon = (dt.getDay() + 6) % 7;
+  const mon = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - diffToMon, 0, 0, 0, 0);
+  return {
+    planning_week_start: formatLocalIsoWithOffset(mon),
+    now: formatLocalIsoWithOffset(dt),
+    todayDayIdx: diffToMon,
+  };
+}
+
+export function resolveNowExactMinute(commitments) {
+  const nowStr = commitments?.now;
+  if (nowStr) {
+    const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    if (isoMatch) {
+      return Number(isoMatch[4]) * 60 + Number(isoMatch[5]);
+    }
+    const dayMatch = String(nowStr).match(/^(Next\s+)?([A-Za-z]+)\s+(\d{1,2}):(\d{2})/i);
+    if (dayMatch) {
+      return Number(dayMatch[3]) * 60 + Number(dayMatch[4]);
+    }
+  }
+  return slotToMinuteInDay(resolveNowSlot(commitments));
+}
+
 export function resolveNowSlot(commitments) {
   const nowStr = commitments?.now;
   if (!nowStr) return 0;

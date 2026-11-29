@@ -1,0 +1,4 @@
+# Optional lazy-loaded NLP & PDF extras (installed separately to keep core requirements lightweight)
+# Install only when enabling free local NLP (`NL_CONTEXT_BACKEND=free`) or rich PDF extraction:
+spacy>=3.7.0
+pypdf>=4.0.0

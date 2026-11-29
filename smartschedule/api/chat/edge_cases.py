@@ -10,9 +10,34 @@ from smartschedule.core.calibration import compute_ewma_calibration
 from smartschedule.core.estimate_buffer import multiplier_for_habit, multiplier_for_load
 from smartschedule.core.models import CommitmentsProfile, ScheduleOutput, Task
 from smartschedule.core.storage import list_completion_logs
-from smartschedule.core.utils import SLOTS_PER_DAY, round_up_to_15
+from smartschedule.core.utils import SLOTS_PER_DAY, iso_to_slot, minutes_to_slots, round_up_to_15
 from smartschedule.nlp.clause_condenser import _WEEKDAY_VI_MAP, _extract_flexible_duration_min
 from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
+
+
+def _is_unplaced_past_time(
+    u: Dict[str, Any],
+    task_by_id: Dict[str, Task],
+    profile: CommitmentsProfile,
+    now_slot: Optional[int],
+) -> bool:
+    code = str(u.get("reason_code") or "").upper()
+    if code in ("PAST_DUE", "DEADLINE_IN_PAST") or "DEADLINE_IN_PAST" in str(u.get("reason") or ""):
+        return True
+    t = task_by_id.get(str(u.get("task_id") or ""))
+    if t is None:
+        return False
+    ws_iso = getattr(profile, "planning_week_start", "2026-11-02T00:00:00+07:00")
+    dl_slot, is_past_due_week, _ = t.resolve_deadline_status(ws_iso)
+    if is_past_due_week:
+        return True
+    if now_slot is not None and dl_slot is not None:
+        if dl_slot <= now_slot:
+            return True
+        sa_slot = t.resolve_start_after_slot(ws_iso)
+        if sa_slot is not None and sa_slot < now_slot and (dl_slot - now_slot) < minutes_to_slots(t.duration_min):
+            return True
+    return False
 
 
 def analyze_schedule_edge_cases(
@@ -22,17 +47,23 @@ def analyze_schedule_edge_cases(
 ) -> Optional[Dict[str, Any]]:
     """
     Detect:
+      - PAST_TIME: unplaced tasks whose deadline/window has already passed.
       - DEADLOCK: genuine unplaced tasks due to overlapping deadlines or capacity shortage.
       - DENSE_WARNING: feasible (0 unplaced) but intense daily load (>= 420m) or crunch/high fatigue.
     """
-    genuine_unplaced = [
-        u
-        for u in (out.unplaced_tasks or [])
-        if str(u.get("reason_code") or "").upper() not in ("PAST_DUE", "DEADLINE_IN_PAST")
-        and "DEADLINE_IN_PAST" not in str(u.get("reason") or "")
-    ]
+    ws_iso = getattr(profile, "planning_week_start", "2026-11-02T00:00:00+07:00")
+    now_slot = iso_to_slot(profile.now, week_start_iso=ws_iso) if getattr(profile, "now", None) else None
+    task_by_id = {t.task_id: t for t in (tasks or [])}
 
-    if genuine_unplaced or out.status in ("INFEASIBLE_CAPACITY", "NO_SCHEDULE_FOUND"):
+    past_unplaced: List[Dict[str, Any]] = []
+    genuine_unplaced: List[Dict[str, Any]] = []
+    for u in out.unplaced_tasks or []:
+        if _is_unplaced_past_time(u, task_by_id, profile, now_slot):
+            past_unplaced.append(u)
+        else:
+            genuine_unplaced.append(u)
+
+    if genuine_unplaced or (out.status in ("INFEASIBLE_CAPACITY", "NO_SCHEDULE_FOUND") and not past_unplaced):
         titles = [str(u.get("title") or u.get("task_id") or "Công việc") for u in genuine_unplaced]
         shortage_min = int(out.overload.shortage_minutes) if out.overload else sum(
             int(u.get("duration_min") or 60) for u in genuine_unplaced
@@ -73,6 +104,23 @@ def analyze_schedule_edge_cases(
                 "Bạn chọn một hướng gỡ rối nhẹ nhàng bên dưới nhé:"
             ),
             "suggestions": suggestions,
+        }
+
+    if past_unplaced:
+        past_titles = [str(u.get("title") or u.get("task_id") or "Công việc") for u in past_unplaced]
+        first_title = past_titles[0]
+        return {
+            "type": "PAST_TIME",
+            "severity": "warn",
+            "past_titles": past_titles,
+            "message_vi": (
+                f"Không thể xếp {len(past_titles)} công việc vì thời gian hoặc hạn chót đã qua "
+                f"({', '.join(past_titles[:3])}). Bạn hãy dời sang khung giờ tương lai hoặc xóa bỏ nhé:"
+            ),
+            "suggestions": [
+                {"action": "PROMPT", "label": f"📅 Dời '{first_title}' sang ngày mai", "prompt": f"Dời hạn {first_title} sang 23:59 ngày mai"},
+                {"action": "PROMPT", "label": f"🗑️ Xóa '{first_title}'", "prompt": f"Xóa công việc {first_title}"},
+            ],
         }
 
     horizon_days = max(7, min(14, int(getattr(profile, "horizon_days", 7) or 7)))

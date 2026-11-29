@@ -45,13 +45,15 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 VALID_TASK_CATEGORIES = ("EXAM", "QUIZ", "PROJECT", "LAB", "ASSIGNMENT", "READING", "HABIT")
 VALID_FIXED_CATEGORIES = ("ACADEMIC_CLASS", "MEAL", "WORK", "MEETING")
 DEFAULT_GEMINI_MODELS = (
-    "gemini-3-flash-preview",
     "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
 )
 # Models verified as 404/deprecated or severely throttled; skip immediately if others exist
-_UNAVAILABLE_MODELS = {"gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"}
+_UNAVAILABLE_MODELS = {"gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview"}
 _CLIENT_CACHE: Dict[str, Any] = {}
 _ENV_LOADED = False
 DURATION_CHIP_OPTIONS = (30, 60, 90, 120)
@@ -655,22 +657,30 @@ class OfflineNLParser:
         return None, True
 
     def extract_deadline_day(self, norm_text: str, now_day: str) -> Tuple[Optional[str], bool]:
-        if re.search(r"\b(?:thu\s*(?:2|hai)|monday|mon)\s+tuan\s*sau\b", norm_text):
-            return "Next Monday", False
+        has_next_week = bool(re.search(r"\b(?:tuan\s*(?:sau|toi)|next\s+week)\b", norm_text))
+        for pattern, weekday in _WEEKDAY_PATTERNS:
+            if re.search(rf"(?:{pattern})\s+(?:tuan\s*(?:sau|toi)|next\s+week)\b", norm_text) or re.search(
+                rf"\bnext\s+(?:{pattern})\b", norm_text
+            ):
+                return f"Next {weekday}", False
 
         for pattern, weekday in _WEEKDAY_PATTERNS:
             if re.search(pattern, norm_text):
-                return weekday, False
+                return (f"Next {weekday}" if has_next_week else weekday), False
 
         now_idx = WEEKDAYS.index(now_day) if now_day in WEEKDAYS else 0
         if re.search(r"\b(?:ngay\s*kia|ngay\s*mot|day\s*after\s*tomorrow)\b", norm_text):
-            return WEEKDAYS[(now_idx + 2) % 7], False
+            target_idx = now_idx + 2
+            wd = WEEKDAYS[target_idx % 7]
+            return (f"Next {wd}" if target_idx >= 7 else wd), False
         if re.search(r"\b(?:ngay\s*mai|sang\s*mai|trua\s*mai|chieu\s*mai|toi\s*mai|tomorrow|mai)\b", norm_text):
-            return WEEKDAYS[(now_idx + 1) % 7], False
+            target_idx = now_idx + 1
+            wd = WEEKDAYS[target_idx % 7]
+            return (f"Next {wd}" if target_idx >= 7 else wd), False
         if re.search(r"\b(?:hom\s*nay|today|toi\s*nay|chieu\s*nay|sang\s*nay|trua\s*nay)\b", norm_text):
             return now_day, False
         if re.search(r"\b(?:cuoi\s*tuan|weekend)\b", norm_text):
-            return "Sunday", False
+            return ("Next Sunday" if has_next_week else "Sunday"), False
 
         return None, True
 

@@ -13,6 +13,7 @@ import {
   fmtDDMMYYYY,
   getEnergyForHour,
   getSleepSegmentsForDay,
+  humanizeWeekdaysVi,
   minToHHMM,
   parseWeekStartDate,
   resolveNowSlot,
@@ -27,6 +28,39 @@ export function renderListView(container, callbacks) {
   const todayDayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
 
   const blocks = state.currentSchedule?.blocks || [];
+  const placedTaskIds = new Set(blocks.map((b) => String(b.task_id || "")));
+  const taskById = new Map((state.tasks || []).map((t) => [String(t.task_id || ""), t]));
+  const unplacedMap = new Map();
+  for (const u of state.currentSchedule?.unplaced_tasks || []) {
+    const tid = String(u.task_id || "");
+    if (!tid) continue;
+    const rawT = taskById.get(tid);
+    unplacedMap.set(tid, {
+      task_id: tid,
+      title: u.title || rawT?.title || tid,
+      duration_min: Number(u.duration_min || rawT?.duration_min || 60),
+      category: rawT?.category || u.category || "ASSIGNMENT",
+      deadline_day: rawT?.deadline_day || u.deadline_day || "",
+      deadline_time: rawT?.deadline_time || u.deadline_time || "",
+      reason: u.reason || "Chưa tìm được khe trống phù hợp",
+      reason_code: u.reason_code || "",
+    });
+  }
+  for (const t of state.tasks || []) {
+    const tid = String(t.task_id || "");
+    if (!tid || placedTaskIds.has(tid) || unplacedMap.has(tid)) continue;
+    unplacedMap.set(tid, {
+      task_id: tid,
+      title: t.title || tid,
+      duration_min: Number(t.duration_min || 60),
+      category: t.category || "ASSIGNMENT",
+      deadline_day: t.deadline_day || "",
+      deadline_time: t.deadline_time || "",
+      reason: "Chưa được xếp lên lịch",
+      reason_code: "",
+    });
+  }
+  const allUnplaced = Array.from(unplacedMap.values());
   const pinnedIds = new Set((state.pinnedBlocks || []).map((b) => b.block_id));
   const warningBlockIds = new Set();
   for (const c of state.currentEvaluation?.d1_icee_critiques || []) {
@@ -35,6 +69,7 @@ export function renderListView(container, callbacks) {
 
   const filter = state.listFilter || "all";
   const search = (state.listSearch || "").trim().toLowerCase();
+  const completedHistory = Array.isArray(state.completedHistory) ? state.completedHistory : [];
 
   const dayGroupsHtml = [];
 
@@ -72,6 +107,7 @@ export function renderListView(container, callbacks) {
       const eSlot = d * 96 + Math.floor(ev.endMin / 15);
       items.push({
         kind: "fixed",
+        eventId: ev.event_id || null,
         startMin: ev.startMin,
         endMin: ev.endMin,
         durationMin: ev.durationMin,
@@ -150,6 +186,7 @@ export function renderListView(container, callbacks) {
     if (filtered.length === 0) continue;
 
     const totalLoad = classMin + studyMin;
+    if (filter === "unplaced") continue;
     const rowsHtml = filtered
       .map((it) => {
         const temporalBadge =
@@ -186,14 +223,17 @@ export function renderListView(container, callbacks) {
                   <span class="badge ${catBadgeCls}">${esc(CATEGORY_LABELS[it.category] || it.category)}</span>
                 </div>
               </div>
-              <div class="chrono-item-actions" style="color:var(--p-muted);font-size:12px;">Cố định</div>
+              <div class="chrono-item-actions" style="color:var(--p-muted);font-size:12px;">
+                <span>Cố định</span>
+                ${it.eventId ? `<button type="button" class="btn btn-sm btn-danger" data-list-del-fixed="${esc(it.eventId)}" title="Xóa lịch cố định này">🗑️</button>` : ""}
+              </div>
             </div>`;
         }
 
         const b = it.block;
         const loadCls = it.load === 3 ? "badge-danger" : it.load === 2 ? "badge-warn" : "badge-ok";
         return `
-          <div class="chrono-item ${it.temporal === "past" ? "is-past" : ""} ${it.temporal === "now" ? "is-now" : ""}">
+          <div class="chrono-item is-clickable ${it.temporal === "past" ? "is-past" : ""} ${it.temporal === "now" ? "is-now" : ""}" data-list-row-inspect="${esc(b.block_id)}">
             <div>${temporalBadge}</div>
             <div class="mono" style="font-weight:600;">${minToHHMM(it.startMin)} – ${minToHHMM(it.endMin)} <span style="color:var(--p-muted);font-weight:400;">(${it.durationMin}p)</span></div>
             <div style="display:flex;flex-direction:column;gap:3px;">
@@ -209,8 +249,8 @@ export function renderListView(container, callbacks) {
             </div>
             <div class="chrono-item-actions">
               <button type="button" class="btn btn-sm" data-list-pin="${esc(b.block_id)}">${it.isPinned ? "Bỏ ghim" : "Ghim"}</button>
-              <button type="button" class="btn btn-sm" data-list-checkin="${esc(b.block_id)}">Hoàn thành</button>
               <button type="button" class="btn btn-sm btn-tonal" data-list-inspect="${esc(b.block_id)}">Chi tiết</button>
+              <button type="button" class="btn btn-sm btn-danger" data-list-del-task="${esc(b.task_id)}" title="Xóa công việc này">🗑️</button>
             </div>
           </div>`;
       })
@@ -233,17 +273,118 @@ export function renderListView(container, callbacks) {
       </section>`);
   }
 
+  const filteredUnplaced = allUnplaced.filter((u) => {
+    if (!["all", "study", "warning", "unplaced"].includes(filter)) return false;
+    if (search) {
+      const hay = `${u.title} ${u.category} ${u.reason} ${u.deadline_day}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  const unplacedSectionHtml =
+    filteredUnplaced.length > 0
+      ? `<section class="card chrono-day-group" id="listUnplacedSection">
+          <header class="chrono-day-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>⚠️ Việc chưa xếp được lên lịch (${filteredUnplaced.length})</strong>
+              <span class="badge badge-danger">Cần sửa giờ hoặc xóa bớt</span>
+            </div>
+            <div class="mono" style="font-size:12px;color:var(--p-muted);">${filteredUnplaced.length} việc chờ xử lý</div>
+          </header>
+          <div>
+            ${filteredUnplaced
+              .map(
+                (u) => `
+              <div class="chrono-item">
+                <div><span class="badge badge-danger">Chưa xếp</span></div>
+                <div class="mono" style="font-weight:600;">${u.duration_min}p${u.deadline_day ? `<div style="font-size:11px;color:var(--p-muted);font-weight:400;">Hạn: ${esc(u.deadline_day)} ${esc(u.deadline_time || "")}</div>` : ""}</div>
+                <div style="display:flex;flex-direction:column;gap:3px;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong>${esc(u.title)}</strong>
+                    <span class="badge badge-neutral">${esc(CATEGORY_LABELS[u.category] || u.category)}</span>
+                  </div>
+                  <div style="font-size:12px;color:var(--p-muted);">${esc(u.reason)}</div>
+                </div>
+                <div class="chrono-item-actions">
+                  <button type="button" class="btn btn-sm" data-list-edit-task="${esc(u.task_id)}">✏️ Sửa</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-list-del-task="${esc(u.task_id)}">🗑️ Xóa</button>
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+  const filteredCompleted =
+    filter === "past"
+      ? completedHistory.filter((c) => {
+          if (!search) return true;
+          const hay = `${c.title || ""} ${c.category || ""} ${c.day || ""}`.toLowerCase();
+          return hay.includes(search);
+        })
+      : [];
+
+  const completedSectionHtml =
+    filteredCompleted.length > 0
+      ? `<section class="card chrono-day-group" id="listCompletedSection">
+          <header class="chrono-day-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>✅ Việc đã hoàn thành (${filteredCompleted.length})</strong>
+              <span class="badge badge-ok">Đã lưu lịch sử</span>
+            </div>
+            <div class="mono" style="font-size:12px;color:var(--p-muted);">${filteredCompleted.length} việc đã xong</div>
+          </header>
+          <div>
+            ${filteredCompleted
+              .map((c) => {
+                const slotTxt = c.day && c.start_time ? `${humanizeWeekdaysVi(c.day)} ${c.start_time}–${c.end_time || ""}` : "";
+                const doneDt = c.completed_at ? new Date(c.completed_at) : null;
+                const doneAtTxt =
+                  doneDt && !Number.isNaN(doneDt.getTime())
+                    ? `${String(doneDt.getHours()).padStart(2, "0")}:${String(doneDt.getMinutes()).padStart(2, "0")} · ${String(doneDt.getDate()).padStart(2, "0")}/${String(doneDt.getMonth() + 1).padStart(2, "0")}`
+                    : "";
+                const timeNote = [slotTxt, doneAtTxt ? `Xong lúc ${doneAtTxt}` : ""].filter(Boolean).join(" · ");
+                return `
+                  <div class="chrono-item is-past">
+                    <div><span class="badge badge-ok">Đã hoàn thành</span></div>
+                    <div class="mono" style="font-weight:600;">${Number(c.actual_min || c.planned_min || 60)}p${
+                      c.planned_min && Number(c.actual_min) !== Number(c.planned_min)
+                        ? `<div style="font-size:11px;color:var(--p-muted);font-weight:400;">Dự kiến: ${c.planned_min}p</div>`
+                        : ""
+                    }</div>
+                    <div style="display:flex;flex-direction:column;gap:3px;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <strong>${esc(c.title || c.task_id)}</strong>
+                        <span class="badge badge-neutral">${esc(CATEGORY_LABELS[c.category] || c.category || "Khác")}</span>
+                      </div>
+                      ${timeNote ? `<div style="font-size:12px;color:var(--p-muted);">${esc(timeNote)}</div>` : ""}
+                    </div>
+                    <div class="chrono-item-actions">
+                      <button type="button" class="btn btn-sm btn-danger" data-list-del-completed="${esc(c.id)}" title="Xóa khỏi lịch sử">🗑️</button>
+                    </div>
+                  </div>`;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+  const filterOptions = [
+    ["all", "Tất cả"],
+    ["study", "Chỉ việc tự học"],
+    ...(allUnplaced.length > 0 ? [["unplaced", `Chưa xếp được (${allUnplaced.length})`]] : []),
+    ["past", completedHistory.length > 0 ? `Quá khứ (${completedHistory.length})` : "Quá khứ"],
+    ["today", "Hôm nay"],
+    ["future", "Sắp tới"],
+    ["warning", "Có cảnh báo"],
+  ];
+
   container.innerHTML = `
     <div class="card list-toolbar">
       <div class="filter-pills">
-        ${[
-          ["all", "Tất cả"],
-          ["study", "Chỉ việc tự học"],
-          ["past", "Quá khứ"],
-          ["today", "Hôm nay"],
-          ["future", "Sắp tới"],
-          ["warning", "Có cảnh báo"],
-        ]
+        ${filterOptions
           .map(
             ([k, lbl]) =>
               `<button type="button" class="filter-pill ${filter === k ? "active" : ""}" data-list-filter="${k}">${lbl}</button>`
@@ -259,8 +400,11 @@ export function renderListView(container, callbacks) {
       </div>
     </div>
 
+    ${completedSectionHtml}
+    ${unplacedSectionHtml}
+
     ${
-      dayGroupsHtml.length > 0
+      dayGroupsHtml.length > 0 || unplacedSectionHtml || completedSectionHtml
         ? dayGroupsHtml.join("")
         : `<div class="card" style="padding:28px;text-align:center;color:var(--p-muted);">Không có mục nào khớp với bộ lọc hiện tại.</div>`
     }
@@ -281,13 +425,28 @@ export function renderListView(container, callbacks) {
     renderListView(container, callbacks);
   });
 
+  container.querySelectorAll("[data-list-row-inspect]").forEach((row) =>
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("button, a, input, select, textarea")) return;
+      callbacks.onInspectBlock(row.getAttribute("data-list-row-inspect"));
+    })
+  );
   container.querySelectorAll("[data-list-inspect]").forEach((btn) =>
     btn.addEventListener("click", () => callbacks.onInspectBlock(btn.getAttribute("data-list-inspect")))
   );
   container.querySelectorAll("[data-list-pin]").forEach((btn) =>
     btn.addEventListener("click", () => callbacks.onTogglePin(btn.getAttribute("data-list-pin")))
   );
-  container.querySelectorAll("[data-list-checkin]").forEach((btn) =>
-    btn.addEventListener("click", () => callbacks.onInspectBlock(btn.getAttribute("data-list-checkin"), "checkin"))
+  container.querySelectorAll("[data-list-del-fixed]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onDeleteFixedEvent?.(btn.getAttribute("data-list-del-fixed")))
+  );
+  container.querySelectorAll("[data-list-edit-task]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onEditTask?.(btn.getAttribute("data-list-edit-task")))
+  );
+  container.querySelectorAll("[data-list-del-task]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onDeleteTask?.(btn.getAttribute("data-list-del-task")))
+  );
+  container.querySelectorAll("[data-list-del-completed]").forEach((btn) =>
+    btn.addEventListener("click", () => callbacks.onDeleteCompletedHistory?.(btn.getAttribute("data-list-del-completed")))
   );
 }

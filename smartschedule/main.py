@@ -102,6 +102,10 @@ def print_schedule_report(output, label: str):
 
 def main():
     parser = argparse.ArgumentParser(description="SmartSchedule Baseline V0 CLI Runner")
+    parser.add_argument("--serve", action="store_true", help="Start the SmartSchedule FastAPI web server")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host address when running --serve")
+    parser.add_argument("--port", type=int, default=8000, help="Port when running --serve")
+    parser.add_argument("--reload", action="store_true", help="Enable auto-reload when running --serve")
     parser.add_argument("--preset", choices=["minh", "lan", "empty"], default="minh", help="Preset dataset to load (minh, lan, or empty)")
     parser.add_argument("--scenario", type=str, default=None, help="Run a specific scenario ID (T01..T10)")
     parser.add_argument("--solver", choices=["EDF", "LST", "WSPT", "BACKTRACK", "SCORED_GREEDY"], default="EDF", help="Solver engine")
@@ -111,6 +115,13 @@ def main():
     parser.add_argument("--export-ics", type=str, default=None, help="File path to export .ics calendar")
 
     args = parser.parse_args()
+
+    if args.serve:
+        import uvicorn
+
+        print(f"Starting SmartSchedule Web App at http://{args.host}:{args.port}")
+        uvicorn.run("smartschedule.api.app:app", host=args.host, port=args.port, reload=args.reload)
+        return
 
     if args.scenario:
         profile, tasks, meta = load_scenario_data(args.scenario)

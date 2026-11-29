@@ -250,19 +250,12 @@ class ScheduleController:
     # ------------------------------------------------------------------
     @staticmethod
     def _has_custom_task_cognitive_buffer(t: Task, profile: CommitmentsProfile) -> bool:
-        """Detect per-task calibrated category buffers (`CrossWeekPreferenceAdapter`, Fix M-1)."""
+        """Detect per-task calibrated category buffers (`CrossWeekPreferenceAdapter`, Fix M-1 / B6)."""
         if str(getattr(t, "buffer_mode", "HABIT")).strip().upper() != "COGNITIVE_LOAD":
             return False
-        fields_set = getattr(t, "model_fields_set", set()) or set()
-        if "alpha_light" in fields_set or "alpha_heavy" in fields_set:
-            return True
-        prof_l = float(getattr(profile, "alpha_light", ALPHA_LIGHT_DEFAULT))
-        prof_h = float(getattr(profile, "alpha_heavy", ALPHA_HEAVY_DEFAULT))
         return (
             abs(float(t.alpha_light) - ALPHA_LIGHT_DEFAULT) > 1e-6
             or abs(float(t.alpha_heavy) - ALPHA_HEAVY_DEFAULT) > 1e-6
-            or abs(float(t.alpha_light) - prof_l) > 1e-6
-            or abs(float(t.alpha_heavy) - prof_h) > 1e-6
         )
 
     @classmethod
@@ -695,6 +688,203 @@ class ScheduleController:
             "new_end_slot": new_end_slot,
             "violations": violations,
             "proposed_block": proposed_block,
+        }
+
+    @classmethod
+    def suggest_block_moves(
+        cls,
+        profile: CommitmentsProfile,
+        tasks: List[Task],
+        current_blocks: List[ScheduleBlock],
+        block_id: str,
+        max_suggestions: int = 3,
+    ) -> Dict[str, Any]:
+        """Suggest up to `max_suggestions` valid, future, conflict-free slots to move a block."""
+        target_block: Optional[ScheduleBlock] = None
+        other_blocks: List[ScheduleBlock] = []
+        for b in current_blocks:
+            if target_block is None and (b.block_id == block_id or (b.task_id == block_id and b.total_chunks == 1)):
+                target_block = b
+            else:
+                other_blocks.append(b)
+
+        if target_block is None:
+            return {"ok": False, "suggestions": [], "error": f"Không tìm thấy block {block_id}."}
+
+        length_slots = max(1, target_block.end_slot - target_block.start_slot)
+        week_start_iso = profile.planning_week_start
+        base_horizon = BaseScheduler.resolve_horizon_slots(
+            tasks,
+            week_start_iso=week_start_iso,
+            horizon_days=getattr(profile, "horizon_days", 7),
+        )
+        search_horizon = max(base_horizon, 14 * 96)
+
+        grid = TimeGridManager(total_slots=search_horizon)
+        grid.initialize_from_profile(profile)
+        for ob in other_blocks:
+            ob_len = ob.end_slot - ob.start_slot
+            if ob_len > 0 and grid.is_range_free(ob.start_slot, ob_len):
+                grid.place_block(ob.start_slot, ob_len, ob.task_id, ob.title)
+
+        task_map = {t.task_id: t for t in tasks}
+        t_obj = task_map.get(target_block.task_id)
+        earliest_start = BaseScheduler.resolve_now_slot(profile)
+        if t_obj and t_obj.depends_on:
+            prereq_ends = [ob.end_slot for ob in other_blocks if ob.task_id in t_obj.depends_on]
+            if prereq_ends:
+                earliest_start = max(earliest_start, max(prereq_ends))
+
+        energy_prof = profile.get_energy_profile()
+        load = int(target_block.cognitive_load or (t_obj.cognitive_load if t_obj and t_obj.cognitive_load else 2))
+
+        def _time_bucket(slot_in_day: int) -> str:
+            hour = (slot_in_day * 15) / 60.0
+            if 6.0 <= hour < 12.0:
+                return "MORNING"
+            if 12.0 <= hour < 18.0:
+                return "AFTERNOON"
+            if 18.0 <= hour < 24.0:
+                return "EVENING"
+            return "NIGHT"
+
+        candidates: List[Dict[str, Any]] = []
+        last_start = search_horizon - length_slots
+        for s in range(earliest_start, last_start + 1):
+            if s == target_block.start_slot:
+                continue
+            if (s // 96) != ((s + length_slots - 1) // 96):
+                continue
+            if not grid.is_range_free(s, length_slots):
+                continue
+            avg_e = sum(energy_prof.level_for_slot(k) for k in range(s, s + length_slots)) / float(length_slots)
+            within_dl = (target_block.deadline_slot is None) or (s + length_slots <= target_block.deadline_slot)
+            candidates.append(
+                {
+                    "slot": s,
+                    "day_idx": s // 96,
+                    "slot_in_day": s % 96,
+                    "bucket": _time_bucket(s % 96),
+                    "avg_energy": round(avg_e, 2),
+                    "within_deadline": within_dl,
+                    "on_half_hour": (s % 2 == 0),
+                }
+            )
+
+        in_dl = [c for c in candidates if c["within_deadline"]]
+        after_dl = [c for c in candidates if not c["within_deadline"]]
+
+        chosen: List[Tuple[Dict[str, Any], str, str]] = []
+        chosen_slots: List[int] = []
+
+        def _far_enough(slot_val: int) -> bool:
+            return all(abs(slot_val - prev) >= 4 for prev in chosen_slots)
+
+        def _pick_from_pools(selector) -> Optional[Dict[str, Any]]:
+            for pool in (in_dl, after_dl):
+                picked = selector([c for c in pool if _far_enough(c["slot"])])
+                if picked is not None:
+                    return picked
+            return None
+
+        # 1. Earliest valid slot (prefer crisp :00/:30 within 2 slots on same day)
+        def _sel_earliest(pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if not pool:
+                return None
+            first = pool[0]
+            aligned = [
+                c
+                for c in pool
+                if c["on_half_hour"] and c["day_idx"] == first["day_idx"] and (c["slot"] - first["slot"]) <= 2
+            ]
+            return aligned[0] if aligned else first
+
+        p1 = _pick_from_pools(_sel_earliest)
+        if p1 is not None:
+            chosen.append((p1, "⚡ Sớm nhất", "Khung giờ trống gần nhất phù hợp lịch hiện tại."))
+            chosen_slots.append(p1["slot"])
+
+        # 2. Best circadian energy slot
+        def _sel_best_energy(pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if not pool:
+                return None
+            return max(
+                pool,
+                key=lambda c: (
+                    c["avg_energy"] if load >= 2 else (2.5 if c["avg_energy"] >= 2.0 else c["avg_energy"]),
+                    1 if c["on_half_hour"] else 0,
+                    -c["slot"],
+                ),
+            )
+
+        if len(chosen) < max_suggestions:
+            p2 = _pick_from_pools(_sel_best_energy)
+            if p2 is not None:
+                e_desc = (
+                    "Đúng khung giờ tỉnh táo nhất theo nhịp sinh học."
+                    if p2["avg_energy"] >= 2.5
+                    else "Khung giờ cân bằng tốt để tập trung."
+                )
+                chosen.append((p2, "🧠 Hợp năng lượng nhất", e_desc))
+                chosen_slots.append(p2["slot"])
+
+        # 3. Alternative day or alternative time-of-day bucket
+        used_days = {c["day_idx"] for c, _, _ in chosen}
+        used_buckets = {c["bucket"] for c, _, _ in chosen}
+
+        def _sel_alt_window(pool: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if not pool:
+                return None
+            diff_day = [c for c in pool if c["day_idx"] not in used_days]
+            target_pool = diff_day if diff_day else [c for c in pool if c["bucket"] not in used_buckets] or pool
+            return max(
+                target_pool,
+                key=lambda c: (1 if c["on_half_hour"] else 0, c["avg_energy"], -c["slot"]),
+            )
+
+        while len(chosen) < max_suggestions:
+            p3 = _pick_from_pools(_sel_alt_window)
+            if p3 is None:
+                break
+            tag = "📅 Sang ngày khác" if p3["day_idx"] not in used_days else "🕒 Khung giờ khác"
+            reason = (
+                "Chuyển sang ngày mới thoáng hơn, tránh dồn lịch."
+                if p3["day_idx"] not in used_days
+                else "Buổi khác trong ngày để dễ sắp xếp thời gian."
+            )
+            chosen.append((p3, tag, reason))
+            chosen_slots.append(p3["slot"])
+            used_days.add(p3["day_idx"])
+            used_buckets.add(p3["bucket"])
+
+        formatted: List[Dict[str, Any]] = []
+        for idx, (cand, tag_vi, reason_vi) in enumerate(chosen, start=1):
+            s = cand["slot"]
+            e = s + length_slots
+            day_str, start_str = slot_to_day_time(s, is_end_time=False)
+            _, end_str = slot_to_day_time(e, is_end_time=True)
+            extends_dl = not cand["within_deadline"]
+            formatted.append(
+                {
+                    "id": f"M{idx}",
+                    "tag_vi": tag_vi,
+                    "reason_vi": (f"{reason_vi} (Nới hạn chót sang {day_str} {end_str})" if extends_dl else reason_vi),
+                    "day": day_str,
+                    "start_time": start_str,
+                    "end_time": end_str,
+                    "start_slot": s,
+                    "end_slot": e,
+                    "avg_energy": cand["avg_energy"],
+                    "extends_deadline": extends_dl,
+                    "needs_horizon_14": e > 672,
+                }
+            )
+
+        return {
+            "ok": True,
+            "block_id": target_block.block_id,
+            "now_slot": earliest_start,
+            "suggestions": formatted,
         }
 
     @classmethod

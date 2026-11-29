@@ -195,3 +195,118 @@ def test_overrun_set_target_duration_and_ui_controls():
     assert "handleSetTaskDuration" in app_js
     assert "_completeBlockAndFreeSchedule" in app_js
     assert "USER_LOAD_LABELS" in input_js
+
+
+def test_suggest_block_moves_and_compact_modal_contracts():
+    from pathlib import Path
+
+    minh = client.get("/api/presets").json()["presets"]["minh"]
+    plan_res = client.post(
+        "/api/plan",
+        json={
+            "commitments": minh["commitments"],
+            "tasks": minh["tasks"],
+            "algorithm": "SCORED_GREEDY",
+        },
+    )
+    assert plan_res.status_code == 200, plan_res.text
+    blocks = plan_res.json()["blocks"]
+    assert len(blocks) > 0
+    target_blk = blocks[0]
+
+    sug_res = client.post(
+        "/api/blocks/suggest-moves",
+        json={
+            "commitments": minh["commitments"],
+            "tasks": minh["tasks"],
+            "current_blocks": blocks,
+            "block_id": target_blk["block_id"],
+            "max_suggestions": 3,
+        },
+    )
+    assert sug_res.status_code == 200, sug_res.text
+    sug_data = sug_res.json()
+    assert sug_data["ok"] is True
+    suggestions = sug_data["suggestions"]
+    assert 1 <= len(suggestions) <= 3
+    now_slot = sug_data["now_slot"]
+    for item in suggestions:
+        assert item["start_slot"] >= now_slot
+        assert item["start_slot"] != target_blk["start_slot"]
+        val_res = client.post(
+            "/api/validate-move",
+            json={
+                "commitments": minh["commitments"],
+                "tasks": minh["tasks"],
+                "current_blocks": blocks,
+                "block_id": target_blk["block_id"],
+                "new_start_slot": item["start_slot"],
+            },
+        )
+        assert val_res.status_code == 200
+        assert val_res.json()["ok"] is True
+
+    # Sunday-evening imminent deadline should gracefully propose next-week slots
+    sunday_comm = {
+        "student_id": "TEST_SUN",
+        "planning_week_start": "2026-11-23T00:00:00+07:00",
+        "now": "2026-11-29T20:00:00+07:00",
+        "sleep_schedule": {"daily_start_time": "23:00", "daily_end_time": "07:00", "is_hard_lock": True},
+        "fixed_events": [],
+        "focus_preference": "BALANCED",
+        "buffer_mode": "HABIT",
+    }
+    sunday_task = {
+        "task_id": "SUN_SWIM",
+        "title": "Đi bơi",
+        "duration_min": 60,
+        "deadline_day": "Sunday",
+        "deadline_time": "23:00",
+        "priority": 4,
+        "category": "HABIT",
+    }
+    sunday_blk = {
+        "block_id": "SUN_SWIM_P1",
+        "task_id": "SUN_SWIM",
+        "title": "Đi bơi",
+        "day": "Sunday",
+        "start_time": "21:00",
+        "end_time": "22:00",
+        "duration_min": 60,
+        "start_slot": 6 * 96 + 84,
+        "end_slot": 6 * 96 + 88,
+        "deadline_slot": 6 * 96 + 92,
+        "category": "HABIT",
+    }
+    sun_sug_res = client.post(
+        "/api/blocks/suggest-moves",
+        json={
+            "commitments": sunday_comm,
+            "tasks": [sunday_task],
+            "current_blocks": [sunday_blk],
+            "block_id": "SUN_SWIM_P1",
+            "max_suggestions": 3,
+        },
+    )
+    assert sun_sug_res.status_code == 200, sun_sug_res.text
+    sun_sugs = sun_sug_res.json()["suggestions"]
+    assert len(sun_sugs) == 3
+    assert any(s["needs_horizon_14"] and s["extends_deadline"] for s in sun_sugs)
+
+    modals_js = Path("smartschedule/ui/js/modals.js").read_text(encoding="utf-8")
+    for expected_id in (
+        "btnQuickCompleteBlock",
+        "btnToggleIncompletePanel",
+        "incompleteOptionsPanel",
+        "blockModalDetails",
+        "moveSuggestionsList",
+        "inpMoveCustomDay",
+        "inpMoveCustomTime",
+        "btnApplyCustomMove",
+        "inpSetTaskDuration",
+        "btnSetTaskDuration",
+        "_humanizeBlockReason",
+        "btnModalDeleteTask",
+    ):
+        assert expected_id in modals_js
+    assert "secFocusTimer" not in modals_js

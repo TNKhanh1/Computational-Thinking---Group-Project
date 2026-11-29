@@ -414,6 +414,38 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
     const saTime = bodyEl.querySelector("#inpStartAfterTime").value || "00:00";
     const startAfter = saDate ? `${saDate}T${saTime}:00+07:00` : null;
 
+    const parseLocalDateTime = (ymd, hhmm) => {
+      const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const t = String(hhmm || "00:00").match(/^(\d{1,2}):(\d{2})$/);
+      if (!m || !t) return null;
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(t[1]), Number(t[2]), 0, 0);
+    };
+    const nowMatch = String(state.commitments.now || "").match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    const nowDt = nowMatch
+      ? new Date(Number(nowMatch[1]), Number(nowMatch[2]) - 1, Number(nowMatch[3]), Number(nowMatch[4]), Number(nowMatch[5]), 0, 0)
+      : new Date();
+
+    const dueDt = !noDl && dueDate ? parseLocalDateTime(dueDate, dueTime) : null;
+    if (dueDt && dueDt.getTime() <= nowDt.getTime()) {
+      callbacks.onToast?.(
+        "⏰ Hạn chót bạn chọn đã qua thời gian hiện tại rồi, không thể đặt lịch. Vui lòng chọn thời điểm ở tương lai.",
+        "danger"
+      );
+      return;
+    }
+    const saDt = saDate ? parseLocalDateTime(saDate, saTime) : null;
+    if (saDt && dueDt && saDt.getTime() >= dueDt.getTime()) {
+      callbacks.onToast?.("⏰ Thời điểm bắt đầu phải trước hạn chót.", "danger");
+      return;
+    }
+    if (saDt && saDt.getTime() < nowDt.getTime() && dueDt && dueDt.getTime() - nowDt.getTime() < rawDur * 60000) {
+      callbacks.onToast?.(
+        "⏰ Khung giờ bạn chọn đã qua một phần nên không còn đủ thời gian để đặt lịch.",
+        "danger"
+      );
+      return;
+    }
+
     const deps = Array.from(bodyEl.querySelectorAll('input[name="chkDependsOn"]:checked')).map((el) => el.value);
     const taskId = editing ? editing.task_id : `T${Date.now().toString().slice(-5)}`;
 
@@ -765,11 +797,11 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
             <option value="14" ${horizon === 14 ? "selected" : ""}>14 ngày (2 tuần)</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field dev-mode-only">
           <label for="inpProfileWeekStart">Ngày Thứ Hai đầu tuần</label>
           <input type="date" id="inpProfileWeekStart" class="input mono" value="${wsDate}" />
         </div>
-        <div class="field">
+        <div class="field dev-mode-only">
           <label>Mốc hiện tại (NOW)</label>
           <div style="display:grid;grid-template-columns:1fr 94px;gap:6px;">
             <input type="date" id="inpProfileNowDate" class="input mono" value="${nowDateVal}" />
@@ -846,11 +878,13 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
   // Horizon / Week start / Now / Buffer
   const saveTemporalAndBuffer = () => {
     state.commitments.horizon_days = Number(bodyEl.querySelector("#inpProfileHorizon").value) || 7;
-    const ws = bodyEl.querySelector("#inpProfileWeekStart").value;
-    if (ws) state.commitments.planning_week_start = `${ws}T00:00:00+07:00`;
-    const nd = bodyEl.querySelector("#inpProfileNowDate").value;
-    const nt = bodyEl.querySelector("#inpProfileNowTime").value || "08:00";
-    if (nd) state.commitments.now = `${nd}T${nt}:00+07:00`;
+    if (state.developerMode) {
+      const ws = bodyEl.querySelector("#inpProfileWeekStart").value;
+      if (ws) state.commitments.planning_week_start = `${ws}T00:00:00+07:00`;
+      const nd = bodyEl.querySelector("#inpProfileNowDate").value;
+      const nt = bodyEl.querySelector("#inpProfileNowTime").value || "08:00";
+      if (nd) state.commitments.now = `${nd}T${nt}:00+07:00`;
+    }
 
     const strat = bodyEl.querySelector("#inpBufferStrategy").value;
     if (strat === "COGNITIVE_LOAD") {

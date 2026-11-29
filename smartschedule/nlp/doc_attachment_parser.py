@@ -365,8 +365,14 @@ def _extract_text_payload(filename: str, raw_bytes_or_text: bytes | str) -> str:
             text = raw_bytes.decode("latin-1", errors="replace")
 
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
-    return normalized.strip()
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized).strip()
+    if is_pdf and normalized:
+        words = re.findall(r"[A-Za-zÀ-ỹ]{2,}", normalized)
+        clean_chars = re.findall(r"[A-Za-zÀ-ỹ0-9\s.,:;!?()\-_/%+\n]", normalized)
+        ratio = len(clean_chars) / float(max(1, len(normalized)))
+        if len(words) < 3 or ratio < 0.55:
+            return ""
+    return normalized
 
 
 def _extract_weight_pct(text: str) -> Optional[int]:
@@ -388,16 +394,32 @@ def _extract_weight_pct(text: str) -> Optional[int]:
     return None
 
 
+_NON_WORK_DURATION_RE = re.compile(
+    r"(?:(?:thuyết\s*trình|thuyet\s*trinh|presentation|demo|video|pitch|hỏi\s*đáp|hoi\s*dap|q&a|recording)"
+    r"\s*(?:trong\s*)?\d+(?:[.,]\d+)?\s*(?:hours?|hrs?|h|tiếng|tieng|giờ|gio|minutes?|mins?|min|phút|phut|p)\b"
+    r"|\b\d+(?:[.,]\d+)?[-\s]*(?:hours?|hrs?|hr|minutes?|mins?|min|phút|phut|tiếng|tieng|giờ|gio)"
+    r"\s*(?:presentation|demo|video|pitch|q&a|thuyết\s*trình|thuyet\s*trinh|hỏi\s*đáp|hoi\s*dap)\b)",
+    re.IGNORECASE,
+)
+_EFFORT_CUE_RE = re.compile(
+    r"\b(?:ước\s*lượng|uoc\s*luong|dự\s*kiến|du\s*kien|tốn|ton|mất|mat|cần|can|estimated?|takes?|effort)\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_explicit_duration_min(text: str) -> Optional[int]:
+    filtered_text = _NON_WORK_DURATION_RE.sub(" ", text or "")
     total_min = 0.0
     matched = False
-    for m_hr in _EXPLICIT_HOURS_RE.finditer(text):
+    for m_hr in _EXPLICIT_HOURS_RE.finditer(filtered_text):
         total_min += float(m_hr.group(1)) * 60.0
         matched = True
-    for m_min in _EXPLICIT_MINUTES_RE.finditer(text):
+    for m_min in _EXPLICIT_MINUTES_RE.finditer(filtered_text):
         total_min += float(m_min.group(1))
         matched = True
     if not matched or total_min <= 0:
+        return None
+    if total_min < 15 and not _EFFORT_CUE_RE.search(filtered_text):
         return None
     return max(15, round_up_to_15(int(math.ceil(total_min))))
 

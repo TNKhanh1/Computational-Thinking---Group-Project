@@ -64,6 +64,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  suggestBlockMoves: (payload) =>
+    request("/api/blocks/suggest-moves", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   repair: (payload) =>
     request("/api/repair", {
       method: "POST",
@@ -94,6 +100,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getChatStatus: () => request("/api/chat/status"),
+
+  saveChatConfig: (payload) =>
+    request("/api/chat/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   completeTask: (payload) =>
     request("/api/tasks/complete", {
       method: "POST",
@@ -107,6 +121,42 @@ export const api = {
     request("/api/import/ics", {
       method: "POST",
       body: JSON.stringify({ content }),
+    }),
+
+  initRealWeek: (payload) =>
+    request("/api/workspace/init-real-week", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTask: (payload) =>
+    request("/api/tasks/delete", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  upsertFixedEvent: (payload) =>
+    request("/api/fixed-events/upsert", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteFixedEvent: (payload) =>
+    request("/api/fixed-events/delete", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  adaptNextWeek: (payload) =>
+    request("/api/workspace/adapt-next-week", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  simulateMultiWeek: (payload) =>
+    request("/api/simulation/multi-week", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   exportFile: async (fmt, payload) => {

@@ -38,14 +38,14 @@ def test_layer_boundary_solvers_never_import_web_or_ui():
     """
     Architecture Invariant:
     The Scheduling Engine (Domain Core) must remain completely decoupled from
-    the Web / Delivery layer. Nothing in `smartschedule/core/solvers/` may import `smartschedule.api`, `web`, or `fastapi`.
+    the Web / Delivery layer. Nothing in `smartschedule/core/` may import `smartschedule.api`, `smartschedule.nlp`, `fastapi`, `spacy`, `transformers`, `docling`, or `google`.
     """
-    solvers_dir = SRC_DIR / "solvers"
-    for py_file in solvers_dir.glob("*.py"):
+    forbidden = ("smartschedule.api", "smartschedule.nlp", "web", "fastapi", "spacy", "transformers", "docling", "google")
+    for py_file in list(SRC_DIR.glob("*.py")) + list((SRC_DIR / "solvers").glob("*.py")):
         imports = _get_imported_modules(py_file)
         for imp in imports:
-            assert not imp.startswith(("smartschedule.api", "smartschedule.nlp", "web", "fastapi")), (
-                f"Layer violation: {py_file.name} imports outer layer '{imp}'"
+            assert not imp.startswith(forbidden), (
+                f"Layer violation: {py_file.name} imports outer/heavy layer '{imp}'"
             )
 
 
