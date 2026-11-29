@@ -24,7 +24,7 @@ import { renderListView } from "./js/render-list.js";
 import { renderShowcaseView } from "./js/render-showcase.js";
 import { renderWeightsView } from "./js/render-weights.js";
 import { buildApiPayload, invalidateSolverCaches, serializeChatMessages, state } from "./js/state.js";
-import { popUndoSnapshot, pushUndoSnapshot } from "./js/undo-history.js";
+import { captureUndoSnapshot, commitUndoSnapshot, popUndoSnapshot, pushUndoSnapshot } from "./js/undo-history.js";
 import {
   WEEKDAYS_EN,
   WEEKDAYS_VI_FULL,
@@ -270,11 +270,11 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
 
   const prevBlocks = state.currentSchedule?.blocks || [];
   const prevTasks = (state.tasks || []).map((t) => ({ ...t }));
-  pushUndoSnapshot(state, "cập nhật qua trợ lý");
+  const preChatUndoSnap = captureUndoSnapshot(state);
   try {
     const recentHistory = state.chatMessages.slice(-11, -1).map((m) => ({
       role: m.role,
-      text: String(m.text || "").slice(0, 300),
+      text: String(m.text || "").slice(0, 400),
     }));
     const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
     const res = await api.chatTurn({
@@ -287,7 +287,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       completed_blocks: state.completedBlocks,
       current_schedule: state.currentSchedule,
       chat_history: recentHistory,
-      gemini_api_key: savedGeminiKey || undefined,
+      gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
       attachments: Array.isArray(attachments) ? attachments : [],
       last_task_id: state.lastMutatedTaskId,
       algorithm: state.activeSolver || "SCORED_GREEDY",
@@ -295,6 +295,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       auto_save: true,
     });
 
+    if (res.status === "APPLIED") {
+      commitUndoSnapshot(preChatUndoSnap, "cập nhật qua trợ lý");
+    }
     state.pendingChatDraft = res.pending_draft || null;
     if (res.status === "CANCELLED" || res.status === "APPLIED") {
       state.chatModeHint = "AUTO";
@@ -347,17 +350,24 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       chatEngine: res.chat_engine || null,
     });
     if (res.chat_engine?.error_vi) {
+      const isInvalidKey = res.chat_engine.error_code === "INVALID_API_KEY";
+      const hasValidStoredKey = !isInvalidKey && Boolean(state.chatBrainStatus?.has_env_key || localStorage.getItem("smartschedule_gemini_key"));
       state.chatBrainStatus = {
         ...(state.chatBrainStatus || {}),
-        llm_active: false,
-        provider: "offline",
-        key_valid: false,
+        llm_active: hasValidStoredKey,
+        provider: hasValidStoredKey ? (state.chatBrainStatus?.provider || "gemini") : "offline",
+        model: res.chat_engine.next_model || state.chatBrainStatus?.model || "gemini-flash",
+        key_valid: isInvalidKey ? false : (state.chatBrainStatus?.key_valid ?? true),
         error_code: res.chat_engine.error_code,
         error_vi: res.chat_engine.error_vi,
       };
+      if (isInvalidKey && !state.chatBrainStatus?.has_env_key) {
+        localStorage.removeItem("smartschedule_gemini_key");
+      }
+      renderGeminiKeyStatusBadge();
       showToast(
         res.chat_engine.error_vi,
-        res.chat_engine.error_code === "INVALID_API_KEY" ? "danger" : "warn"
+        isInvalidKey ? "danger" : "warn"
       );
     } else if (res.chat_engine?.mode === "gemini") {
       state.chatBrainStatus = {
@@ -369,6 +379,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
         error_code: null,
         error_vi: null,
       };
+      renderGeminiKeyStatusBadge();
     }
     if (res.status === "APPLIED" && res.intent === "COMPLETE_TASK") {
       const doneTid =
@@ -1040,8 +1051,18 @@ function markChatEdgeCasesResolved(label, targetMsgId = null) {
 
 function _applyResolvedOverloadState(res) {
   if (Array.isArray(res?.resolved_tasks)) {
-    const habitIds = new Set((state.commitments.personal_habits || []).map((h) => h.habit_id));
-    state.tasks = res.resolved_tasks.filter((t) => !habitIds.has(String(t.task_id || "").replace(/^HABIT_/, "")));
+    const habitIds = new Set(
+      (state.commitments.personal_habits || [])
+        .map((h) => String(h.habit_id || "").trim())
+        .filter(Boolean)
+    );
+    state.tasks = res.resolved_tasks.filter((t) => {
+      const tid = String(t.task_id || "");
+      for (const hid of habitIds) {
+        if (tid === hid || tid.startsWith(`${hid}_`)) return false;
+      }
+      return true;
+    });
     // Also retain normal tasks if none were stripped
     if (state.tasks.length === 0 && res.resolved_tasks.length > 0 && habitIds.size === 0) {
       state.tasks = res.resolved_tasks;
@@ -2102,6 +2123,25 @@ function handleClearChat() {
   showToast("🧹 Đã làm mới đoạn hội thoại (giữ nguyên lịch).", "ok");
 }
 
+function renderGeminiKeyStatusBadge() {
+  const keyStatus = document.getElementById("txtGeminiKeyStatus");
+  if (!keyStatus) return;
+  const localKey = localStorage.getItem("smartschedule_gemini_key") || "";
+  const keyFailed = state.chatBrainStatus?.key_valid === false;
+  const active = !keyFailed && Boolean(state.chatBrainStatus?.llm_active || state.chatBrainStatus?.has_env_key || localKey);
+  const mdl = state.chatBrainStatus?.model || "gemini-flash";
+  if (keyFailed && state.chatBrainStatus?.error_vi) {
+    keyStatus.textContent = `❌ ${state.chatBrainStatus.error_vi}`;
+    keyStatus.style.color = "var(--st-danger)";
+  } else if (active) {
+    keyStatus.textContent = `✨ Đang bật AI Gemini (${mdl})`;
+    keyStatus.style.color = "var(--st-ok)";
+  } else {
+    keyStatus.textContent = "⚙️ Chế độ Offline (chưa có Key — đang dùng Regex cơ bản)";
+    keyStatus.style.color = "var(--p-muted)";
+  }
+}
+
 function syncUserProfileSettingsInputs() {
   const s = document.getElementById("inpUserSleepStart");
   const e = document.getElementById("inpUserSleepEnd");
@@ -2113,45 +2153,42 @@ function syncUserProfileSettingsInputs() {
   if (h) h.value = state.commitments?.estimate_habit || "SOMETIMES";
 
   const keyInp = document.getElementById("inpGeminiApiKey");
-  const keyStatus = document.getElementById("txtGeminiKeyStatus");
   const localKey = localStorage.getItem("smartschedule_gemini_key") || "";
   if (keyInp) keyInp.value = localKey;
-  if (keyStatus) {
-    const keyFailed = state.chatBrainStatus?.key_valid === false;
-    const active = !keyFailed && Boolean(state.chatBrainStatus?.llm_active || localKey);
-    const mdl = state.chatBrainStatus?.model || "gemini-flash";
-    if (keyFailed && state.chatBrainStatus?.error_vi) {
-      keyStatus.textContent = `❌ ${state.chatBrainStatus.error_vi}`;
-      keyStatus.style.color = "var(--st-danger)";
-    } else if (active) {
-      keyStatus.textContent = `✨ Đang bật AI Gemini (${mdl})`;
-      keyStatus.style.color = "var(--st-ok)";
-    } else {
-      keyStatus.textContent = "⚙️ Chế độ Offline (chưa có Key — đang dùng Regex cơ bản)";
-      keyStatus.style.color = "var(--p-muted)";
-    }
-  }
+  renderGeminiKeyStatusBadge();
 }
 
+let _savingGeminiKey = false;
+
 async function handleSaveGeminiKey(clear = false) {
+  if (_savingGeminiKey) return;
   const inp = document.getElementById("inpGeminiApiKey");
+  const btn = document.getElementById("btnSaveGeminiKey");
   const nextKey = clear ? "" : String(inp?.value || "").trim();
   if (!clear && !nextKey) {
     showToast("Bạn hãy dán GEMINI_API_KEY vào ô trước khi lưu nhé.", "warn");
     return;
   }
+  _savingGeminiKey = true;
+  if (btn) btn.disabled = true;
   try {
-    if (nextKey) {
-      localStorage.setItem("smartschedule_gemini_key", nextKey);
-    } else {
-      localStorage.removeItem("smartschedule_gemini_key");
-    }
     const statusRes = await api.saveChatConfig({ gemini_api_key: nextKey });
+    const rejected = !clear && (statusRes?.saved === false || statusRes?.key_valid === false);
+    if (clear) {
+      localStorage.removeItem("smartschedule_gemini_key");
+    } else if (statusRes?.key_valid === false) {
+      localStorage.removeItem("smartschedule_gemini_key");
+    } else if (nextKey && !rejected) {
+      localStorage.setItem("smartschedule_gemini_key", nextKey);
+    }
     state.chatBrainStatus = statusRes || { llm_active: Boolean(nextKey), provider: nextKey ? "gemini" : "offline" };
     syncUserProfileSettingsInputs();
     renderAll();
-    if (!clear && statusRes?.key_valid === false) {
-      showToast(statusRes.error_vi || "❌ GEMINI_API_KEY không hợp lệ hoặc bị từ chối.", "danger");
+    if (rejected) {
+      showToast(
+        statusRes?.error_vi || "❌ Không xác thực được GEMINI_API_KEY (không ghi đè cấu hình cũ).",
+        statusRes?.key_valid === false ? "danger" : "warn"
+      );
     } else {
       showToast(
         nextKey ? `✨ Key hợp lệ! Đã bật AI Gemini (${statusRes?.model || "flash"}).` : "Đã xóa GEMINI_API_KEY, chuyển về chế độ Offline.",
@@ -2160,6 +2197,9 @@ async function handleSaveGeminiKey(clear = false) {
     }
   } catch (err) {
     showToast(`Lỗi lưu Gemini Key: ${err.message}`, "danger");
+  } finally {
+    _savingGeminiKey = false;
+    if (btn) btn.disabled = false;
   }
 }
 

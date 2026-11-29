@@ -207,7 +207,13 @@ def _extract_recurring_days(norm_text: str) -> Optional[Any]:
 
 
 def _extract_flexible_duration_min(norm_text: str) -> Tuple[Optional[int], bool]:
-    """Extract explicit task duration including phrasing with 'tổng thời gian' / 'thời lượng'."""
+    """Extract explicit task duration including 'X tiếng rưỡi' and phrasing with 'tổng thời gian' / 'thời lượng'."""
+    half_m = re.search(r"\b(\d+)\s*(?:tieng|gio|h)\s*ruoi\b", norm_text)
+    if half_m:
+        mins_half = int(half_m.group(1)) * 60 + 30
+        if mins_half >= 30:
+            return mins_half, False
+
     dur_val, dur_inferred = _OFFLINE_NL.extract_duration_min(norm_text)
     if not dur_inferred and dur_val is not None:
         return dur_val, False

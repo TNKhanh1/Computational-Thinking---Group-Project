@@ -47,10 +47,12 @@ from smartschedule.core.models import (
     Task,
 )
 from smartschedule.nlp.chat_brain import (
+    _clean_api_key_input,
     get_chat_brain_status,
     save_gemini_api_key_to_env,
     verify_gemini_api_key,
 )
+from smartschedule.nlp.llm_rate_guard import get_rate_guard
 from smartschedule.nlp.parser_controller import parse_natural_language_task
 from smartschedule.core.solvers.local_repair import LocalRepairEngine
 from smartschedule.core.storage import (
@@ -808,7 +810,7 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
         api_key_override = str(enriched_payload.get("gemini_api_key") or "").strip() or None
         llm_active = (
             not enriched_payload.get("attachments")
-            and mode_hint.upper() in ("", "AUTO")
+            and mode_hint.upper() in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
             and bool(get_chat_brain_status(api_key_override=api_key_override).get("llm_active"))
         )
         if not llm_active and is_disruption_intent(prompt_str, mode_hint=mode_hint, pending_draft=pending_draft):
@@ -828,18 +830,30 @@ def api_chat_status():
 
 @app.post("/api/chat/config")
 def api_chat_config(payload: Dict[str, Any] = Body(...)):
-    """Save or clear `GEMINI_API_KEY` in `environments/.env`, verify it live, and return status."""
-    key = str(payload.get("gemini_api_key") or "").strip()
-    save_gemini_api_key_to_env(key)
-    status = get_chat_brain_status()
-    if key:
-        check = verify_gemini_api_key(key)
+    """Verify a new `GEMINI_API_KEY` before saving to `environments/.env` and return status."""
+    key = _clean_api_key_input(str(payload.get("gemini_api_key") or ""))
+    if not key:
+        save_gemini_api_key_to_env("")
+        get_rate_guard().invalidate_key_cache()
+        status = get_chat_brain_status()
+        status.update({"saved": True, "key_valid": None, "error_code": None, "error_vi": None})
+        return status
+
+    check = verify_gemini_api_key(key)
+    force_save = bool(payload.get("force_save"))
+    if check.get("key_valid") is False or (check.get("key_valid") is None and not force_save):
+        status = get_chat_brain_status()
         status.update(check)
+        status["saved"] = False
         if check.get("key_valid") is False:
             status["llm_active"] = False
             status["provider"] = "offline"
-    else:
-        status.update({"key_valid": None, "error_code": None, "error_vi": None})
+        return status
+
+    save_gemini_api_key_to_env(key, verified_model=check.get("model"))
+    status = get_chat_brain_status()
+    status.update(check)
+    status["saved"] = True
     return status
 
 
