@@ -1293,6 +1293,7 @@ function renderAll() {
   const sharedCallbacks = {
     onInspectBlock: (blockId, focusSection = null) => openBlockModal(blockId, focusSection),
     onTogglePin: (blockId) => handleTogglePin(blockId),
+    onOpenInputModal: (tab = "tasks") => openInputModal(tab),
     onEditTask: (taskId) => {
       state.editingTaskId = taskId;
       openInputModal("tasks");

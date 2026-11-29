@@ -392,6 +392,7 @@ export function renderListView(container, callbacks) {
           .join("")}
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" id="btnListOpenInputModal">+ Thêm việc / Lịch</button>
         <label class="toggle-label">
           <input type="checkbox" id="chkListSleep" ${state.listShowSleep ? "checked" : ""} />
           <span>Hiện giờ ngủ</span>
@@ -415,6 +416,9 @@ export function renderListView(container, callbacks) {
       state.listFilter = btn.getAttribute("data-list-filter");
       renderListView(container, callbacks);
     });
+  });
+  container.querySelector("#btnListOpenInputModal")?.addEventListener("click", () => {
+    callbacks.onOpenInputModal?.("tasks");
   });
   container.querySelector("#chkListSleep")?.addEventListener("change", (e) => {
     state.listShowSleep = e.target.checked;
