@@ -73,12 +73,6 @@
             <span>Thêm việc</span>
           </button>
 
-          <!-- Manual Form Drawer (available in Developer Mode or Settings) -->
-          <button type="button" class="btn btn-tonal dev-mode-only" id="btnOpenInputModal">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-            <span>Đầu vào (<span id="txtInputTaskCount" class="mono">0</span>)</span>
-          </button>
-
           <!-- Theme Mode Switcher -->
           <div class="popover-anchor">
             <button type="button" class="btn btn-icon" id="btnToggleTheme" title="Đổi giao diện (Rừng cây / Sáng / Tối)" aria-expanded="false" aria-controls="themePopover" aria-label="Đổi giao diện">
@@ -176,8 +170,12 @@
               </div>
 
               <div class="settings-section" id="aiConfigSettingsSection">
-                <div class="popover-section-title">🤖 AI Chatbot (Gemini)</div>
+                <div class="popover-section-title">🤖 AI Chatbot (Gemini / DeepSeek)</div>
                 <div id="txtGeminiKeyStatus" style="font-size:11.5px;color:var(--p-muted);margin-bottom:6px;">Đang kiểm tra trạng thái AI…</div>
+                <select id="selAiProvider" class="select" aria-label="Chọn nhà cung cấp AI" style="min-height:30px;padding:3px 8px;font-size:12px;width:100%;margin-bottom:6px;">
+                  <option value="gemini">Gemini (Google AI Studio)</option>
+                  <option value="deepseek">DeepSeek (api.deepseek.com)</option>
+                </select>
                 <input type="password" id="inpGeminiApiKey" class="input mono" placeholder="Dán GEMINI_API_KEY miễn phí..." autocomplete="off" style="min-height:30px;padding:4px 8px;font-size:12px;width:100%;" />
                 <div style="display:flex;gap:6px;margin-top:6px;">
                   <button type="button" class="btn btn-primary btn-sm" id="btnSaveGeminiKey" style="flex:1;">Lưu Key</button>
@@ -412,7 +410,7 @@
       <div class="modal-body" id="inputModalBody"></div>
       <div class="modal-footer">
         <span id="inputModalLoadHint" class="mono" style="font-size:12px;color:var(--p-muted);"></span>
-        <button type="button" class="btn btn-primary" data-close-modal="inputModal">Hoàn tất & Xem lịch</button>
+        <button type="button" class="btn btn-primary" id="btnInputModalDone" data-close-modal="inputModal">Hoàn tất & Xem lịch</button>
       </div>
     </div>
   </div>

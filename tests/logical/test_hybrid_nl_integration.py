@@ -268,7 +268,7 @@ def test_web_ui_serves_hybrid_controls_and_handlers():
         "SmartSchedule",
         "btnToggleSuites",
         "solverSwitcherBar",
-        "btnOpenInputModal",
+        "btnOpenQuickAddTask",
         "btnTopWeights",
         "btnTopBenchmark",
         "inputModal",

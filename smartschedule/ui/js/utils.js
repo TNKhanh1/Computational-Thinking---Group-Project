@@ -182,16 +182,43 @@ export function getCurrentRealWeekAnchors(dt = new Date()) {
 export function resolveNowExactMinute(commitments) {
   const nowStr = commitments?.now;
   if (nowStr) {
-    const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})/);
     if (isoMatch) {
-      return Number(isoMatch[4]) * 60 + Number(isoMatch[5]);
+      return Math.max(0, Math.min(1439, Number(isoMatch[4]) * 60 + Number(isoMatch[5])));
     }
     const dayMatch = String(nowStr).match(/^(Next\s+)?([A-Za-z]+)\s+(\d{1,2}):(\d{2})/i);
     if (dayMatch) {
-      return Number(dayMatch[3]) * 60 + Number(dayMatch[4]);
+      return Math.max(0, Math.min(1439, Number(dayMatch[3]) * 60 + Number(dayMatch[4])));
     }
   }
   return slotToMinuteInDay(resolveNowSlot(commitments));
+}
+
+/**
+ * Return the signed, UNCLAMPED integer day offset of `commitments.now` relative to
+ * `commitments.planning_week_start` (0 = Monday of planning week, < 0 = before planning week,
+ * >= horizonDays = after planning week). Uses local calendar dates (UTC-midnight math)
+ * so DST transitions never shift the day index by 1.
+ */
+export function resolveNowDayOffset(commitments) {
+  const nowStr = commitments?.now;
+  if (!nowStr) return null;
+  const ws = parseWeekStartDate(commitments?.planning_week_start);
+
+  const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2}))?/);
+  if (isoMatch) {
+    const wsUtc = Date.UTC(ws.getFullYear(), ws.getMonth(), ws.getDate());
+    const nowUtc = Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    return Math.round((nowUtc - wsUtc) / 86400000);
+  }
+
+  const dayMatch = String(nowStr).match(/^(Next\s+)?([A-Za-z]+)\s+(\d{1,2}):(\d{2})/i);
+  if (dayMatch) {
+    const isNext = Boolean(dayMatch[1]);
+    const dayIdx = WEEKDAYS_EN.findIndex((w) => w.toLowerCase() === dayMatch[2].toLowerCase());
+    if (dayIdx >= 0) return dayIdx + (isNext ? 7 : 0);
+  }
+  return null;
 }
 
 export function resolveNowSlot(commitments) {
@@ -200,17 +227,12 @@ export function resolveNowSlot(commitments) {
   const ws = parseWeekStartDate(commitments?.planning_week_start);
 
   // Try ISO string YYYY-MM-DDTHH:MM
-  const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  const isoMatch = String(nowStr).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})/);
   if (isoMatch) {
-    const dt = new Date(
-      Number(isoMatch[1]),
-      Number(isoMatch[2]) - 1,
-      Number(isoMatch[3]),
-      Number(isoMatch[4]),
-      Number(isoMatch[5])
-    );
-    const diffMin = Math.floor((dt.getTime() - ws.getTime()) / 60000);
-    return Math.max(0, Math.floor(diffMin / 15));
+    const dayOffset = resolveNowDayOffset(commitments);
+    const mins = Number(isoMatch[4]) * 60 + Number(isoMatch[5]);
+    const totalMin = (dayOffset ?? 0) * 1440 + mins;
+    return Math.max(0, Math.floor(totalMin / 15));
   }
 
   // Try "Monday 09:00"

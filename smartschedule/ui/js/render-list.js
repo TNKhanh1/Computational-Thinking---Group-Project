@@ -22,6 +22,7 @@ import {
   humanizeWeekdaysVi,
   minToHHMM,
   parseWeekStartDate,
+  resolveNowDayOffset,
   resolveNowSlot,
   slotToDayIndex,
   slotToMinuteInDay,
@@ -291,7 +292,8 @@ export function renderListView(container, callbacks) {
   const horizonDays = Math.max(7, Math.min(14, Number(state.commitments.horizon_days) || 7));
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
-  const todayDayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
+  const rawNowDayOffset = resolveNowDayOffset(state.commitments);
+  const todayDayIdx = rawNowDayOffset !== null ? rawNowDayOffset : slotToDayIndex(nowSlot);
 
   const blocks = state.currentSchedule?.blocks || [];
   const placedTaskIds = new Set(blocks.map((b) => String(b.task_id || "")));

@@ -50,12 +50,14 @@ import {
   esc,
   fmtDDMM,
   fmtISODate,
+  formatLocalIsoWithOffset,
   getCurrentRealWeekAnchors,
   getVerdictBadge,
   humanizeWeekdaysVi,
   minToHHMM,
   normalizeEvaluation,
   parseWeekStartDate,
+  resolveNowDayOffset,
   resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
@@ -82,44 +84,79 @@ function ensureLiveFocusController() {
 
 function updateLiveNowIndicatorInPlace() {
   const nowMinInDay = resolveNowExactMinute(state.commitments);
-  document.querySelectorAll("[data-live-now-line]").forEach((lineEl) => {
+  const nowDayOffset = resolveNowDayOffset(state.commitments);
+  const lines = document.querySelectorAll("[data-live-now-line]");
+  const isSampleClock = Boolean(state.isDevSample);
+  if (state.activeView === "calendar" && lines.length === 0 && !isSampleClock) {
+    // Line may have just entered visible hours (e.g. 05:59 -> 06:00)
+    const startHour = state.hideSleepHours ? 6 : 0;
+    if (nowMinInDay >= startHour * 60 && nowMinInDay <= 1440) {
+      renderAll();
+      return;
+    }
+  }
+  lines.forEach((lineEl) => {
+    const renderedDay = Number(lineEl.getAttribute("data-live-now-line"));
+    if (nowDayOffset !== null && Number.isFinite(renderedDay) && renderedDay !== nowDayOffset) {
+      renderAll();
+      return;
+    }
     const startHour = Number(lineEl.getAttribute("data-start-hour") || 6);
     const pxPerMin = Number(lineEl.getAttribute("data-px-per-min") || 58 / 60);
     lineEl.style.top = `${Math.max(0, (nowMinInDay - startHour * 60) * pxPerMin)}px`;
     const pill = lineEl.querySelector("[data-live-now-pill]");
-    if (pill) pill.textContent = minToHHMM(nowMinInDay);
+    if (pill) {
+      pill.textContent = isSampleClock ? `Mẫu · ${minToHHMM(nowMinInDay)}` : minToHHMM(nowMinInDay);
+    }
   });
   renderDailyProgressBar();
 }
 
 function syncCommitmentsToRealTime() {
-  if (!state.commitments) return { weekChanged: false, minuteChanged: false };
+  if (!state.commitments) return { weekChanged: false, dayChanged: false, minuteChanged: false };
   const anchors = getCurrentRealWeekAnchors();
+  const prevDay = resolveNowDayOffset(state.commitments);
   const weekChanged = state.commitments.planning_week_start !== anchors.planning_week_start;
   const minuteChanged = state.commitments.now !== anchors.now;
   state.commitments.planning_week_start = anchors.planning_week_start;
   state.commitments.now = anchors.now;
-  return { weekChanged, minuteChanged };
+  const nextDay = resolveNowDayOffset(state.commitments);
+  const dayChanged = prevDay !== nextDay;
+  return { weekChanged, dayChanged, minuteChanged };
+}
+
+async function _tickRealTimeClock() {
+  if (state.isDevSample || state.chatBusy) return;
+  const { weekChanged, dayChanged, minuteChanged } = syncCommitmentsToRealTime();
+  if (weekChanged) {
+    invalidateSolverCaches();
+    await solveActiveSolver(true);
+    await persistWorkspace(true);
+  } else if (dayChanged) {
+    harvestUnconfirmedPastBlocks();
+    await persistWorkspace(true);
+    renderAll();
+  } else if (minuteChanged) {
+    if (harvestUnconfirmedPastBlocks()) {
+      await persistWorkspace(true);
+      renderAll();
+    } else {
+      updateLiveNowIndicatorInPlace();
+    }
+  }
 }
 
 function startRealTimeClockTicker() {
   if (realTimeTickerId !== null) return;
-  realTimeTickerId = window.setInterval(async () => {
-    if (state.developerMode || state.isDevSample || state.chatBusy) return;
-    const { weekChanged, minuteChanged } = syncCommitmentsToRealTime();
-    if (weekChanged) {
-      invalidateSolverCaches();
-      await solveActiveSolver(true);
-      await persistWorkspace(true);
-    } else if (minuteChanged) {
-      if (harvestUnconfirmedPastBlocks()) {
-        await persistWorkspace(true);
-        renderAll();
-      } else {
-        updateLiveNowIndicatorInPlace();
-      }
-    }
-  }, 30000);
+  realTimeTickerId = window.setInterval(() => {
+    _tickRealTimeClock();
+  }, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") _tickRealTimeClock();
+  });
+  window.addEventListener("focus", () => {
+    _tickRealTimeClock();
+  });
 }
 
 async function initRealTimeEmptyWeek({
@@ -406,7 +443,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       role: m.role,
       text: String(m.text || "").slice(0, 400),
     }));
+    const savedProvider = localStorage.getItem("smartschedule_ai_provider") || state.chatBrainStatus?.provider || "gemini";
     const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
+    const savedDeepseekKey = localStorage.getItem("smartschedule_deepseek_key") || "";
     const res = await api.chatTurn({
       prompt: cleanPrompt,
       mode_hint: activeMode,
@@ -418,7 +457,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       completed_history: state.completedHistory || [],
       current_schedule: state.currentSchedule,
       chat_history: recentHistory,
-      gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
+      llm_provider: savedProvider === "deepseek" || savedProvider === "gemini" ? savedProvider : undefined,
+      gemini_api_key: (!state.chatBrainStatus?.has_gemini_key && savedGeminiKey) ? savedGeminiKey : undefined,
+      deepseek_api_key: (!state.chatBrainStatus?.has_deepseek_key && savedDeepseekKey) ? savedDeepseekKey : undefined,
       attachments: Array.isArray(attachments) ? attachments : [],
       last_task_id: state.lastMutatedTaskId,
       algorithm: state.activeSolver || "SCORED_GREEDY",
@@ -446,7 +487,12 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     }
 
     if (!isProposedOptions) {
-      if (res.updated_commitments) state.commitments = res.updated_commitments;
+      if (res.updated_commitments) {
+        state.commitments = res.updated_commitments;
+        if (!state.isDevSample) {
+          state.commitments.now = formatLocalIsoWithOffset(new Date());
+        }
+      }
       if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
       if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
       if (res.mutated_task_id) state.lastMutatedTaskId = res.mutated_task_id;
@@ -525,12 +571,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
         res.chat_engine.error_vi,
         isInvalidKey ? "danger" : "warn"
       );
-    } else if (res.chat_engine?.mode === "gemini") {
+    } else if (res.chat_engine?.mode === "gemini" || res.chat_engine?.mode === "deepseek") {
+      const modeProvider = res.chat_engine.provider || res.chat_engine.mode;
       state.chatBrainStatus = {
         ...(state.chatBrainStatus || {}),
         llm_active: true,
-        provider: "gemini",
-        model: res.chat_engine.model || state.chatBrainStatus?.model || "gemini-flash",
+        provider: modeProvider,
+        model: res.chat_engine.model || state.chatBrainStatus?.model || (modeProvider === "deepseek" ? "deepseek-chat" : "gemini-flash"),
         key_valid: true,
         error_code: null,
         error_vi: null,
@@ -856,7 +903,9 @@ async function shiftWeek(deltaDays) {
   const ws = parseWeekStartDate(state.commitments.planning_week_start);
   const nextWs = addDays(ws, deltaDays);
   state.commitments.planning_week_start = `${fmtISODate(nextWs)}T00:00:00+07:00`;
-  state.commitments.now = `${fmtISODate(nextWs)}T08:00:00+07:00`;
+  state.commitments.now = state.isDevSample
+    ? `${fmtISODate(nextWs)}T08:00:00+07:00`
+    : formatLocalIsoWithOffset(new Date());
   state.scrubberStartDay = 0;
   state.viewWeekOffset = 0;
   invalidateSolverCaches();
@@ -1315,6 +1364,12 @@ async function handleCompleteTaskFromTracker({ task_id, block_id } = {}) {
   pushUndoSnapshot(state, `hoàn thành "${task.title}"`);
   state.tasks = (state.tasks || []).filter((t) => t.task_id !== task_id);
   state.pinnedBlocks = (state.pinnedBlocks || []).filter((p) => p.task_id !== task_id);
+  if (Array.isArray(state.currentSchedule?.unplaced_tasks)) {
+    state.currentSchedule.unplaced_tasks = state.currentSchedule.unplaced_tasks.filter(
+      (u) => u.task_id !== task_id
+    );
+  }
+  invalidateSolverCaches();
   await api.completeTask({
     task_id: task.task_id,
     category: task.category || "ASSIGNMENT",
@@ -1796,6 +1851,7 @@ function renderAll() {
       await persistWorkspace(true);
     },
     onTogglePin: (blockId) => handleTogglePin(blockId),
+    onOpenInputModal: (tab = "tasks") => openInputModal(tab),
     onPreviewChatOption: (msgId, optId) => openOptionPreviewModal(msgId, optId, sharedCallbacks),
     onAcceptChatOption: (msgId, opt) => handleAcceptChatOption(msgId, opt),
     onRegenerateChatOptions: (msgId) => regenerateProposalOptions(msgId, sharedCallbacks),
@@ -1810,8 +1866,7 @@ function renderAll() {
       persistWorkspace(true);
     },
     onEditTask: (taskId) => {
-      state.editingTaskId = taskId;
-      openInputModal("tasks");
+      openQuickEditTaskModal(taskId);
     },
     onDeleteTask: (taskId) => handleDeleteTask(taskId),
     onDeleteCompletedHistory: (entryId) => handleDeleteCompletedHistory(entryId),
@@ -2025,7 +2080,9 @@ function renderCalendarRangePopover() {
     const val = e.target.value;
     if (!val) return;
     state.commitments.planning_week_start = `${val}T00:00:00+07:00`;
-    state.commitments.now = `${val}T08:00:00+07:00`;
+    state.commitments.now = state.isDevSample
+      ? `${val}T08:00:00+07:00`
+      : formatLocalIsoWithOffset(new Date());
     state.scrubberStartDay = 0;
     closeAllPopovers();
     invalidateSolverCaches();
@@ -2505,6 +2562,67 @@ function openQuickAddTaskModal() {
   });
 }
 
+function openQuickEditTaskModal(taskId) {
+  const modal = document.getElementById("quickAddTaskModal");
+  const task = (state.tasks || []).find((t) => t.task_id === taskId);
+  if (!modal || !task) return;
+  closeModal("blockModal");
+  renderQuickAddTaskModal(
+    modal,
+    {
+      onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
+      onToast: (msg, tone) => showToast(msg, tone),
+    },
+    { editingTask: task }
+  );
+  openModal("quickAddTaskModal");
+  window.requestAnimationFrame(() => {
+    modal.querySelector("#inpQuickTaskTitle")?.focus();
+  });
+}
+
+async function handleQuickEditTask(updatedTask) {
+  if (!updatedTask) return;
+  const idx = (state.tasks || []).findIndex((t) => t.task_id === updatedTask.task_id);
+  if (idx < 0) return;
+  pushUndoSnapshot(state, `sửa việc "${updatedTask.title}"`);
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  state.tasks[idx] = updatedTask;
+  state.lastMutatedTaskId = updatedTask.task_id;
+  closeModal("quickAddTaskModal");
+  invalidateSolverCaches();
+
+  if (state.activeView === "chat") {
+    setActiveView("calendar", false);
+  }
+  await solveActiveSolver(true);
+
+  const nextBlocks = state.currentSchedule?.blocks || [];
+  const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+  state.lastScheduleDiff = {
+    ...diff,
+    finalizedAt: Date.now(),
+    finalizedMessage: `✅ Đã cập nhật "${updatedTask.title}" vào lịch!`,
+  };
+  await persistWorkspace(true);
+  renderAll();
+
+  const isUnplaced = (state.currentSchedule?.unplaced_tasks || []).some(
+    (u) => u.task_id === updatedTask.task_id
+  );
+  if (isUnplaced) {
+    showToast(
+      `⚠️ Đã cập nhật "${updatedTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
+      "warn",
+      { onUndo: handleUndo }
+    );
+  } else {
+    showToast(`✅ Đã cập nhật "${updatedTask.title}" (${updatedTask.duration_min}p) vào lịch!`, "ok", {
+      onUndo: handleUndo,
+    });
+  }
+}
+
 async function handleCommitAttachmentSubtasks({
   msgId = null,
   subtasks = [],
@@ -2622,8 +2740,7 @@ function openBlockModal(blockId, focusSection = null) {
     onTogglePin: (bid) => handleTogglePin(bid),
     onStartLiveFocus: (blk) => ensureLiveFocusController()?.start(blk),
     onEditTask: (tid) => {
-      state.editingTaskId = tid;
-      openInputModal("tasks");
+      openQuickEditTaskModal(tid);
     },
     onDeleteTask: (tid) => handleDeleteTask(tid),
     onCheckinBlock: (blk, mins) => handleCheckinBlock(blk, mins),
@@ -2815,9 +2932,27 @@ function syncUserProfileSettingsInputs() {
   if (f) f.value = state.commitments?.focus_preference || "BALANCED";
   if (h) h.value = state.commitments?.estimate_habit || "SOMETIMES";
 
+  const provSel = document.getElementById("selAiProvider");
   const keyInp = document.getElementById("inpGeminiApiKey");
-  const localKey = localStorage.getItem("smartschedule_gemini_key") || "";
-  if (keyInp) keyInp.value = localKey;
+  const storedProvider = localStorage.getItem("smartschedule_ai_provider");
+  const activeProv =
+    storedProvider === "deepseek" || storedProvider === "gemini"
+      ? storedProvider
+      : state.chatBrainStatus?.provider === "deepseek"
+        ? "deepseek"
+        : "gemini";
+  if (provSel) provSel.value = activeProv;
+
+  const localGemKey = localStorage.getItem("smartschedule_gemini_key") || "";
+  const localDsKey = localStorage.getItem("smartschedule_deepseek_key") || "";
+  const currentLocalKey = activeProv === "deepseek" ? localDsKey : localGemKey;
+  if (keyInp) {
+    keyInp.value = currentLocalKey;
+    keyInp.placeholder =
+      activeProv === "deepseek"
+        ? "Dán DEEPSEEK_API_KEY (sk-...)..."
+        : "Dán GEMINI_API_KEY miễn phí...";
+  }
   renderGeminiKeyStatusBadge();
 }
 
@@ -2825,41 +2960,51 @@ let _savingGeminiKey = false;
 
 async function handleSaveGeminiKey(clear = false) {
   if (_savingGeminiKey) return;
+  const provSel = document.getElementById("selAiProvider");
   const inp = document.getElementById("inpGeminiApiKey");
   const btn = document.getElementById("btnSaveGeminiKey");
+  const provider = provSel?.value === "deepseek" ? "deepseek" : "gemini";
   const nextKey = clear ? "" : String(inp?.value || "").trim();
+  const keyName = provider === "deepseek" ? "DEEPSEEK_API_KEY" : "GEMINI_API_KEY";
+  const provLabel = provider === "deepseek" ? "DeepSeek" : "Gemini";
   if (!clear && !nextKey) {
-    showToast("Bạn hãy dán GEMINI_API_KEY vào ô trước khi lưu nhé.", "warn");
+    showToast(`Bạn hãy dán ${keyName} vào ô trước khi lưu nhé.`, "warn");
     return;
   }
   _savingGeminiKey = true;
   if (btn) btn.disabled = true;
   try {
-    const statusRes = await api.saveChatConfig({ gemini_api_key: nextKey });
+    const storageKey = provider === "deepseek" ? "smartschedule_deepseek_key" : "smartschedule_gemini_key";
+    const payload =
+      provider === "deepseek"
+        ? { provider: "deepseek", deepseek_api_key: nextKey }
+        : { provider: "gemini", gemini_api_key: nextKey };
+    const statusRes = await api.saveChatConfig(payload);
     const rejected = !clear && (statusRes?.saved === false || statusRes?.key_valid === false);
-    if (clear) {
-      localStorage.removeItem("smartschedule_gemini_key");
-    } else if (statusRes?.key_valid === false) {
-      localStorage.removeItem("smartschedule_gemini_key");
+    if (clear || statusRes?.key_valid === false) {
+      localStorage.removeItem(storageKey);
     } else if (nextKey && !rejected) {
-      localStorage.setItem("smartschedule_gemini_key", nextKey);
+      localStorage.setItem("smartschedule_ai_provider", provider);
+      localStorage.setItem(storageKey, nextKey);
     }
-    state.chatBrainStatus = statusRes || { llm_active: Boolean(nextKey), provider: nextKey ? "gemini" : "offline" };
+    state.chatBrainStatus = statusRes || { llm_active: Boolean(nextKey), provider: nextKey ? provider : "offline" };
     syncUserProfileSettingsInputs();
     renderAll();
     if (rejected) {
       showToast(
-        statusRes?.error_vi || "❌ Không xác thực được GEMINI_API_KEY (không ghi đè cấu hình cũ).",
+        statusRes?.error_vi || `❌ Không xác thực được ${keyName} (không ghi đè cấu hình cũ).`,
         statusRes?.key_valid === false ? "danger" : "warn"
       );
     } else {
       showToast(
-        nextKey ? `✨ Key hợp lệ! Đã bật AI Gemini (${statusRes?.model || "flash"}).` : "Đã xóa GEMINI_API_KEY, chuyển về chế độ Offline.",
+        nextKey
+          ? `✨ Key hợp lệ! Đã bật AI ${provLabel} (${statusRes?.model || (provider === "deepseek" ? "deepseek-chat" : "flash")}).`
+          : `Đã xóa ${keyName}, chuyển về chế độ Offline.`,
         "ok"
       );
     }
   } catch (err) {
-    showToast(`Lỗi lưu Gemini Key: ${err.message}`, "danger");
+    showToast(`Lỗi lưu ${provLabel} Key: ${err.message}`, "danger");
   } finally {
     _savingGeminiKey = false;
     if (btn) btn.disabled = false;
@@ -3080,6 +3225,11 @@ function wireStaticListeners() {
     }
   });
   document.getElementById("btnSaveUserProfile")?.addEventListener("click", () => handleSaveUserProfile());
+  document.getElementById("selAiProvider")?.addEventListener("change", (e) => {
+    const prov = e.target.value === "deepseek" ? "deepseek" : "gemini";
+    localStorage.setItem("smartschedule_ai_provider", prov);
+    syncUserProfileSettingsInputs();
+  });
   document.getElementById("btnSaveGeminiKey")?.addEventListener("click", () => handleSaveGeminiKey(false));
   document.getElementById("btnClearGeminiKey")?.addEventListener("click", () => handleSaveGeminiKey(true));
   document.getElementById("btnSettingsImportIcs")?.addEventListener("click", () => {
@@ -3166,7 +3316,17 @@ function wireStaticListeners() {
 
   // Close modals & popovers on backdrop/button/Escape
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
-    btn.addEventListener("click", () => closeModal(btn.getAttribute("data-close-modal")));
+    btn.addEventListener("click", () => {
+      const targetModalId = btn.getAttribute("data-close-modal");
+      if (btn.id === "btnInputModalDone" && targetModalId === "inputModal" && state.editingTaskId) {
+        const pendingForm = document.querySelector("#inputModal #frmTaskV3");
+        if (pendingForm) {
+          pendingForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+          if (state.editingTaskId) return;
+        }
+      }
+      closeModal(targetModalId);
+    });
   });
   document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     bg.addEventListener("click", (e) => {

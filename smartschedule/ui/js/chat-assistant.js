@@ -306,8 +306,8 @@ function _renderMessageBubble(msg) {
   const engineTagHtml = msg.chatEngine
     ? `<div style="margin-top:6px;font-size:11px;color:var(--p-muted);display:flex;align-items:center;gap:6px;">
          ${
-           msg.chatEngine.mode === "gemini"
-             ? `<span>✨ ${esc(msg.chatEngine.model || "Gemini AI")}</span>`
+           msg.chatEngine.mode === "gemini" || msg.chatEngine.mode === "deepseek"
+             ? `<span>✨ ${esc(msg.chatEngine.model || (msg.chatEngine.mode === "deepseek" ? "DeepSeek AI" : "Gemini AI"))}</span>`
              : `<span>⚙️ Offline Regex${msg.chatEngine.error_code ? ` (${esc(msg.chatEngine.error_code)})` : ""}</span>`
          }
        </div>`
@@ -395,14 +395,23 @@ function _renderChatSurface(container, { compact = false, channel = "main" } = {
   };
 
   const aiStatus = state.chatBrainStatus || {};
-  const hasLocalKey = Boolean(localStorage.getItem("smartschedule_gemini_key"));
+  const hasLocalKey = Boolean(
+    localStorage.getItem("smartschedule_gemini_key") || localStorage.getItem("smartschedule_deepseek_key")
+  );
   const keyFailed = aiStatus.key_valid === false;
   const llmOn = !keyFailed && Boolean(aiStatus.llm_active || hasLocalKey);
+  const activeProvider =
+    aiStatus.provider === "deepseek" ||
+    (aiStatus.provider !== "gemini" && localStorage.getItem("smartschedule_ai_provider") === "deepseek")
+      ? "deepseek"
+      : "gemini";
+  const providerLabel = activeProvider === "deepseek" ? "DeepSeek" : "Gemini";
+  const defaultModelLabel = activeProvider === "deepseek" ? "deepseek-chat" : "flash";
   const aiBadgeHtml = keyFailed
-    ? `<span class="badge badge-danger" title="${esc(aiStatus.error_vi || "GEMINI_API_KEY không hợp lệ")}">❌ Gemini Key lỗi · Mở ⚙️ để kiểm tra</span>`
+    ? `<span class="badge badge-danger" title="${esc(aiStatus.error_vi || "API Key không hợp lệ")}">❌ ${providerLabel} Key lỗi · Mở ⚙️ để kiểm tra</span>`
     : llmOn
-      ? `<span class="badge badge-ok" title="Chatbot đang dùng Gemini AI để hiểu ngữ cảnh tự nhiên">✨ AI Gemini (${esc(aiStatus.model || "flash")})</span>`
-      : `<span class="badge badge-warn" title="Chưa có GEMINI_API_KEY — mở Cài đặt (⚙️) để dán key miễn phí">⚙️ Chế độ Offline (Regex) · Dán Gemini Key ở ⚙️</span>`;
+      ? `<span class="badge badge-ok" title="Chatbot đang dùng ${providerLabel} AI để hiểu ngữ cảnh tự nhiên">✨ AI ${providerLabel} (${esc(aiStatus.model || defaultModelLabel)})</span>`
+      : `<span class="badge badge-warn" title="Chưa có API Key — mở Cài đặt (⚙️) để dán Gemini hoặc DeepSeek Key">⚙️ Chế độ Offline (Regex) · Dán Gemini/DeepSeek Key ở ⚙️</span>`;
 
   const heroHtml = !hasMessages && !compact
     ? `

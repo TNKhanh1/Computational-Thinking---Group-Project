@@ -455,6 +455,16 @@ code {
   filter: none;
 }
 
+.btn-success {
+  background: var(--st-ok);
+  border-color: var(--st-ok);
+  color: #ffffff;
+  font-weight: 600;
+}
+.btn-success:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
 .btn-sm { min-height: 32px; padding: 0 12px; font-size: 12.5px; }
 .btn-icon { min-width: 34px; width: 34px; padding: 0; border-radius: 50%; }
 

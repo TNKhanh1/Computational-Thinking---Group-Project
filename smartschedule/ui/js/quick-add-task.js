@@ -10,6 +10,7 @@ import { state } from "./state.js";
 import {
   CATEGORY_LABELS,
   USER_LOAD_LABELS,
+  WEEKDAYS_EN,
   addDays,
   dateAndTimeToDeadlineDay,
   esc,
@@ -45,9 +46,14 @@ function resolveNowDate() {
   return new Date();
 }
 
-export function renderQuickAddTaskModal(modalRoot, callbacks) {
+export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = null } = {}) {
   const bodyEl = modalRoot.querySelector("#quickAddTaskModalBody");
   if (!bodyEl) return;
+
+  const titleHeadEl = modalRoot.querySelector("#quickAddTaskModalTitle");
+  if (titleHeadEl) {
+    titleHeadEl.textContent = editingTask ? "Sửa công việc" : "Thêm công việc mới";
+  }
 
   const horizonDays = Math.max(7, Math.min(14, Number(state.commitments?.horizon_days) || 7));
   const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
@@ -59,13 +65,35 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
   const weekendIdx = Math.min(horizonDays - 1, Math.max(todayIdx, 6));
   const weekendDateObj = addDays(wsDate, weekendIdx);
 
-  const minDate = fmtISODate(todayDateObj);
-  const maxDate = fmtISODate(addDays(wsDate, horizonDays - 1));
   const todayIso = fmtISODate(todayDateObj);
   const tomorrowIso = fmtISODate(tomorrowDateObj);
   const weekendIso = fmtISODate(weekendDateObj);
 
+  let initTitle = "";
+  let initDur = "";
+  let initDueDate = "";
+  let initDueTime = "";
   let explicitNoDeadline = false;
+  if (editingTask) {
+    initTitle = String(editingTask.title || "");
+    initDur = editingTask.duration_min ? String(editingTask.duration_min) : "60";
+    if (!editingTask.deadline_day && !editingTask.due) {
+      explicitNoDeadline = true;
+    } else if (editingTask.due) {
+      const m = String(editingTask.due).match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+      if (m) {
+        initDueDate = m[1];
+        initDueTime = m[2];
+      }
+    } else if (editingTask.deadline_day) {
+      const isNext = String(editingTask.deadline_day).toLowerCase().startsWith("next ");
+      const dayClean = String(editingTask.deadline_day).replace(/^next\s+/i, "").trim();
+      const dIdx = WEEKDAYS_EN.findIndex((w) => w.toLowerCase() === dayClean.toLowerCase());
+      if (dIdx >= 0) initDueDate = fmtISODate(addDays(wsDate, dIdx + (isNext ? 7 : 0)));
+      initDueTime = editingTask.deadline_time || "23:59";
+    }
+  }
+
   let lastOptions = [];
   let selectedOptionId = null;
   let selectedMeta = null;
@@ -87,6 +115,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
           type="text"
           id="inpQuickTaskTitle"
           class="input"
+          value="${esc(initTitle)}"
           placeholder="VD: Ôn thi Giải tích, Làm Lab 04, Đọc tài liệu..."
           autocomplete="off"
         />
@@ -102,6 +131,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
             min="15"
             max="360"
             step="15"
+            value="${esc(initDur)}"
             placeholder="Để trống để AI gợi ý"
             style="width:185px;"
           />
@@ -123,16 +153,14 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
             type="date"
             id="inpQuickTaskDueDate"
             class="input mono"
-            min="${minDate}"
-            max="${maxDate}"
-            value=""
+            value="${esc(initDueDate)}"
             aria-label="Ngày hạn chót"
           />
           <input
             type="time"
             id="inpQuickTaskDueTime"
             class="input mono"
-            value=""
+            value="${esc(initDueTime)}"
             aria-label="Giờ hạn chót"
           />
           <button type="button" class="btn btn-sm btn-ghost" id="btnQuickClearDeadline" title="Xóa hạn chót để AI gợi ý" hidden>
@@ -156,7 +184,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
         <div style="display:flex;gap:8px;align-items:center;">
           <button type="button" class="btn btn-ghost" data-close-modal="quickAddTaskModal">Hủy</button>
           <button type="submit" class="btn btn-primary" id="btnQuickTaskSubmit">
-            ➕ Thêm &amp; Xếp lịch
+            ${editingTask ? "💾 Lưu &amp; Xếp lịch" : "➕ Thêm &amp; Xếp lịch"}
           </button>
         </div>
       </div>
@@ -292,6 +320,9 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
     });
   };
 
+  syncDurationPills();
+  syncDeadlineChips();
+
   // Wire duration pills (toggle off if clicked twice)
   bodyEl.querySelectorAll("[data-quick-dur]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -410,6 +441,30 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
         );
         return;
       }
+    }
+
+    if (editingTask) {
+      const nextSplit =
+        selectedMeta && typeof selectedMeta.is_splittable === "boolean"
+          ? selectedMeta.is_splittable
+          : Boolean(editingTask.is_splittable);
+      const updatedTask = {
+        ...editingTask,
+        title,
+        duration_min: durMin,
+        deadline_day: dueDate ? dateAndTimeToDeadlineDay(dueDate, state.commitments?.planning_week_start) : null,
+        deadline_time: dueDate ? dueTime : null,
+        due: dueDate ? `${dueDate}T${dueTime}:00+07:00` : null,
+        priority: Number(selectedMeta?.priority) || editingTask.priority || 3,
+        category: selectedMeta?.category || editingTask.category || "ASSIGNMENT",
+        cognitive_load: Number(selectedMeta?.cognitive_load) || editingTask.cognitive_load || 2,
+        preferred_window: selectedMeta?.preferred_window || editingTask.preferred_window || "ANYTIME",
+        is_splittable: nextSplit,
+        min_chunk_min: nextSplit ? editingTask.min_chunk_min || 45 : durMin,
+        max_chunk_min: nextSplit ? editingTask.max_chunk_min || 90 : durMin,
+      };
+      callbacks.onSaveTask?.(updatedTask);
+      return;
     }
 
     const isSplit =

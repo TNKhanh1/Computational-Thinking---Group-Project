@@ -49,7 +49,10 @@ from smartschedule.core.models import (
 from smartschedule.nlp.chat_brain import (
     _clean_api_key_input,
     get_chat_brain_status,
+    save_deepseek_api_key_to_env,
     save_gemini_api_key_to_env,
+    save_llm_provider_to_env,
+    verify_deepseek_api_key,
     verify_gemini_api_key,
 )
 from smartschedule.nlp.doc_attachment_parser import decompose_attachment_to_tasks
@@ -856,7 +859,7 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
 
 @app.get("/api/chat/status")
 def api_chat_status():
-    """Return active AI engine status (Gemini LLM vs offline deterministic fallback)."""
+    """Return active AI engine status (Gemini / DeepSeek LLM vs offline deterministic fallback)."""
     return get_chat_brain_status()
 
 
@@ -1022,17 +1025,49 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
 
 @app.post("/api/chat/config")
 def api_chat_config(payload: Dict[str, Any] = Body(...)):
-    """Verify a new `GEMINI_API_KEY` before saving to `environments/.env` and return status."""
-    key = _clean_api_key_input(str(payload.get("gemini_api_key") or ""))
+    """Verify a new `GEMINI_API_KEY` or `DEEPSEEK_API_KEY` before saving to `environments/.env` and return status."""
+    provider = str(payload.get("provider") or "").strip().lower()
+    has_ds_field = "deepseek_api_key" in payload
+    has_gem_field = "gemini_api_key" in payload
+    force_save = bool(payload.get("force_save"))
+
+    if provider == "deepseek" or (has_ds_field and not has_gem_field):
+        key = _clean_api_key_input(str(payload.get("deepseek_api_key") if has_ds_field else payload.get("api_key") or ""))
+        if not key:
+            save_deepseek_api_key_to_env("")
+            save_llm_provider_to_env("auto")
+            get_rate_guard().invalidate_key_cache()
+            status = get_chat_brain_status()
+            status.update({"saved": True, "key_valid": None, "error_code": None, "error_vi": None})
+            return status
+
+        check = verify_deepseek_api_key(key)
+        if check.get("key_valid") is False or (check.get("key_valid") is None and not force_save):
+            status = get_chat_brain_status()
+            status.update(check)
+            status["saved"] = False
+            if check.get("key_valid") is False:
+                status["llm_active"] = False
+                status["provider"] = "offline"
+            return status
+
+        save_deepseek_api_key_to_env(key)
+        get_rate_guard().invalidate_key_cache()
+        status = get_chat_brain_status(provider_override="deepseek")
+        status.update(check)
+        status["saved"] = True
+        return status
+
+    key = _clean_api_key_input(str(payload.get("gemini_api_key") if has_gem_field else payload.get("api_key") or ""))
     if not key:
         save_gemini_api_key_to_env("")
+        save_llm_provider_to_env("auto")
         get_rate_guard().invalidate_key_cache()
         status = get_chat_brain_status()
         status.update({"saved": True, "key_valid": None, "error_code": None, "error_vi": None})
         return status
 
     check = verify_gemini_api_key(key)
-    force_save = bool(payload.get("force_save"))
     if check.get("key_valid") is False or (check.get("key_valid") is None and not force_save):
         status = get_chat_brain_status()
         status.update(check)
@@ -1044,6 +1079,7 @@ def api_chat_config(payload: Dict[str, Any] = Body(...)):
 
     # Persist the verified model only when it is the primary choice, never a temporary -lite fallback
     save_gemini_api_key_to_env(key, verified_model=None if check.get("fallback") else check.get("model"))
+    save_llm_provider_to_env("gemini")
     status = get_chat_brain_status()
     status.update(check)
     status["saved"] = True

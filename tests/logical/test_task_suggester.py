@@ -120,7 +120,7 @@ def test_api_suggest_options_and_index_ui():
     assert home.status_code == 200
     assert "btnOpenQuickAddTask" in home.text
     assert "quickAddTaskModal" in home.text
-    assert "btnOpenInputModal" in home.text  # Existing DOM ID preserved
+    assert "btnOpenInputModal" not in home.text
 
     resp = client.post(
         "/api/tasks/suggest-options",

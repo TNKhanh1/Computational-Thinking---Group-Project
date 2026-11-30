@@ -22,11 +22,13 @@ import {
   esc,
   expandFixedEventsForDay,
   fmtDDMM,
+  fmtDDMMYYYY,
   formatDeadlineCountdown,
   getEnergyForHour,
   getSleepSegmentsForDay,
   minToHHMM,
   parseWeekStartDate,
+  resolveNowDayOffset,
   resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
@@ -40,7 +42,8 @@ export function renderCalendarView(container, callbacks) {
   const horizonDays = Math.max(7, Math.min(14, Number(state.commitments.horizon_days) || 7));
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
-  const todayDayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
+  const rawNowDayOffset = resolveNowDayOffset(state.commitments);
+  const todayDayIdx = rawNowDayOffset !== null ? rawNowDayOffset : slotToDayIndex(nowSlot);
   const nowMinInDay = resolveNowExactMinute(state.commitments);
 
   const isNarrow = window.innerWidth < 768;
@@ -76,16 +79,9 @@ export function renderCalendarView(container, callbacks) {
   const hours = [];
   for (let h = startHour; h < endHour; h++) hours.push(h);
 
-  // Quick day chips across the horizon
-  const dayChipsHtml = Array.from({ length: horizonDays }, (_, d) => {
-    const dt = addDays(wsDate, d);
-    const inView = d >= startDay && d <= endDay;
-    const isToday = d === todayDayIdx;
-    const isPast = d < todayDayIdx;
-    return `<button type="button" class="day-chip ${inView ? "in-view" : ""} ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""}" data-jump-day="${d}" title="Bắt đầu từ ${WEEKDAYS_VI_FULL[wd(d)]} ${fmtDDMM(dt)}">
-      ${WEEKDAYS_VI_SHORT[wd(d)]} <span class="mono">${fmtDDMM(dt)}</span>
-    </button>`;
-  }).join("");
+  const todayDate = addDays(wsDate, todayDayIdx);
+  const viewStartDate = addDays(wsDate, dayIndices[0]);
+  const viewEndDate = addDays(wsDate, dayIndices[dayIndices.length - 1]);
 
   // Finalized live transition banner when updated via Copilot/Chat
   let finalizedBannerHtml = "";
@@ -173,6 +169,7 @@ export function renderCalendarView(container, callbacks) {
     const latest = dues.length ? new Date(Math.max(...dues.map((d) => d.date.getTime()))) : null;
     const weeksBack = latest ? Math.floor((latest.getTime() - wsDate.getTime()) / (7 * 86400000)) : 0;
     const targetWs = addDays(wsDate, weeksBack * 7);
+    const expanded = Boolean(state.pastDueExpanded);
     const chips = pastDue
       .map((u) => {
         const d = dueOf(u);
@@ -181,6 +178,7 @@ export function renderCalendarView(container, callbacks) {
           <span class="mono">${u.duration_min}p</span>
           <span style="color:var(--p-muted)">· hạn ${d ? `${fmtDDMM(d.date)}${d.time ? ` ${d.time}` : ""}` : esc(u.deadline || "trước tuần này")}</span>
           <span style="display:inline-flex;gap:4px;margin-left:6px;">
+            <button type="button" class="btn btn-sm btn-success" data-done-unplaced-task="${esc(u.task_id)}" title="Đánh dấu công việc này đã xong">✓ Xong</button>
             <button type="button" class="btn btn-sm" data-edit-unplaced-task="${esc(u.task_id)}" title="Sửa giờ / hạn chót công việc này">✏️ Sửa</button>
             <button type="button" class="btn btn-sm btn-danger" data-del-unplaced-task="${esc(u.task_id)}" title="Xóa công việc này khỏi lịch">🗑️ Xóa</button>
           </span>
@@ -188,21 +186,27 @@ export function renderCalendarView(container, callbacks) {
       })
       .join("");
     pastDueHtml = `
-      <div class="card unplaced-strip past-due-strip">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-            <span class="badge badge-info">Đã quá hạn trước tuần này (${pastDue.length})</span>
+      <div class="card unplaced-strip past-due-strip ${expanded ? "" : "is-collapsed"}">
+        <button type="button" class="past-due-toggle" id="btnTogglePastDue" aria-expanded="${expanded ? "true" : "false"}">
+          <span class="past-due-toggle-left">
+            <span class="badge badge-info">Những việc quá hạn (${pastDue.length})</span>
+            <span style="font-size:12.5px;color:var(--p-muted);">Nhấn để ${expanded ? "thu gọn" : "xem chi tiết"}</span>
+          </span>
+          <span class="past-due-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="past-due-body" ${expanded ? "" : "hidden"}>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <span style="font-size:12.5px;color:var(--p-muted)">
               Hạn chót của các việc này nằm trước ${fmtDDMM(wsDate)} nên không xếp vào tuần đang xem.
             </span>
+            ${
+              latest && weeksBack < 0
+                ? `<button type="button" class="btn btn-sm" id="btnJumpToDueWeek" data-week-shift="${weeksBack * 7}">← Về tuần có hạn (${fmtDDMM(targetWs)} – ${fmtDDMM(addDays(targetWs, 6))})</button>`
+                : ""
+            }
           </div>
-          ${
-            latest && weeksBack < 0
-              ? `<button type="button" class="btn btn-sm" id="btnJumpToDueWeek" data-week-shift="${weeksBack * 7}">← Về tuần có hạn (${fmtDDMM(targetWs)} – ${fmtDDMM(addDays(targetWs, 6))})</button>`
-              : ""
-          }
+          <div class="unplaced-list">${chips}</div>
         </div>
-        <div class="unplaced-list">${chips}</div>
       </div>`;
   }
 
@@ -461,9 +465,14 @@ export function renderCalendarView(container, callbacks) {
       let nowLineHtml = "";
       if (isToday && nowMinInDay >= startHour * 60 && nowMinInDay <= endHour * 60) {
         const nowTop = (nowMinInDay - startHour * 60) * pxPerMin;
+        const isSampleClock = Boolean(state.isDevSample);
+        const nowLabel = isSampleClock ? `Mẫu · ${minToHHMM(nowMinInDay)}` : minToHHMM(nowMinInDay);
+        const nowTitle = isSampleClock
+          ? `Giờ mốc của bộ dữ liệu mẫu (${minToHHMM(nowMinInDay)})`
+          : `Giờ thực hiện tại (${minToHHMM(nowMinInDay)})`;
         nowLineHtml = `
-          <div class="now-line" data-live-now-line="${d}" data-start-hour="${startHour}" data-px-per-min="${pxPerMin}" style="top:${nowTop}px;">
-            <span class="now-line-pill mono" data-live-now-pill>${minToHHMM(nowMinInDay)}</span>
+          <div class="now-line ${isSampleClock ? "is-sample" : ""}" data-live-now-line="${d}" data-start-hour="${startHour}" data-px-per-min="${pxPerMin}" style="top:${nowTop}px;" title="${esc(nowTitle)}">
+            <span class="now-line-pill mono" data-live-now-pill>${esc(nowLabel)}</span>
           </div>`;
       }
 
@@ -491,7 +500,7 @@ export function renderCalendarView(container, callbacks) {
 
     <div class="calendar-sheet">
       <div class="scrubber-bar">
-        <div class="scrubber-left">
+        <div class="scrubber-slider-row">
           <button type="button" class="btn btn-sm btn-icon" id="btnScrubPrev" ${state.scrubberStartDay <= 0 && viewWeekOffset === 0 ? "disabled" : ""} title="Lùi 1 ngày" aria-label="Lùi 1 ngày">
             <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
           </button>
@@ -499,11 +508,17 @@ export function renderCalendarView(container, callbacks) {
           <button type="button" class="btn btn-sm btn-icon" id="btnScrubNext" ${state.scrubberStartDay >= maxStart && viewWeekOffset === 0 ? "disabled" : ""} title="Tiến 1 ngày" aria-label="Tiến 1 ngày">
             <svg class="icon" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
           </button>
-          <div class="day-chips">${dayChipsHtml}</div>
         </div>
-        <div class="scrubber-controls">
-          <button type="button" class="btn btn-sm btn-ghost" id="btnJumpToday" title="Về ngày hôm nay">Về hôm nay</button>
-          <input type="checkbox" id="chkEnergyBackdrop" ${state.showEnergyBackdrop ? "checked" : ""} class="sr-only" aria-hidden="true" tabindex="-1" />
+        <div class="scrubber-info-row">
+          <div class="scrubber-info-meta">
+            <span>Hôm nay: <strong>${WEEKDAYS_VI_SHORT[wd(todayDayIdx)]} ${fmtDDMMYYYY(todayDate)}</strong></span>
+            <span class="scrubber-info-sep">·</span>
+            <span>Đang xem (${dayIndices.length} ngày): <strong class="mono">${fmtDDMM(viewStartDate)} – ${fmtDDMM(viewEndDate)}</strong></span>
+          </div>
+          <div class="scrubber-controls">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnJumpToday" title="Về ngày hôm nay">Về hôm nay</button>
+            <input type="checkbox" id="chkEnergyBackdrop" ${state.showEnergyBackdrop ? "checked" : ""} class="sr-only" aria-hidden="true" tabindex="-1" />
+          </div>
         </div>
       </div>
 
@@ -575,20 +590,22 @@ export function renderCalendarView(container, callbacks) {
   });
   container.querySelector("#btnJumpToday")?.addEventListener("click", () => {
     state.viewWeekOffset = 0;
-    state.scrubberStartDay = Math.min(maxStart, todayDayIdx);
+    state.scrubberStartDay = Math.max(0, Math.min(maxStart, todayDayIdx));
     renderCalendarView(container, callbacks);
     callbacks.onSyncRangeLabel?.();
   });
 
-  container.querySelectorAll("[data-jump-day]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = Number(btn.getAttribute("data-jump-day"));
-      state.viewWeekOffset = 0;
-      state.scrubberStartDay = Math.min(maxStart, Math.max(0, target));
-      renderCalendarView(container, callbacks);
-      callbacks.onSyncRangeLabel?.();
-    });
+  container.querySelector("#btnTogglePastDue")?.addEventListener("click", () => {
+    state.pastDueExpanded = !state.pastDueExpanded;
+    renderCalendarView(container, callbacks);
   });
+
+  container.querySelectorAll("[data-done-unplaced-task]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const tid = btn.getAttribute("data-done-unplaced-task");
+      if (tid) callbacks.onCompleteTaskFromTracker?.({ task_id: tid, block_id: null });
+    })
+  );
 
   container.querySelector("#btnOpenOverloadRescue")?.addEventListener("click", () => callbacks.onOpenOverloadRescue());
   container.querySelector("#btnOpenOverloadRescueFromBanner")?.addEventListener("click", () => callbacks.onOpenOverloadRescue());

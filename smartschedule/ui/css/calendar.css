@@ -13,19 +13,17 @@
 
 .scrubber-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--p-line);
 }
 
-.scrubber-left {
+.scrubber-slider-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .scrubber-range {
@@ -34,34 +32,26 @@
   cursor: pointer;
 }
 
-.day-chips {
+.scrubber-info-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--p-muted);
+}
+
+.scrubber-info-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.day-chip {
-  border: 1px solid transparent;
-  background: var(--p-card-subtle);
-  color: var(--p-ink-soft);
-  padding: 4px 10px;
-  border-radius: var(--r-pill);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all var(--t-fast) var(--ease-out);
+.scrubber-info-sep {
+  opacity: 0.45;
 }
-.day-chip:hover { background: var(--p-surface); }
-.day-chip.in-view {
-  background: var(--p-accent-soft);
-  color: var(--p-accent);
-}
-.day-chip.is-today {
-  background: var(--p-accent);
-  color: var(--p-accent-ink);
-}
-.day-chip.is-past:not(.is-today) { opacity: 0.56; }
 
 .scrubber-controls {
   display: flex;
@@ -223,6 +213,7 @@
   right: 0;
   z-index: 15;
   border-top: 2px solid var(--now-red);
+  transform: translateY(-1px);
   pointer-events: none;
 }
 .now-line::before {
@@ -237,14 +228,23 @@
 }
 .now-line-pill {
   position: absolute;
-  right: 6px;
-  top: -10px;
+  right: 4px;
+  top: -9px;
   background: var(--now-red);
   color: #ffffff;
-  font-size: 10px;
+  font-size: 9.5px;
+  line-height: 1.25;
   font-weight: 600;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: var(--r-pill);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.now-line.is-sample {
+  border-top-style: dashed;
+  opacity: 0.78;
+}
+.now-line.is-sample .now-line-pill {
+  background: var(--p-ink-soft);
 }
 
 /* Soft Organic Event Cards */
@@ -364,6 +364,41 @@
 
 /* Tasks whose deadline is before the planning week (after navigating forward): informational, not an error */
 .past-due-strip { border-color: var(--st-info-border); }
+.past-due-strip.is-collapsed { padding: 8px 14px; gap: 0; }
+.past-due-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  cursor: pointer;
+  text-align: left;
+  color: var(--p-ink);
+  font: inherit;
+}
+.past-due-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.past-due-chevron {
+  font-size: 12px;
+  color: var(--p-muted);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+.past-due-strip:not(.is-collapsed) .past-due-chevron { transform: rotate(90deg); }
+.past-due-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--p-line);
+}
+.past-due-body[hidden] { display: none; }
 .unplaced-chip.past-due-chip { border-color: var(--st-info-border); background: var(--st-info-bg); }
 
 /* Viewing a week outside the planning window (week nav is view-only) */

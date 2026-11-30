@@ -1024,16 +1024,22 @@ def _process_chat_turn_impl(
     if progress_fast is not None:
         return progress_fast
 
-    # LLM-First Structured Action Planner (Gemini Flash + full chat memory & live schedule)
+    # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
     llm_attempted = False
     api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None
+    provider_ov = str(payload.get("llm_provider") or "").strip() or None
     allow_chat_brain = (
         mode_hint in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and not (pending_draft and pending_draft.get("doc_conflict"))
         and not (pending_draft and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP"))
     )
     if allow_chat_brain:
-        if get_chat_brain_status(api_key_override=api_key_ov).get("llm_active"):
+        if get_chat_brain_status(
+            api_key_override=api_key_ov,
+            deepseek_api_key_override=deepseek_key_ov,
+            provider_override=provider_ov,
+        ).get("llm_active"):
             llm_attempted = True
         brain_res = plan_chat_turn_with_llm(
             prompt=prompt,
@@ -1043,6 +1049,8 @@ def _process_chat_turn_impl(
             chat_history=payload.get("chat_history"),
             pending_draft=pending_draft,
             api_key_override=api_key_ov,
+            deepseek_api_key_override=deepseek_key_ov,
+            provider_override=provider_ov,
             error_out=llm_error,
             mode_hint=mode_hint,
             attachment_digest=attachment_digest_for_llm,
