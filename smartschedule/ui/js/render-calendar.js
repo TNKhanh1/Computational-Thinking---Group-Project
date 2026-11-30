@@ -212,6 +212,7 @@ export function renderCalendarView(container, callbacks) {
 
   let unplacedHtml = "";
   if (genuineUnplaced.length > 0) {
+    const unplacedExpanded = Boolean(state.unplacedExpanded);
     const chips = genuineUnplaced
       .map(
         (u) => `<div class="unplaced-chip">
@@ -226,15 +227,21 @@ export function renderCalendarView(container, callbacks) {
       )
       .join("");
     unplacedHtml = `
-      <div class="card unplaced-strip">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:8px;">
+      <div class="card unplaced-strip unplaced-collapsible-strip ${unplacedExpanded ? "" : "is-collapsed"}">
+        <button type="button" class="past-due-toggle" id="btnToggleUnplaced" aria-expanded="${unplacedExpanded ? "true" : "false"}">
+          <span class="past-due-toggle-left">
             <span class="badge badge-danger">Chưa xếp được (${genuineUnplaced.length})</span>
+            <span style="font-size:12.5px;color:var(--p-muted);">Nhấn để ${unplacedExpanded ? "thu gọn" : "xem chi tiết"}</span>
+          </span>
+          <span class="past-due-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="past-due-body unplaced-body" ${unplacedExpanded ? "" : "hidden"}>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <span style="font-size:12.5px;color:var(--p-muted)">Quỹ thời gian trống trước hạn chót đang bị kẹt.</span>
+            <button type="button" class="btn btn-sm btn-primary" id="btnOpenOverloadRescue">Gợi ý gỡ kẹt nhẹ nhàng</button>
           </div>
-          <button type="button" class="btn btn-sm btn-primary" id="btnOpenOverloadRescue">Gợi ý gỡ kẹt nhẹ nhàng</button>
+          <div class="unplaced-list">${chips}</div>
         </div>
-        <div class="unplaced-list">${chips}</div>
       </div>`;
   }
 
@@ -597,6 +604,11 @@ export function renderCalendarView(container, callbacks) {
 
   container.querySelector("#btnTogglePastDue")?.addEventListener("click", () => {
     state.pastDueExpanded = !state.pastDueExpanded;
+    renderCalendarView(container, callbacks);
+  });
+
+  container.querySelector("#btnToggleUnplaced")?.addEventListener("click", () => {
+    state.unplacedExpanded = !state.unplacedExpanded;
     renderCalendarView(container, callbacks);
   });
 
