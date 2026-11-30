@@ -42,6 +42,7 @@ from smartschedule.nlp.chat_brain import (
     BrainDeleteSpec,
     BrainFixedEventSpec,
     BrainFixedEventUpdateSpec,
+    BrainProfileSpec,
     BrainTaskSpec,
     BrainTaskUpdateSpec,
     ChatBrainPlan,
@@ -765,3 +766,40 @@ def test_short_polite_followups_complete_task_and_end_clock_drafts(monkeypatch):
     )
     assert res_task["status"] == "APPLIED"
     assert res_task["updated_tasks"][0]["duration_min"] == 90
+
+
+def test_update_profile_explicit_clock_habit_converts_cleanly_without_type_error():
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="habit_clock_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    res = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Chuyển thói quen có giờ cụ thể 21h thành lịch cố định 2 tiếng.",
+            action="UPDATE_PROFILE",
+            reply_vi="Đã thêm lịch cố định **Học bài**.",
+            profile_update=BrainProfileSpec(add_habit_name="Học bài", add_habit_dur=120),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 12.0},
+        profile=_profile(),
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="habit_clock_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Học bài mỗi ngày vào 21h, kéo dài 2 tiếng"},
+    )
+    assert res is not None and res["status"] == "APPLIED"
+    ev = next(e for e in res["updated_commitments"]["fixed_events"] if e["title"] == "Học bài")
+    assert ev["start_time"] == "21:00" and ev["end_time"] == "23:00"

@@ -1870,8 +1870,13 @@ def _execute_brain_plan_inner(
             default_replies.append(f"Đã cập nhật **{updated_ev.title}** ({new_start}–{new_end}).")
 
         elif act == "ADD_FIXED_EVENT":
-            ev = plan.fixed_event_to_add
-            if ev is None:
+            ev_specs: List[Any] = []
+            if plan.fixed_event_to_add is not None:
+                ev_specs.append(plan.fixed_event_to_add)
+            for extra_ev in (plan.fixed_events_to_add or []):
+                if extra_ev is not None:
+                    ev_specs.append(extra_ev)
+            if not ev_specs:
                 return _rollback(
                     _non_applied(
                         status="NEEDS_CLARIFICATION",
@@ -1885,55 +1890,26 @@ def _execute_brain_plan_inner(
                         meta=meta,
                     )
                 )
-            s_t = _normalize_hhmm(ev.start_time)
-            e_t = _normalize_hhmm(ev.end_time)
-            day_val, days_to_check = _normalize_fixed_event_days(ev.day_of_week)
-            cat = str(ev.category or "ACADEMIC_CLASS").upper()
-            if cat not in _VALID_FIXED_CATEGORIES:
-                cat = "ACADEMIC_CLASS"
+            for idx_ev, ev in enumerate(ev_specs):
+                s_t = _normalize_hhmm(ev.start_time)
+                e_t = _normalize_hhmm(ev.end_time)
+                day_val, days_to_check = _normalize_fixed_event_days(ev.day_of_week)
+                cat = str(ev.category or "ACADEMIC_CLASS").upper()
+                if cat not in _VALID_FIXED_CATEGORIES:
+                    cat = "ACADEMIC_CLASS"
 
-            if ev.title and s_t and not _prompt_has_duration_or_time_range(raw_prompt, pending_draft):
-                # DEF-1: user only specified start time without duration or end time -> ask instead of guessing 60m!
-                fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins)
-                return _rollback(
-                    _non_applied(
-                        status="NEEDS_CLARIFICATION",
-                        intent="ADD_RECURRING",
-                        reply_vi=f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?",
-                        profile=profile,
-                        tasks_raw=tasks_raw,
-                        pinned_raw=pinned_raw,
-                        t0=t0,
-                        pending_draft={
-                            "intent": "LLM_FOLLOWUP",
-                            "target_kind": "FIXED_EVENT",
-                            "partial_fixed_event": {
-                                "title": ev.title.strip(),
-                                "day_of_week": day_val,
-                                "start_time": s_t,
-                                "category": cat,
-                            },
-                        },
-                        missing_fields=["duration_min"],
-                        quick_chips=fe_chips,
-                        meta=meta,
-                        plan_summary_vi="DEF-1: Chặn tự đoán thời lượng lịch lặp khi user chỉ nêu giờ bắt đầu.",
-                    )
-                )
-
-            if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
-                fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins) if (ev.title and s_t) else chips
-                return _rollback(
-                    _non_applied(
-                        status="NEEDS_CLARIFICATION",
-                        intent="ADD_RECURRING",
-                        reply_vi=plan.reply_vi or (f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?" if (ev.title and s_t) else "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?"),
-                        profile=profile,
-                        tasks_raw=tasks_raw,
-                        pinned_raw=pinned_raw,
-                        t0=t0,
-                        pending_draft=(
-                            {
+                if ev.title and s_t and not _prompt_has_duration_or_time_range(raw_prompt, pending_draft):
+                    fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins)
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="ADD_RECURRING",
+                            reply_vi=f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            pending_draft={
                                 "intent": "LLM_FOLLOWUP",
                                 "target_kind": "FIXED_EVENT",
                                 "partial_fixed_event": {
@@ -1942,63 +1918,92 @@ def _execute_brain_plan_inner(
                                     "start_time": s_t,
                                     "category": cat,
                                 },
-                            }
-                            if (ev.title and s_t)
-                            else None
-                        ),
-                        missing_fields=["duration_min"] if (ev.title and s_t) else ["time_range"],
-                        quick_chips=fe_chips,
-                        meta=meta,
+                            },
+                            missing_fields=["duration_min"],
+                            quick_chips=fe_chips,
+                            meta=meta,
+                            plan_summary_vi="DEF-1: Chặn tự đoán thời lượng lịch lặp khi user chỉ nêu giờ bắt đầu.",
+                        )
                     )
-                )
 
-            span_ev = (_hhmm_to_min(e_t) - _hhmm_to_min(s_t)) % 1440
-            dur_ev = max(15, round_up_to_15(span_ev or 60))
-            overlap_resp = validate_fixed_interval_against_definition(
-                title=ev.title.strip(),
-                days_to_check=days_to_check,
-                start_time=s_t,
-                end_time=e_t,
-                duration_min=dur_ev,
-                profile=work_profile,
-                pinned_raw=work_pins,
-                now_day=now_day,
-                intent="ADD_RECURRING",
-                t0=t0,
-                meta=meta,
-                prompt_prefix=f"Lịch lặp {ev.title.strip()} hằng tuần ",
-            )
-            if overlap_resp is not None:
-                return _rollback(overlap_resp)
-
-            if _hhmm_to_min(e_t) < _hhmm_to_min(s_t):
-                return _rollback(
-                    _non_applied(
-                        status="NEEDS_CLARIFICATION",
-                        intent="ADD_RECURRING",
-                        reply_vi=plan.reply_vi or "Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
-                        profile=profile,
-                        tasks_raw=tasks_raw,
-                        pinned_raw=pinned_raw,
-                        t0=t0,
-                        quick_chips=chips,
-                        meta=meta,
+                if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
+                    fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins) if (ev.title and s_t) else chips
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="ADD_RECURRING",
+                            reply_vi=plan.reply_vi or (f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?" if (ev.title and s_t) else "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?"),
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            pending_draft=(
+                                {
+                                    "intent": "LLM_FOLLOWUP",
+                                    "target_kind": "FIXED_EVENT",
+                                    "partial_fixed_event": {
+                                        "title": ev.title.strip(),
+                                        "day_of_week": day_val,
+                                        "start_time": s_t,
+                                        "category": cat,
+                                    },
+                                }
+                                if (ev.title and s_t)
+                                else None
+                            ),
+                            missing_fields=["duration_min"] if (ev.title and s_t) else ["time_range"],
+                            quick_chips=fe_chips,
+                            meta=meta,
+                        )
                     )
-                )
 
-            new_event = FixedEvent(
-                event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
-                title=ev.title.strip(),
-                day_of_week=day_val,
-                start_time=s_t,
-                end_time=e_t,
-                category=cat,
-            )
-            comm_updated = work_profile.model_dump(mode="json")
-            comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
-            work_profile = CommitmentsProfile.model_validate(comm_updated)
-            notes_vi.append(f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
-            default_replies.append(f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
+                span_ev = (_hhmm_to_min(e_t) - _hhmm_to_min(s_t)) % 1440
+                dur_ev = max(15, round_up_to_15(span_ev or 60))
+                overlap_resp = validate_fixed_interval_against_definition(
+                    title=ev.title.strip(),
+                    days_to_check=days_to_check,
+                    start_time=s_t,
+                    end_time=e_t,
+                    duration_min=dur_ev,
+                    profile=work_profile,
+                    pinned_raw=work_pins,
+                    now_day=now_day,
+                    intent="ADD_RECURRING",
+                    t0=t0,
+                    meta=meta,
+                    prompt_prefix=f"Lịch lặp {ev.title.strip()} hằng tuần ",
+                )
+                if overlap_resp is not None:
+                    return _rollback(overlap_resp)
+
+                if _hhmm_to_min(e_t) < _hhmm_to_min(s_t):
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="ADD_RECURRING",
+                            reply_vi=plan.reply_vi or "Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            quick_chips=chips,
+                            meta=meta,
+                        )
+                    )
+
+                new_event = FixedEvent(
+                    event_id=f"FE_CHAT_{(int(time.time() * 1000) + idx_ev) % 100000}",
+                    title=ev.title.strip(),
+                    day_of_week=day_val,
+                    start_time=s_t,
+                    end_time=e_t,
+                    category=cat,
+                )
+                comm_updated = work_profile.model_dump(mode="json")
+                comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
+                work_profile = CommitmentsProfile.model_validate(comm_updated)
+                notes_vi.append(f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
+                default_replies.append(f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
 
         elif act == "ADD_TASKS":
             specs = list(plan.tasks_to_add or [])
@@ -2382,10 +2387,16 @@ def _execute_brain_plan_inner(
                 norm_raw = _strip_accents(raw_prompt).lower()
                 ev_s, ev_e = _extract_time_range(norm_raw)
                 if not (ev_s and ev_e):
-                    m_clk = _EXPLICIT_CLOCK_RE.search(norm_raw)
+                    m_clk = re.search(
+                        r"\b(\d{1,2})\s*(?::|h|gio|g)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
+                        norm_raw,
+                    )
                     if m_clk:
-                        s_parsed = _parse_clock_token(m_clk.group(0))
+                        s_parsed = _parse_clock_token(m_clk.group(1), m_clk.group(2), m_clk.group(3), m_clk.group(4))
                         if s_parsed:
+                            sh_p, sm_p = map(int, s_parsed.split(":"))
+                            if 1 <= sh_p <= 11 and re.search(r"\b(?:chieu|toi|dem)\b", norm_raw) and not re.search(r"\b(?:sang|am)\b", norm_raw):
+                                s_parsed = f"{sh_p + 12:02d}:{sm_p:02d}"
                             dur_p, dur_inf = _extract_flexible_duration_min(norm_raw)
                             dur_use = int(dur_p) if (dur_p and not dur_inf) else int(pu.add_habit_dur or 60)
                             dur_use = max(15, round_up_to_15(dur_use))
@@ -2399,6 +2410,7 @@ def _execute_brain_plan_inner(
                     day_val: Any = "ALL" if (not rec_days or rec_days == "ALL" or len(rec_days) == 7) else rec_days
                     days_to_check = list(WEEKDAYS) if day_val == "ALL" else list(day_val)
                     tmp_prof = CommitmentsProfile.model_validate(comm)
+                    dur_ev_chk = max(15, round_up_to_15(_hhmm_to_min(ev_e) - _hhmm_to_min(ev_s)))
                     overlap_resp = validate_fixed_interval_against_definition(
                         profile=tmp_prof,
                         pinned_raw=work_pins,
@@ -2406,6 +2418,7 @@ def _execute_brain_plan_inner(
                         days_to_check=days_to_check,
                         start_time=ev_s,
                         end_time=ev_e,
+                        duration_min=dur_ev_chk,
                         now_day=now_day,
                         intent="ADD_RECURRING",
                         t0=t0,
