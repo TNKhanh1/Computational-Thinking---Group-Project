@@ -1462,16 +1462,32 @@ def _find_best_chunks_assignment(
 
     pinned_idxs = ctx.pinned_chunk_indices_by_task.get(tid)
     if pinned_idxs:
-        # Honor partial pinned chunk end_slot & only schedule missing default chunks
-        p_end = ctx.pinned_end_by_task.get(tid, 0)
-        if p_end > pred_end:
-            pred_end = p_end
-        filtered_opts = [
-            [c for c in ctx.default_chunks_by_task[tid] if c.chunk_index not in pinned_idxs]
-        ]
-        if not filtered_opts[0]:
+        pinned_slots = sum(u.duration_slots for u in state.units_by_task.get(tid, []) if u.is_pinned)
+        need_slots = ctx.task_planned_slots.get(tid, 0)
+        rem_slots = max(0, need_slots - pinned_slots)
+        if rem_slots <= 0:
             return []
-        chunk_options = filtered_opts
+        missing_chunks = [c for c in ctx.default_chunks_by_task[tid] if c.chunk_index not in pinned_idxs]
+        # Guard against chunk-index mismatch (e.g., adaptive splits or manually resized pinned blocks)
+        if not missing_chunks or sum(c.duration_slots for c in missing_chunks) > rem_slots:
+            base_c = ctx.default_chunks_by_task[tid][0]
+            missing_chunks = [
+                base_c.model_copy(
+                    update={
+                        "chunk_id": f"{tid}_REM1",
+                        "chunk_index": max(pinned_idxs) + 1,
+                        "total_chunks": len(pinned_idxs) + 1,
+                        "duration_min": rem_slots * MINUTES_PER_SLOT,
+                        "duration_slots": rem_slots,
+                    }
+                )
+            ]
+        # Only enforce ordering after pinned_end when all remaining chunks come AFTER the pinned ones
+        if missing_chunks and min(c.chunk_index for c in missing_chunks) > max(pinned_idxs):
+            p_end = ctx.pinned_end_by_task.get(tid, 0)
+            if p_end > pred_end:
+                pred_end = p_end
+        chunk_options = [missing_chunks]
 
     dl = ctx.raw_deadline[tid]
     upper_end = dl if dl is not None else ctx.horizon_slots
@@ -1981,10 +1997,30 @@ def build_feasibility_first_fit_state(
         )
         pinned_idxs = ctx.pinned_chunk_indices_by_task.get(tid)
         if pinned_idxs:
-            p_end = ctx.pinned_end_by_task.get(tid, 0)
-            if p_end > earliest:
-                earliest = p_end
-            opts = [[c for c in ctx.default_chunks_by_task[tid] if c.chunk_index not in pinned_idxs]]
+            pinned_slots = sum(u.duration_slots for u in state.units_by_task.get(tid, []) if u.is_pinned)
+            need_slots = ctx.task_planned_slots.get(tid, 0)
+            rem_slots = max(0, need_slots - pinned_slots)
+            if rem_slots <= 0:
+                continue
+            missing_chunks = [c for c in ctx.default_chunks_by_task[tid] if c.chunk_index not in pinned_idxs]
+            if not missing_chunks or sum(c.duration_slots for c in missing_chunks) > rem_slots:
+                base_c = ctx.default_chunks_by_task[tid][0]
+                missing_chunks = [
+                    base_c.model_copy(
+                        update={
+                            "chunk_id": f"{tid}_REM1",
+                            "chunk_index": max(pinned_idxs) + 1,
+                            "total_chunks": len(pinned_idxs) + 1,
+                            "duration_min": rem_slots * MINUTES_PER_SLOT,
+                            "duration_slots": rem_slots,
+                        }
+                    )
+                ]
+            if missing_chunks and min(c.chunk_index for c in missing_chunks) > max(pinned_idxs):
+                p_end = ctx.pinned_end_by_task.get(tid, 0)
+                if p_end > earliest:
+                    earliest = p_end
+            opts = [missing_chunks]
         else:
             opts = ctx.split_options_by_task[tid]
 
