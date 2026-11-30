@@ -398,6 +398,7 @@ def test_api1_api2_api4_client_hardening_429_single_call_and_cooldown(monkeypatc
 
 def test_api3_discover_models_and_invalid_key_does_not_overwrite_env(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
     fake_key = "AIzaSyDiscoverKeyTest987654"
 
     class FakeModels:
@@ -1260,6 +1261,87 @@ def test_audit_a20_a21_a22_parser_no_thinking_config_cooled_skip_and_update_due_
     t_avoid = avoid_res["updated_tasks"][0]
     assert t_avoid["deadline_time"] == "18:00"
     assert t_avoid["due"] is None
+
+
+def test_merged_task_suggester_respects_rate_guard_and_pinned_blocks(monkeypatch: pytest.MonkeyPatch):
+    from smartschedule.nlp import task_suggester
+
+    monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSySuggesterGuardTest999")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("TEST_LIVE_MODEL_DISCOVERY", "1")
+
+    seen_models: List[str] = []
+
+    class FakeSuggesterModels:
+        def list(self):
+            return [
+                SimpleNamespace(name="models/gemini-3.5-flash", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.6-flash", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.5-flash-lite", supported_actions=["generateContent"]),
+            ]
+
+        def generate_content(self, *, model, contents, config):
+            seen_models.append(model)
+            if "lite" not in model:
+                raise RuntimeError("504 DEADLINE_EXCEEDED: Deadline expired")
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "options": [
+                            {
+                                "id": "opt_1",
+                                "label": "Gọn",
+                                "title": "Ôn xác suất",
+                                "duration_min": 60,
+                                "deadline_date": "2026-11-03",
+                                "deadline_time": "21:00",
+                                "priority": 4,
+                                "category": "EXAM",
+                                "cognitive_load": 3,
+                                "is_splittable": False,
+                                "preferred_window": "MORNING",
+                                "reason_vi": "Phù hợp giờ trống buổi sáng.",
+                            }
+                        ]
+                    }
+                )
+            )
+
+    monkeypatch.setattr(
+        chat_brain,
+        "genai",
+        SimpleNamespace(Client=lambda **kwargs: SimpleNamespace(models=FakeSuggesterModels())),
+    )
+
+    prof = _base_profile()
+    # Turn 1: 3.5-flash hits 504 -> strictly 1 API call (no 3-model cascade), falls back immediately to heuristic
+    r1 = task_suggester.suggest_task_options(
+        {
+            "title": "Ôn xác suất",
+            "commitments": prof.model_dump(mode="json"),
+            "pinned_blocks": [{"start_slot": 36, "end_slot": 44}],  # Tuesday 09:00-11:00 pinned
+            "gemini_api_key": "AIzaSySuggesterGuardTest999",
+        }
+    )
+    assert r1["source"] == "heuristic"
+    assert seen_models == ["gemini-3.5-flash"]
+
+    # Turn 2: wait pacing -> rotates straight to gemini-3.5-flash-lite (skips 3.6-flash) & succeeds
+    guard = get_rate_guard()
+    fp = f"gemini:{key_fingerprint('gemini', 'AIzaSySuggesterGuardTest999').split(':', 1)[1]}"
+    guard._buckets[fp].call_timestamps.clear()
+    r2 = task_suggester.suggest_task_options(
+        {
+            "title": "Ôn xác suất",
+            "commitments": prof.model_dump(mode="json"),
+            "gemini_api_key": "AIzaSySuggesterGuardTest999",
+        }
+    )
+    assert r2["source"] == "gemini"
+    assert r2["model"] == "gemini-3.5-flash-lite"
+    assert seen_models == ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+
 
 
 

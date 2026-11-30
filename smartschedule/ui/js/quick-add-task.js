@@ -440,8 +440,9 @@ export function renderQuickAddTaskModal(modalRoot, callbacks) {
         deadline_time: explicitNoDeadline ? null : dueTimeEl.value || null,
         commitments: state.commitments,
         tasks: state.tasks,
+        pinned_blocks: state.pinnedBlocks,
         current_schedule: state.currentSchedule,
-        gemini_api_key: savedGeminiKey || undefined,
+        gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
       });
       renderAiOptionsPanel(res, { autoTriggered, missingLabels });
     } catch (err) {

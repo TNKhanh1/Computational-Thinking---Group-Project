@@ -149,11 +149,25 @@ def _resolve_week_and_now(profile: CommitmentsProfile) -> Tuple[datetime, dateti
 def _compute_upcoming_free_days(
     profile: CommitmentsProfile,
     current_schedule: Optional[Dict[str, Any]] = None,
+    pinned_blocks: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], datetime, datetime, str]:
     horizon_days = max(7, min(14, int(profile.horizon_days or 7)))
     total_slots = horizon_days * SLOTS_PER_DAY
     grid = TimeGridManager(total_slots=total_slots)
     grid.initialize_from_profile(profile)
+
+    if isinstance(pinned_blocks, list):
+        for pin in pinned_blocks:
+            if not isinstance(pin, dict):
+                continue
+            try:
+                ps = max(0, int(pin.get("start_slot", 0)))
+                pe = min(total_slots, int(pin.get("end_slot", 0)))
+            except (TypeError, ValueError):
+                continue
+            for idx in range(ps, pe):
+                if grid.grid[idx] == grid.STATE_FREE:
+                    grid.grid[idx] = f"{grid.STATE_BLOCK}:PINNED"
 
     blocks = current_schedule.get("blocks") if isinstance(current_schedule, dict) else None
     if isinstance(blocks, list):
@@ -717,19 +731,36 @@ def _try_gemini_options(
     if not _has_configured_gemini_key(api_key_override):
         return None, None, None
 
-    # Lazy-load Gemini dependencies only when a key is actually configured
+    # Lazy-load Gemini & RateGuard dependencies only when a key is actually configured
     from smartschedule.nlp.chat_brain import (
         _UNAVAILABLE_BRAIN_MODELS,
         _build_genai_client,
         _classify_gemini_error,
+        _clean_api_key_input,
         _get_model_candidates,
+        _is_vertex_express_key,
+        discover_available_models,
     )
+    from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
     from smartschedule.nlp.parser_controller import _load_local_env, genai, genai_types
 
     _load_local_env()
-    api_key = (str(api_key_override or "") or str(os.getenv("GEMINI_API_KEY") or "")).strip()
+    api_key = _clean_api_key_input(str(api_key_override or "") or str(os.getenv("GEMINI_API_KEY") or ""))
     if not api_key or genai is None or genai_types is None:
         return None, None, None
+
+    fp = key_fingerprint("vertex" if _is_vertex_express_key(api_key) else "gemini", api_key)
+    rate_guard = get_rate_guard()
+    if not rate_guard.get_cached_models(fp) and (
+        not os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TEST_LIVE_MODEL_DISCOVERY") == "1"
+    ):
+        discover_available_models(api_key, force_refresh=False, raise_on_error=False)
+
+    candidates = _get_model_candidates(api_key)
+    first_model = candidates[0] if candidates else "gemini-3.5-flash"
+    can_call, _, guard_msg = rate_guard.check_can_call(fp, active_model=first_model, check_dedupe=False)
+    if not can_call:
+        return None, None, guard_msg
 
     free_table = "\n".join(
         f"- {d['date_iso']} ({d['weekday_full_vi']}): trống {d['free_min']} phút "
@@ -772,7 +803,10 @@ def _try_gemini_options(
         return None, None, msg
 
     last_err: Optional[str] = None
-    for model_name in _get_model_candidates(api_key):
+    attempts_made = 0
+    for model_name in candidates:
+        attempts_made += 1
+        rate_guard.record_attempt(fp)
         try:
             resp = client.models.generate_content(
                 model=model_name,
@@ -781,7 +815,7 @@ def _try_gemini_options(
             )
             raw_text = str(getattr(resp, "text", "") or "").strip()
             if not raw_text:
-                continue
+                break
             if raw_text.startswith("```"):
                 lines = [ln for ln in raw_text.splitlines() if not ln.strip().startswith("```")]
                 raw_text = "\n".join(lines).strip()
@@ -797,16 +831,31 @@ def _try_gemini_options(
                     now_dt=now_dt,
                     fallback_options=fallback_options,
                 )
+                rate_guard.record_success(fp, model_name)
                 return sanitized, model_name, None
+            break
         except Exception as exc:
             err_txt = str(exc).lower()
             code, msg = _classify_gemini_error(exc)
             last_err = msg
             if code == "INVALID_API_KEY":
                 break
-            if "404" in err_txt or "not_found" in err_txt or "not found" in err_txt:
+            is_not_found = "404" in err_txt or "not_found" in err_txt or "not found" in err_txt or "no longer available" in err_txt
+            if is_not_found:
                 _UNAVAILABLE_BRAIN_MODELS.add(model_name)
-                continue
+                if attempts_made < 2:
+                    continue
+                break
+            if code in ("QUOTA_EXCEEDED", "MODEL_BUSY"):
+                rate_guard.record_rate_or_server_failure(
+                    fp,
+                    model_name,
+                    code,
+                    msg,
+                    exc,
+                    unavailable=_UNAVAILABLE_BRAIN_MODELS,
+                )
+            break
 
     return None, None, last_err
 
@@ -846,8 +895,9 @@ def suggest_task_options(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     profile = _build_profile_from_payload(payload)
     current_schedule = payload.get("current_schedule") if isinstance(payload.get("current_schedule"), dict) else None
+    pinned_blocks = payload.get("pinned_blocks") if isinstance(payload.get("pinned_blocks"), list) else None
     existing_tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
-    days, _, now_dt, schedule_context_vi = _compute_upcoming_free_days(profile, current_schedule)
+    days, _, now_dt, schedule_context_vi = _compute_upcoming_free_days(profile, current_schedule, pinned_blocks)
 
     heuristic_options = _build_heuristic_options(
         title=raw_title,
