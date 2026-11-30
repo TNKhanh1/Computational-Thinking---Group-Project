@@ -1,0 +1,166 @@
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from smartschedule.api.app import app
+
+ROOT = Path(__file__).resolve().parents[2]
+UI_DIR = ROOT / "smartschedule" / "ui"
+CSS_DIR = UI_DIR / "css"
+JS_DIR = UI_DIR / "js"
+
+client = TestClient(app)
+
+
+def test_css_tokens_zindex_and_gpu_layer_cleanup():
+    tokens_css = (CSS_DIR / "tokens.css").read_text(encoding="utf-8")
+    shell_css = (CSS_DIR / "shell.css").read_text(encoding="utf-8")
+    cal_css = (CSS_DIR / "calendar.css").read_text(encoding="utf-8")
+    wb_css = (CSS_DIR / "workbench.css").read_text(encoding="utf-8")
+
+    for var_name in ("--p-border", "--p-surface-2", "--p-text", "--p-ok-bg", "--p-danger", "--progress-strip-h"):
+        assert var_name in tokens_css
+
+    modal_z = re.search(r"\.modal-backdrop\s*\{[^}]*z-index:\s*(\d+)", shell_css)
+    drawer_z = re.search(r"\.unconfirmed-past-drawer\s*\{[^}]*z-index:\s*(\d+)", wb_css)
+    assert modal_z and drawer_z
+    assert int(modal_z.group(1)) > int(drawer_z.group(1))
+
+    # Avoid heavy GPU blurs on scrolling sheet / card surfaces
+    cal_sheet_match = re.search(r"\.calendar-sheet\s*\{([^}]*)\}", cal_css)
+    assert cal_sheet_match and "backdrop-filter" not in cal_sheet_match.group(1)
+    card_match = re.search(r"\.card\s*\{([^}]*)\}", tokens_css)
+    assert card_match and "backdrop-filter" not in card_match.group(1)
+    assert "min-width: 0;" in wb_css
+
+
+def test_ui_modules_and_preserved_frozen_contracts():
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    modals_js = (JS_DIR / "modals.js").read_text(encoding="utf-8")
+    list_js = (JS_DIR / "render-list.js").read_text(encoding="utf-8")
+    cal_js = (JS_DIR / "render-calendar.js").read_text(encoding="utf-8")
+    wb_js = (JS_DIR / "chat-options-workbench.js").read_text(encoding="utf-8")
+    chat_js = (JS_DIR / "chat-assistant.js").read_text(encoding="utf-8")
+    snap_js = (JS_DIR / "calendar-layout-and-snap.js").read_text(encoding="utf-8")
+    focus_js = (JS_DIR / "live-focus-bar.js").read_text(encoding="utf-8")
+
+    # Frozen legacy contracts must stay intact
+    assert "secFocusTimer" not in modals_js
+    assert "data-list-timer" not in list_js
+    assert "Nền năng lượng sinh học" not in index_html
+    assert "Chuyển nhanh tuần" not in index_html
+
+    # Exposed UI controls & modular upgrade entry points
+    assert 'id="liveFocusFloatingBar"' in index_html
+    assert 'id="chkSettingSmartTriage"' in index_html
+    disruption_btn = re.search(r'<button[^>]*id="btnOpenDisruption"[^>]*>', index_html)
+    assert disruption_btn and "sr-only" not in disruption_btn.group(0)
+
+    assert "btnStartLiveFocusSession" in modals_js
+    assert "btnModalEditTask" in modals_js
+    assert "data-accept-opt-id" in chat_js
+    assert "data-list-edit-task" in list_js
+    assert "computeDayOverlapLanes" in cal_js and "cal-snap-ghost" in cal_js
+    assert "computeDayOverlapLanes" in wb_js and "wb-snap-ghost" in wb_js and "unplacedTasks" in wb_js
+    assert "computeDayOverlapLanes" in snap_js and "evaluateSnapPlacement" in snap_js and "findClientDependencyCycle" in snap_js
+    assert "computeUnbufferedChunkEstimate" in focus_js and "createLiveFocusController" in focus_js
+
+
+def test_node_layout_snap_and_cycle_guard_algorithms():
+    script = f"""
+import assert from 'node:assert/strict';
+import {{
+  computeDayOverlapLanes,
+  buildSlotOccupancyMasks,
+  evaluateSnapPlacement,
+  findClientDependencyCycle,
+}} from {(JS_DIR / 'calendar-layout-and-snap.js').as_uri()!r};
+import {{ computeUnbufferedChunkEstimate }} from {(JS_DIR / 'live-focus-bar.js').as_uri()!r};
+
+const lanes = computeDayOverlapLanes([
+  {{ id: 'a', startMin: 540, endMin: 600 }},
+  {{ id: 'b', startMin: 570, endMin: 630 }},
+  {{ id: 'c', startMin: 700, endMin: 760 }},
+]);
+assert.equal(lanes.get('a').totalLanes, 2);
+assert.equal(lanes.get('b').totalLanes, 2);
+assert.notEqual(lanes.get('a').lane, lanes.get('b').lane);
+assert.equal(lanes.get('c').totalLanes, 1);
+
+const masks = buildSlotOccupancyMasks({{
+  horizonDays: 7,
+  sleepStartMin: 0,
+  sleepEndMin: 360,
+  fixedEvents: [{{ day: 0, startMin: 480, endMin: 540, title: 'Class' }}],
+  blocks: [{{ blockId: 'S1', startSlot: 40, endSlot: 44, pinned: false, title: 'Soft Study' }}],
+}}, {{ numDays: 7 }});
+assert.equal(evaluateSnapPlacement(masks, 0, 32, 4).status, 'BLOCKED_HARD');
+assert.equal(evaluateSnapPlacement(masks, 0, 40, 4).status, 'DISPLACES_STUDY');
+assert.equal(evaluateSnapPlacement(masks, 0, 56, 4).status, 'VALID');
+
+const tasks = [
+  {{ task_id: 'T1', depends_on: ['T2'] }},
+  {{ task_id: 'T2', depends_on: [] }},
+];
+assert.equal(findClientDependencyCycle(tasks, 'T3', ['T1']), null);
+const cyc = findClientDependencyCycle(tasks, 'T2', ['T1']);
+assert.ok(Array.isArray(cyc) && cyc.length >= 2);
+assert.equal(computeUnbufferedChunkEstimate({{ startSlot: 0, endSlot: 4 }}), 55);
+console.log(JSON.stringify({{ ok: true }}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout.strip())["ok"] is True
+
+
+def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_options():
+    commitments = {
+        "student_id": "UI_UX_TRIAGE_TEST",
+        "planning_week_start": "2026-11-02T00:00:00+07:00",
+        "now": "2026-11-02T07:30:00+07:00",
+        "sleep_schedule": {"daily_start_time": "23:30", "daily_end_time": "06:30", "is_hard_lock": True},
+        "fixed_events": [],
+        "focus_preference": "BALANCED",
+        "estimate_habit": "RARELY",
+    }
+
+    ws_smart = "test_ui_ux_smart_triage"
+    client.delete(f"/api/state?workspace_id={ws_smart}")
+    smart_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Đọc tài liệu CTDL 1 tiếng trước 22h thứ 6",
+            "mode_hint": "ADD_TASK",
+            "commitments": commitments,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_smart,
+            "auto_save": True,
+            "propose_options": "SMART",
+        },
+    )
+    assert smart_res.status_code == 200
+    smart_body = smart_res.json()
+    assert smart_body["status"] == "AUTO_APPLIED"
+    assert smart_body.get("baseline_snapshot") is not None
+    assert len(smart_body.get("updated_tasks") or []) == 1
+
+    ws_strict = "test_ui_ux_strict_propose"
+    client.delete(f"/api/state?workspace_id={ws_strict}")
+    strict_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Đọc tài liệu CTDL 1 tiếng trước 22h thứ 6",
+            "mode_hint": "ADD_TASK",
+            "commitments": commitments,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_strict,
+            "auto_save": True,
+            "propose_options": True,
+        },
+    )
+    assert strict_res.status_code == 200
+    assert strict_res.json()["status"] == "PROPOSED_OPTIONS"

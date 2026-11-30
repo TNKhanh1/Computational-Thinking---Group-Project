@@ -412,19 +412,65 @@ def build_workbench_seed_tray_cells(
     return tray
 
 
+def compute_proposal_perturbation_gate(
+    options: List[Dict[str, Any]],
+    baseline_blocks: List[Dict[str, Any]],
+    max_moved_blocks: int = 2,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Confidence & perturbation gate for Smart Triage (`propose_options="SMART"`).
+    Returns (should_auto_apply, metrics) where should_auto_apply is True only when
+    unplaced_count == 0 and the top option changes at most `max_moved_blocks` existing blocks.
+    """
+    if not options:
+        return False, {"moved_count": 0, "unplaced_count": 0, "perturbation": 0}
+
+    top = options[0]
+    top_sched = top.get("schedule") if isinstance(top.get("schedule"), dict) else {}
+    top_blocks = list(top_sched.get("blocks") or [])
+    unplaced_count = len(top_sched.get("unplaced_tasks") or [])
+
+    base_slots = {
+        str(b.get("block_id") or b.get("id") or f"{b.get('task_id')}_{b.get('start_slot')}"): (
+            int(b.get("start_slot") or 0),
+            int(b.get("end_slot") or 0),
+        )
+        for b in (baseline_blocks or [])
+    }
+    moved_count = 0
+    for blk in top_blocks:
+        bid = str(blk.get("block_id") or blk.get("id") or f"{blk.get('task_id')}_{blk.get('start_slot')}")
+        prev = base_slots.get(bid)
+        cur = (int(blk.get("start_slot") or 0), int(blk.get("end_slot") or 0))
+        if prev is not None and prev != cur:
+            moved_count += 1
+
+    perturbation = moved_count + 2 * unplaced_count
+    should_auto_apply = unplaced_count == 0 and moved_count <= max_moved_blocks
+    return should_auto_apply, {
+        "moved_count": moved_count,
+        "unplaced_count": unplaced_count,
+        "perturbation": perturbation,
+    }
+
+
 def intercept_chat_turn_for_options(
     payload: Dict[str, Any],
     run_inner_turn: Callable[[Dict[str, Any]], Dict[str, Any]],
     enrich_fn: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Wrap `/api/chat/turn` when `payload.get("propose_options") is True`:
+    Wrap `/api/chat/turn` when `payload.get("propose_options")` is enabled:
       - Immediate execution for queries, deletions, completions, clarifications, or pure profile edits (Q1).
-      - Interactive 1-3 Option Proposal (`status="PROPOSED_OPTIONS"`) for all task/schedule additions & moves,
-        leaving live SQLite state untouched until user confirms!
+      - Strict `propose_options=True`: always returns 1-3 Option Proposal (`status="PROPOSED_OPTIONS"`),
+        leaving live SQLite state untouched until user confirms.
+      - `propose_options="SMART"`: runs Smart Triage (`compute_proposal_perturbation_gate`) and
+        auto-applies low-perturbation single-pass plans with one-click Undo + `alt_proposal_bundle`.
     """
-    if not bool(payload.get("propose_options", False)):
+    raw_propose_mode = payload.get("propose_options", False)
+    if not raw_propose_mode:
         return run_inner_turn(payload)
+    smart_triage = isinstance(raw_propose_mode, str) and raw_propose_mode.strip().upper() == "SMART"
 
     ws_id = str(payload.get("workspace_id") or "default")
     orig_auto_save = bool(payload.get("auto_save", True))
@@ -541,6 +587,45 @@ def intercept_chat_turn_for_options(
         "workbench_tray_cells": seed_tray,
         "algorithm": algo,
     }
+
+    if smart_triage:
+        can_auto, gate_metrics = compute_proposal_perturbation_gate(options, baseline_blocks)
+        if can_auto:
+            top_opt = options[0]
+            chosen_sched = top_opt.get("schedule") if isinstance(top_opt.get("schedule"), dict) else res.get("schedule")
+            if orig_auto_save:
+                next_state = dict(saved_state)
+                next_state.update(
+                    {
+                        "commitments": cand_comm,
+                        "tasks": cand_tasks,
+                        "pinnedBlocks": cand_pinned,
+                        "currentSchedule": chosen_sched,
+                    }
+                )
+                save_workspace_state(next_state, workspace_id=ws_id)
+            out_res = dict(res)
+            out_res.update(
+                {
+                    "status": "AUTO_APPLIED",
+                    "finalized": True,
+                    "finalized_message_vi": f"Đã tự động áp dụng {top_opt.get('label_vi') or 'Phương án tối ưu'} (thay đổi ít, 0 công việc bị đẩy).",
+                    "auto_applied_option_id": top_opt.get("option_id"),
+                    "triage_metrics": gate_metrics,
+                    "alt_proposal_bundle": proposal_bundle if len(options) > 1 else None,
+                    "baseline_snapshot": {
+                        "commitments": baseline_comm,
+                        "tasks": baseline_tasks,
+                        "pinnedBlocks": baseline_pinned,
+                        "currentSchedule": baseline_sched,
+                    },
+                    "updated_commitments": cand_comm,
+                    "updated_tasks": cand_tasks,
+                    "updated_pinned_blocks": cand_pinned,
+                    "schedule": chosen_sched,
+                }
+            )
+            return out_res
 
     out_res = dict(res)
     out_res.update(

@@ -560,7 +560,12 @@ export function renderBiorhythmView(container, callbacks) {
           <h2>${ICONS.leaf} Nhịp Sinh Học &amp; Gu Học Tập</h2>
           <p>Hiểu thói quen riêng của bạn để xếp lịch học nhẹ nhàng, không bị quá sức.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="btnBioJumpCalendar">${ICONS.calendar} Xem lịch tuần</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" id="btnBioPresetMorning" title="Ưu tiên buổi sáng">🌅 Sáng sớm</button>
+          <button type="button" class="btn btn-sm" id="btnBioPresetEvening" title="Ưu tiên buổi tối">🌙 Cú đêm</button>
+          <button type="button" class="btn btn-sm" id="btnBioManageHabits" title="Chỉnh thói quen & giấc ngủ">⚙️ Thói quen</button>
+          <button type="button" class="btn btn-primary" id="btnBioJumpCalendar">${ICONS.calendar} Xem lịch tuần</button>
+        </div>
       </header>
 
       ${quizLaunchCardHtml}
@@ -593,6 +598,19 @@ export function renderBiorhythmView(container, callbacks) {
   container.querySelector("#btnBioJumpCalendar")?.addEventListener("click", () => {
     callbacks.onOpenCalendarView?.();
   });
+
+  const applyBioPreset = async (focusPref, label) => {
+    await callbacks.onMutateCommitments?.(
+      () => {
+        state.commitments.focus_preference = focusPref;
+      },
+      `đặt nhịp ${label}`,
+      `Đã chuyển nhịp sinh học sang ${label}!`
+    );
+  };
+  container.querySelector("#btnBioPresetMorning")?.addEventListener("click", () => applyBioPreset("MORNING", "Sáng sớm"));
+  container.querySelector("#btnBioPresetEvening")?.addEventListener("click", () => applyBioPreset("EVENING", "Buổi tối"));
+  container.querySelector("#btnBioManageHabits")?.addEventListener("click", () => callbacks.onOpenHabitsTab?.());
 
   container.querySelector("#btnScrollToBioSummary")?.addEventListener("click", () => {
     container.querySelector("#bioQuizSummarySection")?.scrollIntoView({ behavior: "smooth", block: "start" });

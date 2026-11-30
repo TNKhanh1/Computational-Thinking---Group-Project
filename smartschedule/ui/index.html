@@ -135,8 +135,12 @@
                   <span>Ẩn khung giờ ngủ (00–06h)</span>
                   <input type="checkbox" id="chkSettingHideSleep" checked />
                 </label>
+                <label class="settings-toggle" title="Tự động áp dụng thay đổi nhỏ và cho phép hoàn tác 1 chạm">
+                  <span>Tự áp dụng lịch khi ít xáo trộn</span>
+                  <input type="checkbox" id="chkSettingSmartTriage" checked />
+                </label>
                 <input type="checkbox" id="chkSettingEnergy" class="sr-only" hidden checked />
-                <button type="button" id="btnOpenDisruption" class="sr-only" hidden aria-hidden="true"></button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnOpenDisruption" style="width:100%;justify-content:flex-start;">⚡ Báo bận đột xuất</button>
               </div>
 
               <div class="settings-section" id="userProfileSettingsSection">
@@ -547,6 +551,9 @@
       <div class="modal-body" id="bioQuizSpotlightBody"></div>
     </div>
   </div>
+
+  <!-- LIVE FOCUS FLOATING BAR -->
+  <div class="live-focus-floating-bar" id="liveFocusFloatingBar" hidden></div>
 
   <!-- TOAST STACK -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>

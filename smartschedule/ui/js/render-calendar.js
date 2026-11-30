@@ -5,6 +5,12 @@
  * and Hidden Parameter Debug Badges when Developer Mode is active.
  */
 
+import {
+  buildSlotOccupancyMasks,
+  computeDayOverlapLanes,
+  computePointerQuarterSlot,
+  evaluateSnapPlacement,
+} from "./calendar-layout-and-snap.js";
 import { state } from "./state.js";
 import {
   CATEGORY_LABELS,
@@ -320,24 +326,12 @@ export function renderCalendarView(container, callbacks) {
         }
       }
 
+      const visibleFixedEvents = [];
       for (const ev of expandFixedEventsForDay(state.commitments.fixed_events, wd(d))) {
         const s = Math.max(startHour * 60, ev.startMin);
         const e = Math.min(endHour * 60, ev.endMin);
         if (e <= s) continue;
-        const top = (s - startHour * 60) * pxPerMin;
-        const height = Math.max(22, (e - s) * pxPerMin - 2);
-        const cat = String(ev.category || "ACADEMIC_CLASS").toUpperCase();
-        const evCls = cat === "ACADEMIC_CLASS" ? "fixed-class" : cat === "MEAL" ? "fixed-meal" : "fixed-other";
-        const evEndSlot = d * 96 + Math.floor(e / 15);
-        const pastRoutineCls = inPlan(d) && evEndSlot <= nowSlot ? "past-routine-dim" : "";
-        eventsLayer.push(`
-          <div class="cal-event ${evCls} ${pastRoutineCls}" data-cal-fixed-day="${d}" data-cal-fixed-id="${esc(ev.event_id)}" style="top:${top}px;height:${height}px;" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time})">
-            <div class="cal-ev-top">
-              <span class="cal-ev-title">${esc(ev.title)}</span>
-              ${visibleCount <= 5 ? `<span class="mono" style="font-size:10px;opacity:.75;">${esc(CATEGORY_LABELS[cat] || cat)}</span>` : ""}
-            </div>
-            ${height >= 36 ? `<div class="cal-ev-meta mono">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
-          </div>`);
+        visibleFixedEvents.push({ ev, s, e, laneId: `fx_${ev.event_id}_${s}` });
       }
 
       const liveDayBlocks = blocks.filter((b) => slotToDayIndex(b.start_slot) === d);
@@ -349,14 +343,47 @@ export function renderCalendarView(container, callbacks) {
       const dayBlocks = [...frozenPastDayBlocks, ...liveDayBlocks];
       const unconfIdSet = new Set((state.unconfirmedPastBlocks || []).map((ub) => ub.block_id));
 
+      const laneItems = visibleFixedEvents.map((x) => ({ id: x.laneId, startMin: x.s, endMin: x.e }));
+      const visibleStudyBlocks = [];
       for (const b of dayBlocks) {
         const bStartMin = slotToMinuteInDay(b.start_slot);
         const bEndMin = bStartMin + Number(b.duration_min || (b.end_slot - b.start_slot) * 15);
         const s = Math.max(startHour * 60, bStartMin);
         const e = Math.min(endHour * 60, bEndMin);
         if (e <= s) continue;
+        const laneId = `blk_${b.block_id}_${s}`;
+        laneItems.push({ id: laneId, startMin: s, endMin: e });
+        visibleStudyBlocks.push({ b, bStartMin, s, e, laneId });
+      }
+      const laneMap = computeDayOverlapLanes(laneItems);
+      const laneStyleFor = (laneId) => {
+        const info = laneMap.get(laneId);
+        if (!info || info.totalLanes <= 1) return "";
+        const pct = 100 / info.totalLanes;
+        return `left:calc(${info.lane * pct}% + 3px);width:calc(${pct}% - 6px);right:auto;`;
+      };
+
+      for (const { ev, s, e, laneId } of visibleFixedEvents) {
+        const top = (s - startHour * 60) * pxPerMin;
+        const height = Math.max(22, (e - s) * pxPerMin - 2);
+        const cat = String(ev.category || "ACADEMIC_CLASS").toUpperCase();
+        const evCls = cat === "ACADEMIC_CLASS" ? "fixed-class" : cat === "MEAL" ? "fixed-meal" : "fixed-other";
+        const evEndSlot = d * 96 + Math.floor(e / 15);
+        const pastRoutineCls = inPlan(d) && evEndSlot <= nowSlot ? "past-routine-dim" : "";
+        eventsLayer.push(`
+          <div class="cal-event ${evCls} ${pastRoutineCls}" data-cal-fixed-day="${d}" data-cal-fixed-id="${esc(ev.event_id)}" style="top:${top}px;height:${height}px;${laneStyleFor(laneId)}" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time})">
+            <div class="cal-ev-top">
+              <span class="cal-ev-title">${esc(ev.title)}</span>
+              ${visibleCount <= 5 ? `<span class="mono" style="font-size:10px;opacity:.75;">${esc(CATEGORY_LABELS[cat] || cat)}</span>` : ""}
+            </div>
+            ${height >= 36 ? `<div class="cal-ev-meta mono">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+          </div>`);
+      }
+
+      for (const { b, bStartMin, s, e, laneId } of visibleStudyBlocks) {
         const top = (s - startHour * 60) * pxPerMin;
         const height = Math.max(28, (e - s) * pxPerMin - 2);
+        const isCompact15 = height < 36 || e - s <= 25;
 
         const isPastBlock = b.end_slot <= nowSlot;
         const isNowBlock = b.start_slot <= nowSlot && nowSlot < b.end_slot;
@@ -373,6 +400,7 @@ export function renderCalendarView(container, callbacks) {
 
         const stateCls = [
           `load-${load}`,
+          isCompact15 ? "is-compact-15m" : "",
           isUnconfirmedPast ? "state-past-unconfirmed" : isPastBlock ? "state-past" : "",
           isNowBlock ? "state-now" : "",
           isPinned && !isUnconfirmedPast ? "state-pinned is-lock-highlighted" : "",
@@ -402,25 +430,31 @@ export function renderCalendarView(container, callbacks) {
           devHiddenLine = `<div class="dev-hidden-param-badge mono">#${esc(hash6)} · L${load} · E${energy} · ×${mult.toFixed(2)} · ${esc(splitTag)} · ${esc(countdown)}</div>`;
         }
 
+        const pinBtnHtml =
+          !isPastBlock && !isUnconfirmedPast
+            ? `<button type="button" class="cal-pin-toggle-btn ${isPinned ? "is-pinned" : ""}" data-cal-pin-btn="${esc(b.block_id)}" title="Bật/Tắt ghim cố định">${isPinned ? "📌" : "📍"}</button>`
+            : "";
+
         eventsLayer.push(`
           <div class="cal-event task-block ${stateCls}"
                draggable="${!isPastBlock && !isUnconfirmedPast}"
                data-block-id="${esc(b.block_id)}"
+               data-duration-slots="${Math.max(1, Number(b.end_slot - b.start_slot) || 4)}"
                ${isUnconfirmedPast ? `data-past-unconfirmed="1"` : ""}
-               style="top:${top}px;height:${height}px;"
+               style="top:${top}px;height:${height}px;${laneStyleFor(laneId)}"
                title="${esc(b.title)} (${b.start_time}–${b.end_time}) — ${isUnconfirmedPast ? "Nhấp để Xác nhận Hoàn thành hoặc Chưa hoàn thành" : "Chuột trái: Chi tiết · Chuột phải: Bật/Tắt khóa Highlight · Kéo thả để dời giờ"}">
             <div class="cal-ev-top">
               <span class="cal-ev-title">${esc(b.title)}</span>
-              <span style="display:inline-flex;gap:3px;align-items:center;">${tagChips.join("")}</span>
+              <span style="display:inline-flex;gap:3px;align-items:center;">${tagChips.join("")}${pinBtnHtml}</span>
             </div>
             ${
-              height >= 40
+              !isCompact15 && height >= 40
                 ? `<div class="cal-ev-meta">
                     <span class="mono">${esc(b.start_time)}–${esc(b.end_time)}</span>
                   </div>`
                 : ""
             }
-            ${height >= 54 ? devHiddenLine : ""}
+            ${!isCompact15 && height >= 54 ? devHiddenLine : ""}
           </div>`);
       }
 
@@ -428,13 +462,15 @@ export function renderCalendarView(container, callbacks) {
       if (isToday && nowMinInDay >= startHour * 60 && nowMinInDay <= endHour * 60) {
         const nowTop = (nowMinInDay - startHour * 60) * pxPerMin;
         nowLineHtml = `
-          <div class="now-line" style="top:${nowTop}px;">
-            <span class="now-line-pill mono">${minToHHMM(nowMinInDay)}</span>
+          <div class="now-line" data-live-now-line="${d}" data-start-hour="${startHour}" data-px-per-min="${pxPerMin}" style="top:${nowTop}px;">
+            <span class="now-line-pill mono" data-live-now-pill>${minToHHMM(nowMinInDay)}</span>
           </div>`;
       }
 
       return `
-        <div class="cal-day-col ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""} ${inPlan(d) ? "" : "out-of-plan"}" style="height:${totalVisibleMin * pxPerMin}px;">
+        <div class="cal-day-col ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""} ${inPlan(d) ? "" : "out-of-plan"}"
+             ${inPlan(d) ? `data-cal-col-day="${d}" data-cal-start-hour="${startHour}"` : ""}
+             style="height:${totalVisibleMin * pxPerMin}px;">
           ${slotsHtml}
           ${eventsLayer.join("")}
           ${nowLineHtml}
@@ -515,7 +551,23 @@ export function renderCalendarView(container, callbacks) {
     renderCalendarView(container, callbacks);
     callbacks.onSyncRangeLabel?.();
   });
-  container.querySelector("#calScrubberRange")?.addEventListener("input", (e) => {
+  let scrubberRafId = null;
+  const scrubberEl = container.querySelector("#calScrubberRange");
+  scrubberEl?.addEventListener("input", (e) => {
+    state.viewWeekOffset = 0;
+    state.scrubberStartDay = Number(e.target.value);
+    if (scrubberRafId !== null) cancelAnimationFrame(scrubberRafId);
+    scrubberRafId = requestAnimationFrame(() => {
+      scrubberRafId = null;
+      renderCalendarView(container, callbacks);
+      callbacks.onSyncRangeLabel?.();
+    });
+  });
+  scrubberEl?.addEventListener("change", (e) => {
+    if (scrubberRafId !== null) {
+      cancelAnimationFrame(scrubberRafId);
+      scrubberRafId = null;
+    }
     state.viewWeekOffset = 0;
     state.scrubberStartDay = Number(e.target.value);
     renderCalendarView(container, callbacks);
@@ -552,12 +604,28 @@ export function renderCalendarView(container, callbacks) {
   container.querySelector("#btnApplyOverloadPreview")?.addEventListener("click", () => callbacks.onApplyOverloadPreview());
   container.querySelector("#btnCancelOverloadPreview")?.addEventListener("click", () => callbacks.onCancelOverloadPreview());
 
-  // Wire block clicks, past-unconfirmed confirmation (Q1), right-click highlight lock toggle (Q5), & drag-drop
-  let draggedBlockId = null;
+  // Wire block clicks, inline pin buttons, right-click highlight lock, & 15m snap ghost drag-drop
+  let draggedMeta = null;
+  let snapMasks = null;
+
+  const removeSnapGhosts = () => {
+    container.querySelectorAll(".cal-snap-ghost").forEach((g) => g.remove());
+  };
+
+  container.querySelectorAll("[data-cal-pin-btn]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const bid = btn.getAttribute("data-cal-pin-btn");
+      if (bid) callbacks.onTogglePin?.(bid);
+    });
+  });
+
   container.querySelectorAll(".task-block[data-block-id]").forEach((el) => {
     const blockId = el.getAttribute("data-block-id");
+    const durationSlots = Math.max(1, Number(el.getAttribute("data-duration-slots")) || 4);
     const isUnconf = el.getAttribute("data-past-unconfirmed") === "1";
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-cal-pin-btn]")) return;
       if (isUnconf) {
         callbacks.onClickPastUnconfirmedBlock?.(blockId);
       } else {
@@ -570,9 +638,40 @@ export function renderCalendarView(container, callbacks) {
       if (!isUnconf) callbacks.onTogglePin?.(blockId);
     });
     el.addEventListener("dragstart", (ev) => {
-      draggedBlockId = blockId;
+      draggedMeta = { blockId, durationSlots };
+      el.classList.add("is-dragging-cal-block");
+      const expandedFixed = [];
+      for (let d = 0; d < horizonDays; d++) {
+        for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d % 7)) {
+          expandedFixed.push({ day: d, startMin: fe.startMin, endMin: fe.endMin, title: fe.title });
+        }
+      }
+      const sleepSegs = getSleepSegmentsForDay(state.commitments.sleep_schedule);
+      const primarySleep = sleepSegs[0] || { startMin: 0, endMin: 360 };
+      snapMasks = buildSlotOccupancyMasks(
+        {
+          horizonDays,
+          sleepStartMin: primarySleep.startMin,
+          sleepEndMin: primarySleep.endMin,
+          fixedEvents: expandedFixed,
+          blocks: (blocks || []).map((blk) => ({
+            blockId: blk.block_id,
+            title: blk.title,
+            pinned: pinnedIds.has(blk.block_id) || blk.state === "PINNED",
+            startSlot: blk.start_slot,
+            endSlot: blk.end_slot,
+          })),
+        },
+        { numDays: horizonDays, excludeBlockId: blockId }
+      );
       ev.dataTransfer.setData("text/plain", blockId);
       ev.dataTransfer.effectAllowed = "move";
+    });
+    el.addEventListener("dragend", () => {
+      el.classList.remove("is-dragging-cal-block");
+      removeSnapGhosts();
+      draggedMeta = null;
+      snapMasks = null;
     });
   });
 
@@ -582,24 +681,64 @@ export function renderCalendarView(container, callbacks) {
     firstChanged.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
   }
 
-  container.querySelectorAll(".cal-hour-slot[data-drop-day]").forEach((slotEl) => {
-    slotEl.addEventListener("dragover", (ev) => {
+  const pxPerMinSnap = HOUR_HEIGHT / 60;
+  container.querySelectorAll(".cal-day-col[data-cal-col-day]").forEach((colEl) => {
+    const targetDay = Number(colEl.getAttribute("data-cal-col-day"));
+    const colStartHour = Number(colEl.getAttribute("data-cal-start-hour") || startHour);
+
+    colEl.addEventListener("dragover", (ev) => {
+      if (!draggedMeta) return;
       ev.preventDefault();
-      slotEl.classList.add("drop-over");
+      const slotOfDay = computePointerQuarterSlot(ev.clientY, colEl.getBoundingClientRect(), colStartHour, pxPerMinSnap);
+      const evalRes = snapMasks
+        ? evaluateSnapPlacement(snapMasks, targetDay, slotOfDay, draggedMeta.durationSlots)
+        : { status: "VALID", targetStartSlot: targetDay * 96 + slotOfDay, slotOfDay, conflictTitles: [] };
+
+      let ghost = colEl.querySelector(".cal-snap-ghost");
+      if (!ghost) {
+        removeSnapGhosts();
+        ghost = document.createElement("div");
+        ghost.className = "cal-snap-ghost";
+        colEl.appendChild(ghost);
+      }
+      const startMinDay = evalRes.slotOfDay * 15;
+      const durMin = draggedMeta.durationSlots * 15;
+      const top = Math.max(0, (startMinDay - colStartHour * 60) * pxPerMinSnap);
+      const height = Math.max(22, durMin * pxPerMinSnap - 2);
+      ghost.style.top = `${top}px`;
+      ghost.style.height = `${height}px`;
+      ghost.classList.toggle("is-warn", evalRes.status === "DISPLACES_STUDY");
+      ghost.classList.toggle("is-blocked", evalRes.status === "BLOCKED_HARD");
+      const timeRangeTxt = `${minToHHMM(startMinDay)}–${minToHHMM(Math.min(1440, startMinDay + durMin))}`;
+      ghost.textContent =
+        evalRes.status === "BLOCKED_HARD"
+          ? `🚫 ${timeRangeTxt}`
+          : evalRes.status === "DISPLACES_STUDY"
+            ? `⚡ ${timeRangeTxt} (đẩy ô khác)`
+            : `📌 ${timeRangeTxt}`;
     });
-    slotEl.addEventListener("dragleave", () => {
-      slotEl.classList.remove("drop-over");
+
+    colEl.addEventListener("dragleave", (ev) => {
+      if (!colEl.contains(ev.relatedTarget)) {
+        colEl.querySelector(".cal-snap-ghost")?.remove();
+      }
     });
-    slotEl.addEventListener("drop", (ev) => {
+
+    colEl.addEventListener("drop", (ev) => {
       ev.preventDefault();
-      slotEl.classList.remove("drop-over");
-      const bid = draggedBlockId || ev.dataTransfer.getData("text/plain");
+      removeSnapGhosts();
+      const bid = draggedMeta?.blockId || ev.dataTransfer.getData("text/plain");
       if (!bid) return;
-      const targetDay = Number(slotEl.getAttribute("data-drop-day"));
-      const targetHour = Number(slotEl.getAttribute("data-drop-hour"));
-      const newStartSlot = targetDay * 96 + targetHour * 4;
+      const durSlots = draggedMeta?.durationSlots || 4;
+      const slotOfDay = computePointerQuarterSlot(ev.clientY, colEl.getBoundingClientRect(), colStartHour, pxPerMinSnap);
+      const evalRes = snapMasks
+        ? evaluateSnapPlacement(snapMasks, targetDay, slotOfDay, durSlots)
+        : { targetStartSlot: targetDay * 96 + slotOfDay, slotOfDay };
+      const newStartSlot = evalRes.targetStartSlot;
       const dayLabel = (targetDay >= 7 ? "Next " : "") + WEEKDAYS_EN[targetDay % 7];
-      const timeLabel = `${String(targetHour).padStart(2, "0")}:00`;
+      const timeLabel = minToHHMM(evalRes.slotOfDay * 15);
+      draggedMeta = null;
+      snapMasks = null;
       callbacks.onDropMoveBlock(bid, newStartSlot, dayLabel, timeLabel);
     });
   });

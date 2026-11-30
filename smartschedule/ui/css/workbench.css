@@ -254,8 +254,8 @@
 
 .wb-compact-grid {
   display: grid;
-  grid-template-columns: 50px repeat(7, minmax(112px, 1fr));
-  min-width: 820px;
+  grid-template-columns: 48px repeat(7, minmax(84px, 1fr));
+  min-width: 0;
 }
 
 .wb-grid-head {
@@ -618,7 +618,7 @@
   position: fixed;
   left: 82px;
   bottom: 14px;
-  z-index: 940;
+  z-index: 55;
   width: min(410px, calc(100vw - 100px));
   border-radius: 12px;
   background: var(--p-surface);
@@ -946,4 +946,43 @@ body:not([data-active-view="chat"]):not([data-active-view="calendar"]) .chat-or-
   background: color-mix(in srgb, var(--p-accent) 13%, var(--p-surface));
   color: var(--p-text);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--p-accent) 16%, transparent);
+}
+
+/* Workbench Snap Ghost & Inline Pin Control */
+.wb-snap-ghost {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 7px;
+  border: 2px dashed var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 16%, transparent);
+  color: var(--p-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 5px;
+  pointer-events: none;
+  z-index: 25;
+}
+.wb-snap-ghost.is-warn {
+  border-color: var(--st-warn);
+  background: rgba(201, 146, 44, 0.18);
+}
+.wb-snap-ghost.is-blocked {
+  border-color: var(--p-danger);
+  background: rgba(196, 60, 68, 0.22);
+}
+.wb-pin-toggle-btn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 3px;
+  opacity: 0.78;
+}
+.wb-pin-toggle-btn:hover,
+.wb-pin-toggle-btn.is-pinned {
+  opacity: 1;
+}
+.is-dragging-wb-block {
+  opacity: 0.55;
 }

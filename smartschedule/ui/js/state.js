@@ -91,6 +91,7 @@ export const state = {
   hideSleepHours: true,
   showEnergyBackdrop: true,
   showTechMetaOnBlocks: false,
+  smartTriageMode: localStorage.getItem("smartschedule_smart_triage") !== "0",
 
   // List view controls
   listFilter: "all", // all | study | past | today | future | warning

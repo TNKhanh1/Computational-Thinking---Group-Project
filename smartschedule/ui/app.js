@@ -31,6 +31,7 @@ import {
   showToast,
 } from "./js/modals.js";
 import { renderOnboardingModal } from "./js/onboarding.js";
+import { createLiveFocusController } from "./js/live-focus-bar.js";
 import { renderQuickAddTaskModal } from "./js/quick-add-task.js";
 import { renderBenchmarkView } from "./js/render-benchmark.js";
 import { renderBiorhythmView } from "./js/render-biorhythm.js";
@@ -54,6 +55,7 @@ import {
   minToHHMM,
   normalizeEvaluation,
   parseWeekStartDate,
+  resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
 } from "./js/utils.js";
@@ -63,6 +65,31 @@ import {
 // ============================================================================
 
 let realTimeTickerId = null;
+let liveFocusController = null;
+
+function ensureLiveFocusController() {
+  if (!liveFocusController) {
+    const barEl = document.getElementById("liveFocusFloatingBar");
+    liveFocusController = createLiveFocusController(barEl, {
+      onComplete: async (blk, elapsedMin) => {
+        await _completeBlockAndFreeSchedule(blk, elapsedMin, { closeInspector: false });
+      },
+    });
+  }
+  return liveFocusController;
+}
+
+function updateLiveNowIndicatorInPlace() {
+  const nowMinInDay = resolveNowExactMinute(state.commitments);
+  document.querySelectorAll("[data-live-now-line]").forEach((lineEl) => {
+    const startHour = Number(lineEl.getAttribute("data-start-hour") || 6);
+    const pxPerMin = Number(lineEl.getAttribute("data-px-per-min") || 58 / 60);
+    lineEl.style.top = `${Math.max(0, (nowMinInDay - startHour * 60) * pxPerMin)}px`;
+    const pill = lineEl.querySelector("[data-live-now-pill]");
+    if (pill) pill.textContent = minToHHMM(nowMinInDay);
+  });
+  renderDailyProgressBar();
+}
 
 function syncCommitmentsToRealTime() {
   if (!state.commitments) return { weekChanged: false, minuteChanged: false };
@@ -86,8 +113,10 @@ function startRealTimeClockTicker() {
     } else if (minuteChanged) {
       if (harvestUnconfirmedPastBlocks()) {
         await persistWorkspace(true);
+        renderAll();
+      } else {
+        updateLiveNowIndicatorInPlace();
       }
-      renderAll();
     }
   }, 30000);
 }
@@ -337,16 +366,17 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       algorithm: state.activeSolver || "SCORED_GREEDY",
       workspace_id: state.workspaceId,
       auto_save: true,
-      propose_options: true,
+      propose_options: state.smartTriageMode ? "SMART" : true,
     });
 
     const isProposedOptions = res.status === "PROPOSED_OPTIONS" && res.proposal_bundle;
+    const isAutoApplied = res.status === "AUTO_APPLIED";
 
-    if (res.status === "APPLIED") {
-      commitUndoSnapshot(preChatUndoSnap, "cập nhật qua trợ lý");
+    if (res.status === "APPLIED" || isAutoApplied) {
+      commitUndoSnapshot(preChatUndoSnap, isAutoApplied ? "tự động xếp lịch thông minh" : "cập nhật qua trợ lý");
     }
     state.pendingChatDraft = res.pending_draft || null;
-    if (res.status === "CANCELLED" || res.status === "APPLIED" || isProposedOptions) {
+    if (res.status === "CANCELLED" || res.status === "APPLIED" || isProposedOptions || isAutoApplied) {
       state.chatModeHint = "AUTO";
     }
 
@@ -389,11 +419,11 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       text: res.reply_vi || "Đã cập nhật lịch trình của bạn.",
       quickChips: res.quick_chips || [],
       postActions: defaultPostActions,
-      proposalBundle: isProposedOptions ? res.proposal_bundle : null,
+      proposalBundle: isProposedOptions ? res.proposal_bundle : (isAutoApplied && res.alt_proposal_bundle ? res.alt_proposal_bundle : null),
       edgeCase: res.edge_case || null,
       remainingEstimation: res.remaining_estimation || null,
       thinkingSummary: res.thinking_summary || null,
-      finalizedMessage: state.activeView === "calendar" && res.status === "APPLIED" ? res.finalized_message_vi : "",
+      finalizedMessage: state.activeView === "calendar" && (res.status === "APPLIED" || isAutoApplied) ? res.finalized_message_vi : "",
       tracedTaskId: res.traced_task?.task_id || res.mutated_task_id || null,
       conflict: res.conflict || null,
       attachmentDigest: res.attachment_digest || null,
@@ -431,6 +461,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
         error_vi: null,
       };
       renderGeminiKeyStatusBadge();
+    }
+    if (isAutoApplied) {
+      showToast(res.finalized_message_vi || "⚡ Đã tự động áp dụng lịch trình tối ưu!", "ok", { onUndo: handleUndo });
     }
     if (res.status === "APPLIED" && res.intent === "COMPLETE_TASK") {
       const doneTid =
@@ -508,7 +541,7 @@ async function handleAcceptChatOption(msgId, opt) {
   });
 }
 
-async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks }) {
+async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks, unplacedTasks = [] }) {
   const prevBlocks = state.currentSchedule?.blocks || [];
   pushUndoSnapshot(state, "lưu bảng tự chỉnh thủ công");
 
@@ -523,6 +556,7 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
   }
 
   const placedBlocks = Array.isArray(blocks) ? blocks : [];
+  const safeUnplaced = Array.isArray(unplacedTasks) ? unplacedTasks : [];
   const totalMin = placedBlocks.reduce(
     (acc, b) => acc + Number(b.duration_min || Math.max(15, (b.end_slot - b.start_slot) * 15)),
     0
@@ -532,12 +566,13 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
     solver_used: state.activeSolver || "SCORED_GREEDY",
     status: "FEASIBLE",
     blocks: placedBlocks,
-    unscheduled_tasks: [],
+    unplaced_tasks: safeUnplaced,
+    unscheduled_tasks: safeUnplaced,
     summary: {
       ...(state.currentSchedule?.summary || {}),
       scheduled_blocks: placedBlocks.length,
       total_scheduled_minutes: totalMin,
-      unscheduled_count: 0,
+      unscheduled_count: safeUnplaced.length,
     },
   };
 
@@ -1212,7 +1247,7 @@ async function handleRunRepair({ new_event, mode }) {
     });
     state.commitments.fixed_events = [
       ...(state.commitments.fixed_events || []),
-      { ...new_event, category: "MEETING" },
+      { ...new_event, category: new_event.category || "DISRUPTION" },
     ];
     closeModal("disruptionModal");
     invalidateSolverCaches();
@@ -1621,6 +1656,7 @@ function renderAll() {
     onSendChatPrompt: (prompt, modeHint, attachments = []) => handleChatPrompt(prompt, modeHint, attachments),
     onOpenCalendarView: () => setActiveView("calendar"),
     onOpenChatView: () => setActiveView("chat"),
+    onOpenHabitsTab: () => openInputModal("profile"),
     onToggleCopilotDrawer: () => setCopilotCollapsed(!state.copilotCollapsed),
     onPreviewOverloadOption: (optId, code, tid) => handlePreviewOverload(optId, code, tid),
     onApplyChatOverloadOption: (opts) => handleApplyChatOverloadOption(opts),
@@ -1694,9 +1730,11 @@ function renderTopBar() {
   document.getElementById("btnHorizon14")?.classList.toggle("active", horizon === 14);
 
   const chkSleep = document.getElementById("chkSettingHideSleep");
+  const chkSmart = document.getElementById("chkSettingSmartTriage");
   const chkEnergy = document.getElementById("chkSettingEnergy");
   const chkTech = document.getElementById("chkSettingTechMeta");
   if (chkSleep) chkSleep.checked = Boolean(state.hideSleepHours);
+  if (chkSmart) chkSmart.checked = Boolean(state.smartTriageMode);
   if (chkEnergy) chkEnergy.checked = Boolean(state.showEnergyBackdrop);
   if (chkTech) chkTech.checked = Boolean(state.showTechMetaOnBlocks);
 }
@@ -2320,6 +2358,11 @@ function openBlockModal(blockId, focusSection = null) {
   const modal = document.getElementById("blockModal");
   renderBlockInspectorModal(modal, block, focusSection, {
     onTogglePin: (bid) => handleTogglePin(bid),
+    onStartLiveFocus: (blk) => ensureLiveFocusController()?.start(blk),
+    onEditTask: (tid) => {
+      state.editingTaskId = tid;
+      openInputModal("tasks");
+    },
     onDeleteTask: (tid) => handleDeleteTask(tid),
     onCheckinBlock: (blk, mins) => handleCheckinBlock(blk, mins),
     onOverrunBlock: (blk, extra) => handleOverrunBlock(blk, extra),
@@ -2769,6 +2812,16 @@ function wireStaticListeners() {
   document.getElementById("chkSettingHideSleep")?.addEventListener("change", (e) => {
     state.hideSleepHours = e.target.checked;
     renderAll();
+  });
+  document.getElementById("chkSettingSmartTriage")?.addEventListener("change", (e) => {
+    state.smartTriageMode = Boolean(e.target.checked);
+    localStorage.setItem("smartschedule_smart_triage", state.smartTriageMode ? "1" : "0");
+    showToast(
+      state.smartTriageMode
+        ? "⚡ Đã bật Tự áp dụng thay đổi nhỏ (kèm hoàn tác 1 chạm)."
+        : "📋 Luôn hiện 1–3 phương án để bạn tự chọn trước khi lưu.",
+      "ok"
+    );
   });
   document.getElementById("chkSettingEnergy")?.addEventListener("change", (e) => {
     state.showEnergyBackdrop = e.target.checked;

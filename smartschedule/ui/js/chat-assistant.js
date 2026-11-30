@@ -146,16 +146,23 @@ function _renderProposalBundle(msg) {
   const cardsHtml = opts
     .map(
       (opt, idx) => `
-      <button type="button"
-              class="chat-option-card"
-              data-preview-opt-id="${esc(opt.option_id)}"
-              data-preview-msg-id="${esc(msg.id)}">
+      <div class="chat-option-card">
         <div class="chat-option-card-top">
           <span class="chat-option-title">Phương án ${opt.option_number || idx + 1}</span>
-          <span class="chat-option-eye">👁️ Xem →</span>
+          <span class="chat-option-eye">${esc(opt.badge_vi || "Gợi ý")}</span>
         </div>
-        <div class="chat-option-diff">${esc(opt.diff_tag_vi || opt.badge_vi || "Xem trước trên lưới lịch")}</div>
-      </button>`
+        <div class="chat-option-diff">${esc(opt.diff_tag_vi || opt.placement_summary_vi || "Xem trước trên lưới lịch")}</div>
+        <div class="chat-option-card-actions">
+          <button type="button"
+                  class="btn btn-sm btn-ghost chat-option-direct-btn"
+                  data-preview-opt-id="${esc(opt.option_id)}"
+                  data-preview-msg-id="${esc(msg.id)}">👁️ Xem trước</button>
+          <button type="button"
+                  class="btn btn-sm btn-primary chat-option-direct-btn"
+                  data-accept-opt-id="${esc(opt.option_id)}"
+                  data-accept-msg-id="${esc(msg.id)}">✓ Chọn ngay</button>
+        </div>
+      </div>`
     )
     .join("");
 
@@ -394,6 +401,12 @@ function _renderChatSurface(container, { compact = false } = {}) {
     )
     .join("");
 
+  const prevInput = container.querySelector("[data-chat-input]");
+  const preservedDraft = prevInput ? prevInput.value : "";
+  const hadFocus = Boolean(prevInput && document.activeElement === prevInput);
+  const selStart = prevInput?.selectionStart ?? preservedDraft.length;
+  const selEnd = prevInput?.selectionEnd ?? preservedDraft.length;
+
   container.innerHTML = `
     <div class="chat-surface ${compact ? "is-copilot" : "is-full"}">
       ${copilotHeaderHtml}
@@ -417,6 +430,17 @@ function _renderChatSurface(container, { compact = false } = {}) {
         </form>
       </div>
     </div>`;
+
+  const nextInput = container.querySelector("[data-chat-input]");
+  if (nextInput && preservedDraft) {
+    nextInput.value = preservedDraft;
+  }
+  if (nextInput && hadFocus && !state.chatBusy) {
+    nextInput.focus();
+    try {
+      nextInput.setSelectionRange(selStart, selEnd);
+    } catch {}
+  }
 
   const scrollBox = container.querySelector("[data-chat-scroll]");
   if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
@@ -556,6 +580,16 @@ function _wireChatContainer(container, callbacks) {
       const mId = btn.getAttribute("data-preview-msg-id");
       const oId = btn.getAttribute("data-preview-opt-id");
       if (mId && oId) callbacks.onPreviewChatOption?.(mId, oId);
+    });
+  });
+
+  container.querySelectorAll("[data-accept-opt-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-accept-msg-id");
+      const oId = btn.getAttribute("data-accept-opt-id");
+      const targetMsg = (state.chatMessages || []).find((m) => m.id === mId);
+      const chosen = (targetMsg?.proposalBundle?.options || []).find((o) => o.option_id === oId);
+      if (mId && chosen) callbacks.onAcceptChatOption?.(mId, chosen);
     });
   });
 

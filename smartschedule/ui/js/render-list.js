@@ -455,6 +455,7 @@ export function renderListView(container, callbacks) {
             <div class="chrono-item-actions">
               <button type="button" class="btn btn-sm" data-list-pin="${esc(b.block_id)}">${it.isPinned ? "Tắt khóa" : "Khóa"}</button>
               <button type="button" class="btn btn-sm btn-tonal" data-list-inspect="${esc(b.block_id)}">Chi tiết</button>
+              <button type="button" class="btn btn-sm" data-list-edit-task="${esc(b.task_id)}" title="Sửa công việc này">✏️</button>
               <button type="button" class="btn btn-sm btn-danger" data-list-del-task="${esc(b.task_id)}" title="Xóa công việc này">🗑️</button>
             </div>
           </div>`;
@@ -570,6 +571,11 @@ export function renderListView(container, callbacks) {
     ["warning", "Có cảnh báo"],
   ];
 
+  const prevSearchEl = container.querySelector("#inpListSearch");
+  const hadSearchFocus = Boolean(prevSearchEl && document.activeElement === prevSearchEl);
+  const searchSelStart = prevSearchEl?.selectionStart ?? String(state.listSearch || "").length;
+  const searchSelEnd = prevSearchEl?.selectionEnd ?? String(state.listSearch || "").length;
+
   container.innerHTML = `
     ${tabsHeaderHtml}
     <div class="card list-toolbar">
@@ -612,7 +618,14 @@ export function renderListView(container, callbacks) {
     state.listShowSleep = e.target.checked;
     renderListView(container, callbacks);
   });
-  container.querySelector("#inpListSearch")?.addEventListener("input", (e) => {
+  const searchInp = container.querySelector("#inpListSearch");
+  if (hadSearchFocus && searchInp) {
+    searchInp.focus();
+    try {
+      searchInp.setSelectionRange(searchSelStart, searchSelEnd);
+    } catch {}
+  }
+  searchInp?.addEventListener("input", (e) => {
     state.listSearch = e.target.value;
     renderListView(container, callbacks);
   });

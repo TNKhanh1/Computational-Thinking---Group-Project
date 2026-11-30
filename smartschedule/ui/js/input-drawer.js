@@ -6,6 +6,7 @@
  */
 
 import { api } from "./api.js";
+import { findClientDependencyCycle } from "./calendar-layout-and-snap.js";
 import { invalidateSolverCaches, state } from "./state.js";
 import {
   CATEGORY_LABELS,
@@ -56,7 +57,7 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const horizonDays = Number(state.commitments.horizon_days || 7);
   const minDate = fmtISODate(wsDate);
-  const maxDate = fmtISODate(addDays(wsDate, horizonDays - 1));
+  const maxDate = fmtISODate(addDays(wsDate, horizonDays));
   const defaultDueDate = fmtISODate(addDays(wsDate, Math.min(3, horizonDays - 1)));
 
   const editing = state.editingTaskId ? state.tasks.find((t) => t.task_id === state.editingTaskId) : null;
@@ -448,6 +449,14 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
 
     const deps = Array.from(bodyEl.querySelectorAll('input[name="chkDependsOn"]:checked')).map((el) => el.value);
     const taskId = editing ? editing.task_id : `T${Date.now().toString().slice(-5)}`;
+    const depCycle = findClientDependencyCycle(state.tasks, taskId, deps);
+    if (depCycle) {
+      callbacks.onToast?.(
+        `🔄 Không thể lưu vì tạo vòng lặp phụ thuộc: ${depCycle.join(" → ")}.`,
+        "danger"
+      );
+      return;
+    }
 
     const newTask = {
       task_id: taskId,

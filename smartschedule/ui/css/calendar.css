@@ -2,8 +2,7 @@
    VIEW 1: DAILY / WEEKLY CALENDAR SHEET (Frosted Glass over Nature Backdrop)
    ========================================================================== */
 .calendar-sheet {
-  background: var(--p-card-glass);
-  backdrop-filter: blur(18px);
+  background: var(--p-card);
   border: 1px solid var(--p-line);
   border-radius: var(--r-xl);
   box-shadow: var(--sh-md);
@@ -431,4 +430,66 @@
   .left-nav-sidebar.collapsed {
     display: none;
   }
+}
+
+/* 15-min Snap Ghost, Inline Pin Button & Compact Block Layout */
+.cal-snap-ghost {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  border-radius: 9px;
+  border: 2px dashed var(--p-accent);
+  background: rgba(46, 111, 64, 0.14);
+  color: var(--p-ink);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 6px;
+  pointer-events: none;
+  z-index: 30;
+  overflow: hidden;
+}
+.cal-snap-ghost.is-warn {
+  border-color: var(--st-warn);
+  background: rgba(201, 146, 44, 0.18);
+}
+.cal-snap-ghost.is-blocked {
+  border-color: var(--st-danger);
+  background: rgba(196, 60, 68, 0.20);
+}
+.cal-pin-toggle-btn {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.65);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.cal-pin-toggle-btn:hover,
+.cal-pin-toggle-btn.is-pinned {
+  opacity: 1;
+}
+.cal-block.is-compact-15m {
+  padding: 2px 6px !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 6px;
+}
+.cal-block.is-compact-15m .cal-block-sub,
+.cal-block.is-compact-15m .cal-block-meta {
+  display: none;
+}
+.cal-block.is-compact-15m .cal-block-title {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.is-dragging-cal-block {
+  opacity: 0.55;
 }

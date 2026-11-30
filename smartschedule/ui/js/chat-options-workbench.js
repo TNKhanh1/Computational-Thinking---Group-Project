@@ -11,6 +11,7 @@
  */
 
 import { api } from "./api.js";
+import { computeDayOverlapLanes, computePointerQuarterSlot } from "./calendar-layout-and-snap.js";
 import { state } from "./state.js";
 import {
   WEEKDAYS_EN,
@@ -101,6 +102,8 @@ export function renderDailyProgressBar() {
       <span class="daily-progress-pct mono">${pct}%</span>
     </div>
   `;
+  const stripHeight = strip.offsetHeight || 32;
+  document.documentElement.style.setProperty("--progress-strip-h", `${stripHeight}px`);
 }
 
 // ============================================================================
@@ -178,25 +181,16 @@ function _buildCompactGridHtml({
         </div>`);
     }
 
+    const dayFixed = [];
     for (const ev of expandFixedEventsForDay(commitments?.fixed_events || [], d % 7)) {
       const s = Math.max(startHour * 60, ev.startMin);
       const e = Math.min(endHour * 60, ev.endMin);
       if (e <= s) continue;
-      const top = (s - startHour * 60) * pxPerMin;
-      const height = Math.max(20, (e - s) * pxPerMin - 2);
-      const evEndSlot = d * 96 + Math.floor(e / 15);
-      const pastDim = evEndSlot <= nowSlot ? "opacity:0.38;pointer-events:none;" : "";
-      cellItems.push(`
-        <div class="wb-cal-block prev-cell-fixed"
-             data-wb-fixed-id="${esc(ev.event_id)}"
-             style="top:${top}px;height:${height}px;${pastDim}"
-             title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
-          ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
-        </div>`);
+      dayFixed.push({ ev, s, e, laneId: `wfx_${ev.event_id}_${s}` });
     }
 
     const dayBlocks = (blocks || []).filter((b) => slotToDayIndex(b.start_slot) === d);
+    const dayStudy = [];
     for (const b of dayBlocks) {
       const bStartMin = slotToMinuteInDay(b.start_slot);
       const durMin = Number(b.duration_min || (b.end_slot - b.start_slot) * 15);
@@ -204,6 +198,36 @@ function _buildCompactGridHtml({
       const s = Math.max(startHour * 60, bStartMin);
       const e = Math.min(endHour * 60, bEndMin);
       if (e <= s) continue;
+      dayStudy.push({ b, durMin, s, e, laneId: `wb_${b.block_id}_${s}` });
+    }
+
+    const wbLaneMap = computeDayOverlapLanes([
+      ...dayFixed.map((x) => ({ id: x.laneId, startMin: x.s, endMin: x.e })),
+      ...dayStudy.map((x) => ({ id: x.laneId, startMin: x.s, endMin: x.e })),
+    ]);
+    const wbLaneStyle = (laneId) => {
+      const info = wbLaneMap.get(laneId);
+      if (!info || info.totalLanes <= 1) return "";
+      const pct = 100 / info.totalLanes;
+      return `left:calc(${info.lane * pct}% + 2px);width:calc(${pct}% - 4px);right:auto;`;
+    };
+
+    for (const { ev, s, e, laneId } of dayFixed) {
+      const top = (s - startHour * 60) * pxPerMin;
+      const height = Math.max(20, (e - s) * pxPerMin - 2);
+      const evEndSlot = d * 96 + Math.floor(e / 15);
+      const pastDim = evEndSlot <= nowSlot ? "opacity:0.38;pointer-events:none;" : "";
+      cellItems.push(`
+        <div class="wb-cal-block prev-cell-fixed"
+             data-wb-fixed-id="${esc(ev.event_id)}"
+             style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
+             title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
+          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
+          ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+        </div>`);
+    }
+
+    for (const { b, durMin, s, e, laneId } of dayStudy) {
       const top = (s - startHour * 60) * pxPerMin;
       const height = Math.max(24, (e - s) * pxPerMin - 2);
       const isHi = highlightSet.has(b.block_id);
@@ -212,7 +236,7 @@ function _buildCompactGridHtml({
         const cls = isHi ? "prev-cell-new" : "prev-cell-existing";
         cellItems.push(`
           <div class="wb-cal-block ${cls}"
-               style="top:${top}px;height:${height}px;"
+               style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}"
                title="${esc(b.title)} (${b.start_time}–${b.end_time})">
             <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;">
               <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</span>
@@ -225,11 +249,15 @@ function _buildCompactGridHtml({
           <div class="wb-cal-block wb-interactive-task ${isHi ? "is-lock-highlighted" : ""}"
                draggable="true"
                data-wb-cal-block="${esc(b.block_id)}"
-               style="top:${top}px;height:${height}px;"
+               data-wb-dur-min="${durMin}"
+               style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}"
                title="${esc(b.title)} (${b.start_time}–${b.end_time}) — Kéo thả để dời/trả về khay phải · Chuột phải để Bật/Tắt khóa Highlight">
             <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;">
               <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${isHi ? "📌 " : ""}${esc(b.title)}</span>
-              <span class="mono" style="font-size:9.5px;opacity:.8;">${durMin}p</span>
+              <span style="display:inline-flex;align-items:center;gap:2px;">
+                <span class="mono" style="font-size:9.5px;opacity:.8;">${durMin}p</span>
+                <button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>
+              </span>
             </div>
             ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.82;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
           </div>`);
@@ -458,6 +486,7 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
   _renderWorkbench(root, modal, callbacks);
   modal.classList.add("open");
 
+  modal._cleanupClick?.();
   const onGlobalClick = (ev) => {
     if (!ev.target.closest("#wbContextMenu")) _closeWbContextMenu();
   };
@@ -468,6 +497,9 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
 function _renderWorkbench(root, modal, callbacks) {
   if (!wbState || !root) return;
   _closeWbContextMenu();
+  const prevCalScroll = root.querySelector("#wbLeftCalScroll");
+  const prevScrollTop = prevCalScroll?.scrollTop || 0;
+  const prevScrollLeft = prevCalScroll?.scrollLeft || 0;
 
   const gridHtml = _buildCompactGridHtml({
     commitments: wbState.commitments,
@@ -670,6 +702,12 @@ function _renderWorkbench(root, modal, callbacks) {
   if (miniLog) miniLog.scrollTop = miniLog.scrollHeight;
 
   _wireWorkbenchEvents(root, modal, callbacks);
+
+  const restoredScroll = root.querySelector("#wbLeftCalScroll");
+  if (restoredScroll) {
+    restoredScroll.scrollTop = prevScrollTop;
+    restoredScroll.scrollLeft = prevScrollLeft;
+  }
 }
 
 function _openTrayCellContextMenu(x, y, cellId, root, modal, callbacks) {
@@ -721,6 +759,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
   const closeWb = () => {
     _closeWbContextMenu();
     modal._cleanupClick?.();
+    modal._cleanupClick = null;
     modal.classList.remove("open");
   };
 
@@ -739,9 +778,24 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     _renderWorkbench(root, modal, callbacks);
   });
 
-  // Right-click on Left Calendar block -> Toggle Highlight Lock (Q2)
+  let activeWbDrag = null;
+  const clearWbGhosts = () => root.querySelectorAll(".wb-snap-ghost").forEach((g) => g.remove());
+
+  // Inline pin toggle buttons & Right-click on Left Calendar block -> Toggle Highlight Lock (Q2)
+  root.querySelectorAll("[data-wb-pin-btn]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const bid = btn.getAttribute("data-wb-pin-btn");
+      if (!bid) return;
+      if (wbState.highlightedIds.has(bid)) wbState.highlightedIds.delete(bid);
+      else wbState.highlightedIds.add(bid);
+      _renderWorkbench(root, modal, callbacks);
+    });
+  });
+
   root.querySelectorAll("[data-wb-cal-block]").forEach((blkEl) => {
     const bid = blkEl.getAttribute("data-wb-cal-block");
+    const durMin = Math.max(15, Number(blkEl.getAttribute("data-wb-dur-min")) || 60);
     blkEl.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -753,8 +807,15 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       _renderWorkbench(root, modal, callbacks);
     });
     blkEl.addEventListener("dragstart", (ev) => {
+      activeWbDrag = { source: "CALENDAR", id: bid, durationMin: durMin };
+      blkEl.classList.add("is-dragging-wb-block");
       ev.dataTransfer.setData("application/json", JSON.stringify({ source: "CALENDAR", id: bid }));
       ev.dataTransfer.effectAllowed = "move";
+    });
+    blkEl.addEventListener("dragend", () => {
+      blkEl.classList.remove("is-dragging-wb-block");
+      clearWbGhosts();
+      activeWbDrag = null;
     });
   });
 
@@ -779,8 +840,16 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       }
     });
     cellEl.addEventListener("dragstart", (ev) => {
+      const tc = wbState.trayCells.find((c) => c.cell_id === cid);
+      activeWbDrag = { source: "TRAY", id: cid, durationMin: Math.max(15, Number(tc?.duration_min) || 60) };
+      cellEl.classList.add("is-dragging-wb-block");
       ev.dataTransfer.setData("application/json", JSON.stringify({ source: "TRAY", id: cid }));
       ev.dataTransfer.effectAllowed = "move";
+    });
+    cellEl.addEventListener("dragend", () => {
+      cellEl.classList.remove("is-dragging-wb-block");
+      clearWbGhosts();
+      activeWbDrag = null;
     });
     cellEl.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
@@ -920,16 +989,38 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     _renderWorkbench(root, modal, callbacks);
   });
 
-  // Drag-Drop onto Left Calendar Columns (15-min snap + Q3 collision red flash / solver repack)
+  // Drag-Drop onto Left Calendar Columns (15-min snap + ghost preview + Q3 collision red flash / solver repack)
+  const wbPxPerMin = WB_HOUR_HEIGHT / 60;
   root.querySelectorAll(".wb-day-col[data-wb-day]").forEach((dayCol) => {
     dayCol.addEventListener("dragover", (ev) => {
       ev.preventDefault();
       dayCol.classList.add("is-drag-target");
+      const startHour = Number(dayCol.getAttribute("data-wb-start-hour") || 6);
+      const slotOfDay = computePointerQuarterSlot(ev.clientY, dayCol.getBoundingClientRect(), startHour, wbPxPerMin);
+      const snappedMin = Math.min(23 * 60 + 45, Math.max(startHour * 60, slotOfDay * 15));
+      const durMin = activeWbDrag?.durationMin || 60;
+      let ghost = dayCol.querySelector(".wb-snap-ghost");
+      if (!ghost) {
+        clearWbGhosts();
+        ghost = document.createElement("div");
+        ghost.className = "wb-snap-ghost";
+        dayCol.appendChild(ghost);
+      }
+      ghost.style.top = `${Math.max(0, (snappedMin - startHour * 60) * wbPxPerMin)}px`;
+      ghost.style.height = `${Math.max(20, durMin * wbPxPerMin - 2)}px`;
+      ghost.textContent = `📌 ${minToHHMM(snappedMin)}–${minToHHMM(Math.min(1440, snappedMin + durMin))}`;
     });
-    dayCol.addEventListener("dragleave", () => dayCol.classList.remove("is-drag-target"));
+    dayCol.addEventListener("dragleave", (ev) => {
+      if (!dayCol.contains(ev.relatedTarget)) {
+        dayCol.classList.remove("is-drag-target");
+        dayCol.querySelector(".wb-snap-ghost")?.remove();
+      }
+    });
     dayCol.addEventListener("drop", async (ev) => {
       ev.preventDefault();
       dayCol.classList.remove("is-drag-target");
+      clearWbGhosts();
+      activeWbDrag = null;
       let dragData = null;
       try {
         dragData = JSON.parse(ev.dataTransfer.getData("application/json"));
@@ -940,10 +1031,8 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
 
       const dayIdx = Number(dayCol.getAttribute("data-wb-day"));
       const startHour = Number(dayCol.getAttribute("data-wb-start-hour") || 6);
-      const rect = dayCol.getBoundingClientRect();
-      const relY = Math.max(0, ev.clientY - rect.top);
-      const rawMinutesFromTop = (relY / WB_HOUR_HEIGHT) * 60;
-      const snappedMinInDay = Math.min(23 * 60 + 45, startHour * 60 + Math.floor(rawMinutesFromTop / 15) * 15);
+      const slotOfDay = computePointerQuarterSlot(ev.clientY, dayCol.getBoundingClientRect(), startHour, wbPxPerMin);
+      const snappedMinInDay = Math.min(23 * 60 + 45, Math.max(startHour * 60, slotOfDay * 15));
       const startHHMM = minToHHMM(snappedMinInDay);
       const dayEn = dayIdx >= 7 ? `Next ${WEEKDAYS_EN[dayIdx % 7]}` : WEEKDAYS_EN[dayIdx % 7];
       // Ensure cell's rolling deadline covers the explicitly dropped day (`Q6`)
@@ -1094,14 +1183,52 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
           deadline_day: blk.deadline_day ?? orig.deadline_day ?? null,
           deadline_time: blk.deadline_time || orig.deadline_time || "23:59",
           due: blk.due ?? orig.due ?? null,
-          buffer_mode: "NONE",
-          buffer_multiplier: 1.0,
+          buffer_mode: orig.buffer_mode || wbState.commitments?.buffer_mode || "HABIT",
+          buffer_multiplier: Number(orig.buffer_multiplier || 1.0),
         });
       } else {
         const cur = tasksByTid.get(tid);
         cur.duration_min = snap15(cur.duration_min + dur);
         cur.is_splittable = true;
       }
+    }
+
+    // Conserve any unplaced tray items so saving never discards user work
+    const unplacedTasks = [];
+    for (const tc of wbState.trayCells || []) {
+      const tid = String(tc.task_id || tc.cell_id);
+      const dur = snap15(tc.duration_min || 60);
+      const orig = origTaskMap.get(tid) || {};
+      if (!tasksByTid.has(tid)) {
+        tasksByTid.set(tid, {
+          ...orig,
+          task_id: tid,
+          title: String(tc.title || orig.title || tid),
+          duration_min: dur,
+          category: tc.category || orig.category || "ASSIGNMENT",
+          priority: Number(tc.priority || orig.priority || 3),
+          cognitive_load: Number(tc.cognitive_load || orig.cognitive_load || 2),
+          deadline_day: tc.deadline_day ?? orig.deadline_day ?? null,
+          deadline_time: tc.deadline_time || orig.deadline_time || "23:59",
+          due: tc.due ?? orig.due ?? null,
+          buffer_mode: orig.buffer_mode || wbState.commitments?.buffer_mode || "HABIT",
+          buffer_multiplier: Number(orig.buffer_multiplier || 1.0),
+        });
+      } else {
+        const cur = tasksByTid.get(tid);
+        cur.duration_min = snap15(cur.duration_min + dur);
+        cur.is_splittable = true;
+      }
+      unplacedTasks.push({
+        task_id: tid,
+        title: String(tc.title || orig.title || tid),
+        duration_min: dur,
+        category: tc.category || orig.category || "ASSIGNMENT",
+        deadline_day: tc.deadline_day ?? orig.deadline_day ?? null,
+        deadline_time: tc.deadline_time || orig.deadline_time || "23:59",
+        reason: "Chưa kéo lên lịch trong Bàn xếp thủ công",
+        reason_code: "TRAY_UNPLACED",
+      });
     }
 
     const finalPinned = wbState.scheduledBlocks
@@ -1120,6 +1247,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       tasks: [...tasksByTid.values()],
       pinnedBlocks: finalPinned,
       blocks: finalBlocks,
+      unplacedTasks,
     });
   });
 }
