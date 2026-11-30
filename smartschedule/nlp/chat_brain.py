@@ -119,6 +119,10 @@ class BrainTaskSpec(BaseModel):
         default_factory=list,
         description="Windows explicitly excluded by user ('không học sáng' -> ['MORNING'], 'tránh tối' -> ['EVENING']).",
     )
+    avoid_days: List[str] = Field(
+        default_factory=list,
+        description="Days explicitly excluded by user ('không làm vào thứ 5' -> ['Thursday']).",
+    )
     depends_on_task_id: Optional[str] = Field(
         default=None,
         description="Exact task_id of prerequisite task if user says to do this task after finishing an existing one.",
@@ -178,6 +182,10 @@ class BrainTaskUpdateSpec(BaseModel):
     new_is_splittable: Optional[bool] = None
     new_preferred_window: Optional[str] = None
     new_avoid_windows: Optional[List[str]] = None
+    new_avoid_days: Optional[List[str]] = Field(
+        default=None,
+        description="Days to avoid scheduling this task, e.g. ['Thursday'].",
+    )
 
 
 class BrainDependencySpec(BaseModel):
@@ -225,6 +233,10 @@ class BrainProfileSpec(BaseModel):
     add_habit_window: Optional[str] = None
     add_habit_freq: Optional[int] = None
     add_habit_dur: Optional[int] = None
+    add_habit_avoid_days: Optional[List[str]] = Field(
+        default=None,
+        description="Days to avoid for this habit, e.g. ['Thursday'].",
+    )
     remove_habit_name: Optional[str] = None
 
 
@@ -1040,7 +1052,11 @@ def build_chat_brain_system_instruction() -> str:
         "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline. If the user mentions MULTIPLE tasks in one message (e.g. 'chạy bộ lúc 7h-8h, dạy học lúc 14h-16h'), extract EVERY task into `tasks_to_add` — never drop the 2nd/3rd task!\n"
         "  * `ADD_FIXED_EVENT`: ANY repeated weekly/daily activity WITH BOTH start and end clock hours (or start + duration, e.g. 'Học bài mỗi ngày vào 21h, kéo dài 2 tiếng' -> `start_time='21:00'`, `end_time='23:00'`, `day_of_week=['ALL']`; classes, meals, shifts, daily study/gym at fixed hours). If multiple recurring events are mentioned in one message, put ALL of them in `fixed_events_to_add`. NEVER put fixed-clock recurring activities into `UPDATE_PROFILE.add_habit_name`. If ONLY start time is given without duration or end time, return `ASK_CLARIFICATION` with `clarification_fixed_event`!\n"
         "  * `UPDATE_FIXED_EVENT`: modify an existing fixed recurring event's duration (`new_duration_min`), start/end time, days, title, or category (including short follow-ups right after adding one, e.g. 'Thời gian là 90 phút').\n"
-        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều').\n"
+        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều'), including adding/updating `add_habit_avoid_days`.\n"
+        "- **ANTI-DUPLICATION & DAY-AVOIDANCE RULE (STRICT)**:\n"
+        "  * NEVER use `ADD_TASKS` to duplicate an existing `PersonalHabit` or `Task` when the user asks to avoid/skip a day!\n"
+        "  * When user says `'Không <habit> vào <thứ X>'` / `'Đừng xếp <habit> vào <thứ X>'` / `'Né <thứ X> cho <habit>'` and `<habit>` already exists in `Personal habits` (e.g. `Tập gym`), emit `action='UPDATE_PROFILE'` with `profile_update: {\"add_habit_name\": \"<existing habit name>\", \"add_habit_avoid_days\": [\"Thursday\"]}` (keep freq/dur/window untouched if not restated).\n"
+        "  * When user says `'Không làm <task> vào <thứ X>'` / `'Đừng xếp <task> vào <thứ X>'` for an existing task in `Tasks`, emit `action='UPDATE_TASK'` with `task_update: {\"target_task_id\": \"...\", \"new_avoid_days\": [\"Thursday\"]}`.\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
         "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
         "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS.\n"
@@ -1078,6 +1094,8 @@ def build_chat_brain_system_instruction() -> str:
         "-> {\"thinking_summary_vi\":\"Câu trả lời ngắn bổ sung thời lượng 90 phút cho lịch Học tiếng Anh vừa tạo ở lượt trước, không liên quan hội thoại cũ.\",\"action\":\"UPDATE_FIXED_EVENT\",\"reply_vi\":\"Đã cập nhật **Học tiếng Anh** thành 90 phút.\",\"fixed_event_update\":{\"target_event_id\":\"FE_ENG\",\"target_title_hint\":\"Học tiếng Anh\",\"new_duration_min\":90}}\n"
         "Ex13 (Weekly habit with XhY duration, NOT 01:30 clock): 'Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút'\n"
         "-> {\"thinking_summary_vi\":\"Người dùng muốn thêm thói quen tập gym 3 buổi/tuần, mỗi buổi 90 phút (1h30 là thời lượng, không phải 01:30 sáng).\",\"action\":\"UPDATE_PROFILE\",\"reply_vi\":\"Đã thêm thói quen **Tập gym** (3 buổi/tuần, 90 phút).\",\"profile_update\":{\"add_habit_name\":\"Tập gym\",\"add_habit_freq\":3,\"add_habit_dur\":90,\"add_habit_window\":\"ANYTIME\"}}\n"
+        "Ex14 (Negative day-avoidance for existing PersonalHabit, NEVER duplicate with ADD_TASKS): 'Không tập gym vào thứ 5' (khi 'Tập gym' đã có trong Personal habits)\n"
+        "-> {\"thinking_summary_vi\":\"Thói quen Tập gym đã tồn tại; người dùng muốn né Thứ Năm khi xếp lịch Tập gym, cập nhật profile_update thay vì tạo thêm task trùng.\",\"action\":\"UPDATE_PROFILE\",\"reply_vi\":\"Đã cập nhật thói quen **Tập gym** để tránh Thứ Năm.\",\"profile_update\":{\"add_habit_name\":\"Tập gym\",\"add_habit_avoid_days\":[\"Thursday\"]}}\n"
     )
 
 
@@ -1165,6 +1183,7 @@ def build_chat_brain_user_context(
                 "depends_on": t.get("depends_on") or None,
                 "preferred_window": t.get("preferred_window"),
                 "avoid_windows": t.get("avoid_windows") or None,
+                "avoid_days": t.get("avoid_days") or None,
             }
         )
         for t in sorted_tasks
@@ -1181,13 +1200,16 @@ def build_chat_brain_user_context(
         for ev in (profile.fixed_events or [])[:40]
     ]
     habits_summary = [
-        {
-            "habit_id": h.habit_id,
-            "name": h.name,
-            "preferred_window": h.preferred_window,
-            "frequency_per_week": h.frequency_per_week,
-            "duration_min": h.duration_min,
-        }
+        _compact_dict(
+            {
+                "habit_id": h.habit_id,
+                "name": h.name,
+                "preferred_window": h.preferred_window,
+                "frequency_per_week": h.frequency_per_week,
+                "duration_min": h.duration_min,
+                "avoid_days": getattr(h, "avoid_days", None) or None,
+            }
+        )
         for h in (profile.personal_habits or [])[:25]
     ]
 
@@ -1698,6 +1720,7 @@ def _sanitize_task_spec_dict(raw_item: Dict[str, Any], *, is_clarification: bool
     if t.get("preferred_window") is not None:
         t["preferred_window"] = _coerce_window(t["preferred_window"])
     t["avoid_windows"] = _coerce_window_list(t.get("avoid_windows"))
+    t["avoid_days"] = _coerce_day_list(t.get("avoid_days"), default_all=False) or []
     t["category"] = _coerce_category(t.get("category"), default="ASSIGNMENT")
     return t
 
@@ -1800,6 +1823,8 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
             tu["new_preferred_window"] = _coerce_window(tu["new_preferred_window"])
         if tu.get("new_avoid_windows") is not None:
             tu["new_avoid_windows"] = _coerce_window_list(tu["new_avoid_windows"])
+        if tu.get("new_avoid_days") is not None:
+            tu["new_avoid_days"] = _coerce_day_list(tu["new_avoid_days"], default_all=False) or []
         out["task_update"] = tu
 
     if isinstance(out.get("delete_target"), dict):
@@ -1836,6 +1861,8 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
             pu["add_habit_freq"] = _coerce_int_clamped(pu["add_habit_freq"], 1, 7, default=None)
         if pu.get("add_habit_dur") is not None:
             pu["add_habit_dur"] = _coerce_minutes(pu["add_habit_dur"], lo=15, hi=360, default=None)
+        if pu.get("add_habit_avoid_days") is not None:
+            pu["add_habit_avoid_days"] = _coerce_day_list(pu["add_habit_avoid_days"], default_all=False) or []
         out["profile_update"] = pu
 
     if isinstance(out.get("clarification_draft"), dict):

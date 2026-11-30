@@ -27,6 +27,7 @@ from smartschedule.core.utils import (
     day_time_to_slot,
     iso_to_slot,
     parse_time_to_slot_offset,
+    resolve_avoid_day_rules,
     round_up_to_15,
     slot_to_day_time,
     slot_to_iso,
@@ -68,13 +69,24 @@ class ScheduleController:
             # Spread habit occurrences cleanly across remaining days and honor preferred_window (Q7.3 = A3)
             freq = max(1, int(h.frequency_per_week))
             pref_win = (h.preferred_window or "ANYTIME").strip().upper()
+            avoid_list = list(getattr(h, "avoid_days", None) or [])
+            excl_weekdays, excl_exact = resolve_avoid_day_rules(avoid_list)
+            candidate_days = [
+                d
+                for d in range(now_day, 7)
+                if d not in excl_exact and (d % 7) not in excl_weekdays
+            ]
+            if not candidate_days:
+                candidate_days = list(range(now_day, 7))
             for occ in range(1, freq + 1):
                 tid = f"{h.habit_id}_{occ}" if freq > 1 else h.habit_id
                 if tid in existing_ids:
                     continue
                 existing_ids.add(tid)
-                day_offset = ((occ - 1) * span_days) // freq
-                target_day_idx = min(6, now_day + day_offset)
+                if len(candidate_days) >= freq:
+                    target_day_idx = candidate_days[((occ - 1) * len(candidate_days)) // freq]
+                else:
+                    target_day_idx = candidate_days[(occ - 1) % len(candidate_days)]
                 start_after_str = f"{day_names[target_day_idx]} 00:00" if target_day_idx > now_day else None
                 expanded.append(
                     Task(
@@ -88,6 +100,7 @@ class ScheduleController:
                         cognitive_load=h.cognitive_load,
                         start_after=start_after_str,
                         preferred_window=pref_win,
+                        avoid_days=list(avoid_list),
                     )
                 )
         return expanded

@@ -51,7 +51,13 @@ from smartschedule.core.models import (
     Task,
     TaskChunk,
 )
-from smartschedule.core.utils import MINUTES_PER_SLOT, SLOTS_PER_DAY, parse_time_to_slot_offset
+from smartschedule.core.utils import (
+    MINUTES_PER_SLOT,
+    SLOTS_PER_DAY,
+    is_slot_span_on_avoided_days,
+    parse_time_to_slot_offset,
+    resolve_avoid_day_rules,
+)
 
 
 WINDOW_RANGES: Dict[str, Tuple[int, int]] = {
@@ -332,6 +338,7 @@ class ErgonomicContext:
     task_is_habit: Dict[str, bool]
     task_is_deadline: Dict[str, bool]
     crunch_tier_used: int = 0
+    task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = field(default_factory=dict)
     # Whether grid has free Peak (>=2 energy) span per chunk length (for CRIT check accuracy)
     has_non_low_energy_span_cache: Dict[int, bool] = field(default_factory=dict)
 
@@ -474,6 +481,7 @@ class ErgonomicContext:
         task_load: Dict[str, int] = {}
         task_is_habit: Dict[str, bool] = {}
         task_is_deadline: Dict[str, bool] = {}
+        task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = {}
         preds_map: Dict[str, List[str]] = {}
         succs_map: Dict[str, List[str]] = {}
 
@@ -505,6 +513,11 @@ class ErgonomicContext:
             hb = _is_habit_task(t, dl)
             task_is_habit[tid] = hb
             task_is_deadline[tid] = dl is not None
+            ad_list = list(getattr(t, "avoid_days", None) or [])
+            if ad_list:
+                ew, ee = resolve_avoid_day_rules(ad_list)
+                if ew or ee:
+                    task_avoid_day_rules[tid] = (ew, ee)
 
             def_chunks = solver_split_fn(t, original_order=idx, week_start_iso=week_start_iso)
             default_chunks_by_task[tid] = def_chunks
@@ -646,8 +659,16 @@ class ErgonomicContext:
             task_load=task_load,
             task_is_habit=task_is_habit,
             task_is_deadline=task_is_deadline,
+            task_avoid_day_rules=task_avoid_day_rules,
         )
         return ctx
+
+    def is_span_allowed_for_task(self, task_id: str, start_slot: int, end_slot: int) -> bool:
+        rules = self.task_avoid_day_rules.get(task_id)
+        if not rules:
+            return True
+        excl_w, excl_e = rules
+        return not is_slot_span_on_avoided_days(start_slot, end_slot - start_slot, excl_w, excl_e)
 
     def is_span_base_free(self, start_slot: int, end_slot: int) -> bool:
         if start_slot < 0 or end_slot > self.horizon_slots or start_slot >= end_slot:
@@ -1512,6 +1533,8 @@ def _find_best_chunks_assignment(
             for s in range(pred_end, max_st + 1):
                 if not ctx.is_free_base[s] or state.slot_owner[s]:
                     continue
+                if not ctx.is_span_allowed_for_task(tid, s, s + dur):
+                    continue
                 if not state.is_span_available(s, s + dur):
                     continue
                 flags, cost = score_candidate_unit(state, task, ch, s, strategy_mode=strategy_mode)
@@ -1597,6 +1620,8 @@ def _place_multichunk_chain(
             if not ctx.is_free_base[s] or temp.slot_owner[s]:
                 continue
             e = s + dur
+            if not ctx.is_span_allowed_for_task(tid, s, e):
+                continue
             if not temp.is_span_available(s, e):
                 continue
             flags, cost = score_candidate_unit(temp, task, ch, s, strategy_mode=strategy_mode)
@@ -2037,6 +2062,8 @@ def build_feasibility_first_fit_state(
                 for s in range(cur, max_st + 1):
                     if not ctx.is_free_base[s] or state.slot_owner[s]:
                         continue
+                    if not ctx.is_span_allowed_for_task(tid, s, s + dur):
+                        continue
                     if state.is_span_available(s, s + dur):
                         placed_s = s
                         break
@@ -2362,6 +2389,8 @@ def polish_schedule_deterministic(
                 for s in range(earliest, min(latest, ctx.horizon_slots) - dur + 1):
                     if not ctx.is_free_base[s] or clean_trial.slot_owner[s]:
                         continue
+                    if not ctx.is_span_allowed_for_task(tid, s, s + dur):
+                        continue
                     if not clean_trial.is_span_available(s, s + dur):
                         continue
                     flags, cost = score_candidate_unit(clean_trial, t, ch, s, strategy_mode="ERGONOMIC")
@@ -2421,6 +2450,10 @@ def polish_schedule_deterministic(
                     if not (e_a <= ub.start_slot and ub.start_slot + ua.duration_slots <= l_a):
                         continue
                     if not (e_b <= ua.start_slot and ua.start_slot + ub.duration_slots <= l_b):
+                        continue
+                    if not best.ctx.is_span_allowed_for_task(a, ub.start_slot, ub.start_slot + ua.duration_slots):
+                        continue
+                    if not best.ctx.is_span_allowed_for_task(b, ua.start_slot, ua.start_slot + ub.duration_slots):
                         continue
                     trial = best.clone()
                     trial.remove_task(a)
@@ -2496,6 +2529,8 @@ def _find_best_chunks_assignment_windowed(
                 continue
             for s in range(earliest_slot, max_st + 1):
                 if not ctx.is_free_base[s] or state.slot_owner[s]:
+                    continue
+                if not ctx.is_span_allowed_for_task(tid, s, s + dur):
                     continue
                 if not state.is_span_available(s, s + dur):
                     continue
@@ -2589,6 +2624,8 @@ def _find_top2_slots_single(
     max_st = latest - dur
     for s in range(earliest, max_st + 1):
         if not state.ctx.is_free_base[s] or state.slot_owner[s]:
+            continue
+        if not state.ctx.is_span_allowed_for_task(task.task_id, s, s + dur):
             continue
         if not state.is_span_available(s, s + dur):
             continue

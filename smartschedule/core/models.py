@@ -109,6 +109,17 @@ class PersonalHabit(BaseModel):
     duration_min: int = Field(default=30, ge=15)
     category: str = Field(default="HABIT")
     cognitive_load: int = Field(default=1, ge=1, le=3)
+    avoid_days: List[str] = Field(
+        default_factory=list,
+        description="Day labels to exclude, e.g. ['Thursday'] or ['Next Thursday']",
+    )
+
+    @field_validator("avoid_days", mode="before")
+    @classmethod
+    def validate_habit_avoid_days(cls, value: Any) -> List[str]:
+        if isinstance(value, list):
+            return [str(d).strip() for d in value if str(d or "").strip()]
+        return []
 
 
 class CircadianEnergyProfile(BaseModel):
@@ -248,6 +259,10 @@ class Task(BaseModel):
         default_factory=list,
         description="Time-of-day windows to avoid (MORNING | AFTERNOON | EVENING)",
     )
+    avoid_days: List[str] = Field(
+        default_factory=list,
+        description="Day labels to exclude, e.g. ['Thursday'] or ['Next Thursday']",
+    )
     cognitive_load: Optional[int] = Field(default=None, description="Optional 1..3 load (ignored by pure V0 EDF/LST)")
     buffer_multiplier: float = Field(
         default=1.0,
@@ -340,6 +355,13 @@ class Task(BaseModel):
                 ]
             else:
                 out["avoid_windows"] = []
+
+        if "avoid_days" in out:
+            raw_ad = out.get("avoid_days")
+            if isinstance(raw_ad, list):
+                out["avoid_days"] = [str(d).strip() for d in raw_ad if str(d or "").strip()]
+            else:
+                out["avoid_days"] = []
 
         if out.get("start_after") is not None and not str(out.get("start_after")).strip():
             out["start_after"] = None

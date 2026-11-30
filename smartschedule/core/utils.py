@@ -6,7 +6,7 @@ including 2-week horizon (slots 0..1343) for cross-week deadlines (Scenario T10)
 
 from datetime import datetime, timedelta, timezone
 import math
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Set, Tuple
 
 MINUTES_PER_SLOT: int = 15
 SLOTS_PER_HOUR: int = 4
@@ -87,6 +87,43 @@ def parse_day_to_index(day_str: str) -> int:
     if cleaned in DAY_ALIASES:
         return DAY_ALIASES[cleaned]
     raise ValueError(f"Unrecognized day_of_week: '{day_str}'")
+
+
+def resolve_avoid_day_rules(avoid_days: Optional[Sequence[str]]) -> Tuple[Set[int], Set[int]]:
+    """Parse avoid_days strings into (excluded_weekdays_0_6, excluded_exact_day_indices)."""
+    excluded_weekdays: Set[int] = set()
+    excluded_exact_days: Set[int] = set()
+    for raw in avoid_days or ():
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        try:
+            idx = parse_day_to_index(s)
+        except ValueError:
+            continue
+        if idx >= DAYS_PER_WEEK:
+            excluded_exact_days.add(idx)
+        elif idx >= 0:
+            excluded_weekdays.add(idx)
+    return excluded_weekdays, excluded_exact_days
+
+
+def is_slot_span_on_avoided_days(
+    start_slot: int,
+    duration_slots: int,
+    excluded_weekdays: Set[int],
+    excluded_exact_days: Set[int],
+) -> bool:
+    """Return True if any slot in [start_slot, start_slot + duration_slots) falls on an avoided day."""
+    if not excluded_weekdays and not excluded_exact_days:
+        return False
+    d0 = max(0, int(start_slot) // SLOTS_PER_DAY)
+    end_slot = int(start_slot) + max(1, int(duration_slots)) - 1
+    d1 = max(d0, end_slot // SLOTS_PER_DAY)
+    for d in range(d0, d1 + 1):
+        if d in excluded_exact_days or (d % DAYS_PER_WEEK) in excluded_weekdays:
+            return True
+    return False
 
 
 def parse_time_to_slot_offset(time_str: str, is_end_or_deadline: bool = False) -> int:

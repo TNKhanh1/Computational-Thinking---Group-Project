@@ -928,3 +928,254 @@ def test_enriched_user_context_includes_full_task_metadata_completed_blocks_and_
     assert "Completed block IDs (2)" in ctx and "BLK_1" in ctx
     # Immediately previous turn preserves >= 600 chars (not truncated at 400)
     assert long_prev in ctx
+
+
+def test_avoid_days_habit_user_scenario_and_both_solvers():
+    """Exact user bug: 'Không tập gym vào thứ 5' updates existing habit (no duplicate), 0 Thursday blocks."""
+    from smartschedule.core.controller import ScheduleController
+    from smartschedule.core.models import PersonalHabit, Task
+
+    prof = CommitmentsProfile(
+        student_id="GYM_USER",
+        planning_week_start="2026-11-02T00:00:00+07:00",
+        now="2026-11-02T08:00:00+07:00",
+        sleep_schedule=SleepSchedule(daily_start_time="23:30", daily_end_time="06:30", is_hard_lock=True),
+        fixed_events=[
+            FixedEvent(event_id="CLS_MWF", title="Học trên trường", day_of_week=["Monday", "Wednesday", "Friday"], start_time="07:30", end_time="11:00", category="ACADEMIC_CLASS"),
+            FixedEvent(event_id="LAB_TUE", title="Học thực hành", day_of_week=["Tuesday"], start_time="13:30", end_time="16:30", category="ACADEMIC_CLASS"),
+        ],
+        personal_habits=[
+            PersonalHabit(habit_id="HABIT_GYM", name="Tập gym", preferred_window="AFTERNOON", frequency_per_week=3, duration_min=45),
+        ],
+        horizon_days=7,
+    )
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="gym_avoid_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    res = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Cập nhật thói quen Tập gym tránh Thứ Năm.",
+            action="UPDATE_PROFILE",
+            reply_vi="Đã cập nhật thói quen **Tập gym** để tránh Thứ Năm.",
+            profile_update=BrainProfileSpec(add_habit_name="Tập gym", add_habit_avoid_days=["Thursday"]),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 10.0},
+        profile=prof,
+        tasks_raw=[
+            {"task_id": "T_READ", "title": "Đọc slide bài giảng", "duration_min": 60, "deadline_day": "Wednesday", "deadline_time": "17:00"},
+        ],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="gym_avoid_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Không tập gym vào thứ 5"},
+    )
+    assert res is not None and res["status"] == "APPLIED"
+    # Upsert must keep exactly 1 habit & preserve freq=3, dur=45, AFTERNOON
+    habits_after = res["updated_commitments"]["personal_habits"]
+    assert len(habits_after) == 1
+    assert habits_after[0]["name"] == "Tập gym"
+    assert habits_after[0]["frequency_per_week"] == 3
+    assert habits_after[0]["duration_min"] == 45
+    assert habits_after[0]["preferred_window"] == "AFTERNOON"
+    assert habits_after[0]["avoid_days"] == ["Thursday"]
+    # Zero duplicate gym tasks created
+    assert len(res["updated_tasks"]) == 1 and res["updated_tasks"][0]["task_id"] == "T_READ"
+
+    # Both SCORED_GREEDY and EDF must produce exactly 3 gym blocks and ZERO on Thursday
+    upd_prof = CommitmentsProfile.model_validate(res["updated_commitments"])
+    base_tasks = [Task.model_validate(res["updated_tasks"][0])]
+    for algo in ("SCORED_GREEDY", "EDF"):
+        out, _ = ScheduleController.solve_schedule(upd_prof, base_tasks, algorithm=algo)
+        gym_blocks = [b for b in out.blocks if "gym" in b.title.lower()]
+        assert len(gym_blocks) == 3, f"{algo} placed {len(gym_blocks)} gym blocks"
+        assert all(b.day != "Thursday" for b in gym_blocks), f"{algo} violated Thursday avoidance: {gym_blocks}"
+
+
+def test_adversarial_add_tasks_negative_prompt_blocks_duplication():
+    """Even if LLM mistakenly emits ADD_TASKS([Tập gym, Tập gym]) for 'Không tập gym vào thứ 5', executor blocks duplicates."""
+    from smartschedule.core.models import PersonalHabit
+
+    prof = _profile().model_copy(
+        update={
+            "personal_habits": [
+                PersonalHabit(habit_id="HABIT_GYM", name="Tập gym", preferred_window="AFTERNOON", frequency_per_week=3, duration_min=45),
+            ]
+        }
+    )
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="adv_avoid_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    res = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Xếp lại Tập gym.",
+            action="ADD_TASKS",
+            reply_vi="Đã thêm Tập gym.",
+            tasks_to_add=[
+                BrainTaskSpec(title="Tập gym", duration_min=45, deadline_day="Thursday"),
+                BrainTaskSpec(title="Tập gym", duration_min=45, deadline_day="Friday"),
+            ],
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 10.0},
+        profile=prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="adv_avoid_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Không tập gym vào thứ 5"},
+    )
+    assert res is not None and res["status"] == "APPLIED"
+    assert res["updated_tasks"] == []
+    assert len(res["updated_commitments"]["personal_habits"]) == 1
+    assert res["updated_commitments"]["personal_habits"][0]["avoid_days"] == ["Thursday"]
+    gym_blocks = [b for b in res["schedule"]["blocks"] if "gym" in b["title"].lower()]
+    assert len(gym_blocks) == 3
+    assert all(b["day"] != "Thursday" for b in gym_blocks)
+
+
+def test_habit_upsert_idempotent_and_task_avoid_days_enforced_across_solvers():
+    """Calling UPDATE_PROFILE twice upserts without duplicating, and Task.avoid_days blocks Thursday in SCORED_GREEDY & EDF."""
+    from smartschedule.core.controller import ScheduleController
+    from smartschedule.core.models import Task
+
+    prof = _profile()
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="upsert_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    r1 = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Thêm Tập gym.",
+            action="UPDATE_PROFILE",
+            reply_vi="OK",
+            profile_update=BrainProfileSpec(add_habit_name="Tập gym", add_habit_freq=2, add_habit_dur=60, add_habit_window="EVENING"),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 5.0},
+        profile=prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="upsert_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Tập gym 2 buổi/tuần mỗi buổi 1 tiếng buổi tối"},
+    )
+    prof2 = CommitmentsProfile.model_validate(r1["updated_commitments"])
+    r2 = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Tránh thứ 5.",
+            action="UPDATE_PROFILE",
+            reply_vi="OK",
+            profile_update=BrainProfileSpec(add_habit_name="Tập gym", add_habit_avoid_days=["Thursday"]),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 5.0},
+        profile=prof2,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="upsert_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Không tập gym vào thứ 5"},
+    )
+    assert len(r2["updated_commitments"]["personal_habits"]) == 1
+    h = r2["updated_commitments"]["personal_habits"][0]
+    assert h["frequency_per_week"] == 2 and h["duration_min"] == 60 and h["preferred_window"] == "EVENING"
+    assert h["avoid_days"] == ["Thursday"]
+
+    # Task.avoid_days persisted via UPDATE_TASK and honored by both solvers even if only Thursday looks attractive
+    upd_res = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Cập nhật tránh thứ 5 cho T_STUDY.",
+            action="UPDATE_TASK",
+            reply_vi="OK",
+            task_update=BrainTaskUpdateSpec(target_task_id="T_STUDY", new_avoid_days=["Thursday"]),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 5.0},
+        profile=_profile(),
+        tasks_raw=[
+            {
+                "task_id": "T_STUDY",
+                "title": "Làm bài tập Toán",
+                "duration_min": 60,
+                "start_after": "2026-11-05T00:00:00+07:00",  # Thursday!
+                "deadline_day": "Friday",
+                "deadline_time": "23:59",
+            }
+        ],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="upsert_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Đừng xếp bài tập Toán vào thứ 5"},
+    )
+    assert upd_res is not None and upd_res["updated_tasks"][0]["avoid_days"] == ["Thursday"]
+    t_obj = Task.model_validate(upd_res["updated_tasks"][0])
+    for algo in ("SCORED_GREEDY", "EDF"):
+        out, _ = ScheduleController.solve_schedule(_profile(), [t_obj], algorithm=algo)
+        assert len(out.blocks) == 1
+        assert out.blocks[0].day == "Friday"
+
+
+def test_sanitize_plan_payload_coerces_avoid_days_fields():
+    sanitized = chat_brain._sanitize_plan_payload_dict(
+        {
+            "thinking_summary_vi": "ok",
+            "action": "UPDATE_PROFILE",
+            "reply_vi": "ok",
+            "tasks_to_add": [{"title": "A", "duration_min": 60, "avoid_days": "T5, T6"}],
+            "task_update": {"target_task_id": "T1", "new_avoid_days": ["thứ 4"]},
+            "profile_update": {"add_habit_name": "Tập gym", "add_habit_avoid_days": ["T5"]},
+        }
+    )
+    assert sanitized["tasks_to_add"][0]["avoid_days"] == ["Thursday", "Friday"]
+    assert sanitized["task_update"]["new_avoid_days"] == ["Wednesday"]
+    assert sanitized["profile_update"]["add_habit_avoid_days"] == ["Thursday"]

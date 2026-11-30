@@ -61,6 +61,8 @@ _IMMEDIATE_EXEC_INTENTS = frozenset(
         "COMPLETE_TASK",
         "QUERY_SCHEDULE",
         "ADAPT_NEXT_WEEK",
+        "ADD_RECURRING",
+        "UPDATE_PROFILE_HABIT",
     }
 )
 

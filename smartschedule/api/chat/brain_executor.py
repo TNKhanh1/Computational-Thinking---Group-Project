@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from smartschedule.api.chat.lifecycle_intents import (
     P10_RULE,
@@ -72,10 +72,61 @@ _EXPLICIT_CLOCK_RE = re.compile(
 )
 _CHIP_CLOCK_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b|\b([01]?\d|2[0-3])h([0-5]\d)?\b", re.IGNORECASE)
 _NEGATION_HINT_RE = re.compile(
-    r"\b(?:khong|dung|tranh|ne|tru|avoid|not|no)\b",
+    r"\b(?:khong|ko|dung|tranh|ne|tru|bo|avoid|not|no)\b",
     re.IGNORECASE,
 )
 _DAY_ORDER = {wd: idx for idx, wd in enumerate(WEEKDAYS)} | {f"Next {wd}": 7 + idx for idx, wd in enumerate(WEEKDAYS)}
+_VI_WEEKDAY_PATTERNS = (
+    ("Monday", re.compile(r"\b(?:thu\s*(?:2|hai)|t2|monday|mon)\b", re.IGNORECASE)),
+    ("Tuesday", re.compile(r"\b(?:thu\s*(?:3|ba)|t3|tuesday|tue)\b", re.IGNORECASE)),
+    ("Wednesday", re.compile(r"\b(?:thu\s*(?:4|tu)|t4|wednesday|wed)\b", re.IGNORECASE)),
+    ("Thursday", re.compile(r"\b(?:thu\s*(?:5|nam)|t5|thursday)\b", re.IGNORECASE)),
+    ("Friday", re.compile(r"\b(?:thu\s*(?:6|sau)|t6|friday|fri)\b", re.IGNORECASE)),
+    ("Saturday", re.compile(r"\b(?:thu\s*(?:7|bay)|t7|saturday|sat)\b", re.IGNORECASE)),
+    ("Sunday", re.compile(r"\b(?:chu\s*nhat|cn|sunday|sun)\b", re.IGNORECASE)),
+)
+
+
+def _norm_name_key(text: Any) -> str:
+    return re.sub(r"\s+", " ", _strip_accents(str(text or "")).lower()).strip()
+
+
+def _names_match_loosely(a: Any, b: Any) -> bool:
+    ka, kb = _norm_name_key(a), _norm_name_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    if min(len(ka), len(kb)) >= 3 and (ka in kb or kb in ka):
+        return True
+    return False
+
+
+def _extract_weekdays_from_vi_prompt(raw_prompt: str) -> List[str]:
+    norm = _strip_accents(str(raw_prompt or "")).lower()
+    if not norm:
+        return []
+    found: List[str] = []
+    for wd, rx in _VI_WEEKDAY_PATTERNS:
+        if rx.search(norm) and wd not in found:
+            found.append(wd)
+    return found
+
+
+def _normalize_avoid_days(days: Optional[Sequence[str]]) -> List[str]:
+    out: List[str] = []
+    for raw in days or ():
+        txt = str(raw or "").strip()
+        if not txt:
+            continue
+        try:
+            idx = parse_day_to_index(txt)
+        except ValueError:
+            continue
+        canonical = f"Next {WEEKDAYS[idx % 7]}" if idx >= 7 else WEEKDAYS[idx]
+        if canonical not in out:
+            out.append(canonical)
+    return out
 
 _ACTION_EXEC_ORDER = {
     "DELETE_ITEM": 0,
@@ -1726,6 +1777,9 @@ def _execute_brain_plan_inner(
                     if sa_d_up and sa_t_up:
                         updated["start_after"] = f"{_date_iso_for_weekday(work_profile, sa_d_up)}T{sa_t_up}:00+07:00"
                 avoided_all.extend(w for w in updated["avoid_windows"] if w not in avoided_all)
+            if upd.new_avoid_days is not None:
+                merged_ad = _normalize_avoid_days(list(updated.get("avoid_days") or []) + list(upd.new_avoid_days))
+                updated["avoid_days"] = merged_ad
 
             updated = enrich_task_trace_metadata(updated)
             work_tasks[target_idx] = updated
@@ -2045,11 +2099,76 @@ def _execute_brain_plan_inner(
                     )
                 )
 
+            redirected_avoid_update = False
+            norm_add_prompt = _strip_accents(raw_prompt or "").lower()
+            is_neg_day_prompt = bool(raw_prompt and _NEGATION_HINT_RE.search(norm_add_prompt))
+            neg_weekdays = _extract_weekdays_from_vi_prompt(raw_prompt) if is_neg_day_prompt else []
+            redirected_habit_keys: set[str] = set()
+            redirected_task_ids: set[str] = set()
+
             base_ts = int(time.time() * 1000) % 100000
             for idx_s, spec in enumerate(specs):
                 title = str(spec.title or "").strip()
                 if not title:
                     continue
+
+                if is_neg_day_prompt and neg_weekdays:
+                    matched_habit_idx = next(
+                        (
+                            i
+                            for i, h in enumerate(work_profile.personal_habits or [])
+                            if _names_match_loosely(
+                                title,
+                                h.get("name", "") if isinstance(h, dict) else getattr(h, "name", ""),
+                            )
+                        ),
+                        None,
+                    )
+                    if matched_habit_idx is not None:
+                        comm = work_profile.model_dump(mode="json")
+                        h_dict = dict(comm["personal_habits"][matched_habit_idx])
+                        h_dict["avoid_days"] = _normalize_avoid_days(
+                            list(h_dict.get("avoid_days") or []) + neg_weekdays
+                        )
+                        comm["personal_habits"][matched_habit_idx] = h_dict
+                        work_profile = CommitmentsProfile.model_validate(comm)
+                        redirected_avoid_update = True
+                        primary_intent = "UPDATE_PROFILE_HABIT"
+                        h_name = str(h_dict.get("name") or title)
+                        h_key = _norm_name_key(h_name)
+                        if h_key not in redirected_habit_keys:
+                            redirected_habit_keys.add(h_key)
+                            days_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in neg_weekdays)
+                            notes_vi.append(f"Chuyển hướng câu phủ định sang cập nhật thói quen **{h_name}** (tránh {days_vi}).")
+                            default_replies.append(f"Đã cập nhật thói quen **{h_name}**: tránh {days_vi}.")
+                        continue
+
+                    matched_task_idx = next(
+                        (
+                            i
+                            for i, t_ex in enumerate(work_tasks)
+                            if _names_match_loosely(title, t_ex.get("title", ""))
+                        ),
+                        None,
+                    )
+                    if matched_task_idx is not None:
+                        t_upd = dict(work_tasks[matched_task_idx])
+                        t_upd["avoid_days"] = _normalize_avoid_days(
+                            list(t_upd.get("avoid_days") or []) + neg_weekdays
+                        )
+                        t_upd = enrich_task_trace_metadata(t_upd)
+                        work_tasks[matched_task_idx] = t_upd
+                        tid_m = str(t_upd.get("task_id") or "")
+                        work_pins = [p for p in work_pins if p.get("task_id") != tid_m]
+                        redirected_avoid_update = True
+                        primary_intent = "MODIFY_TASK"
+                        mutated_tid = tid_m or mutated_tid
+                        if tid_m not in redirected_task_ids:
+                            redirected_task_ids.add(tid_m)
+                            days_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in neg_weekdays)
+                            notes_vi.append(f"Chuyển hướng câu phủ định sang cập nhật **{t_upd.get('title')}** (tránh {days_vi}).")
+                            default_replies.append(f"Đã cập nhật **{t_upd.get('title')}**: tránh {days_vi}.")
+                        continue
 
                 target_day = _normalize_day_label(spec.deadline_day, now_day)
                 sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None
@@ -2253,6 +2372,7 @@ def _execute_brain_plan_inner(
                     max_chunk_min=max_c,
                     preferred_window=pref_win,
                     avoid_windows=avoid_wins,
+                    avoid_days=_normalize_avoid_days(getattr(spec, "avoid_days", None)),
                     start_after=start_after_iso,
                     buffer_mode=buf_mode,
                     depends_on=deps,
@@ -2274,6 +2394,8 @@ def _execute_brain_plan_inner(
                     "keyword_hashes": enriched.get("keyword_hashes"),
                 }
             if not created_ids:
+                if redirected_avoid_update:
+                    continue
                 return None
             if len(created_ids) > 1:
                 extra_fields["created_task_ids"] = created_ids
@@ -2399,6 +2521,7 @@ def _execute_brain_plan_inner(
 
             habits_list = list(comm.get("personal_habits") or [])
             fixed_from_habit_msg: Optional[str] = None
+            upserted_habit_msg: Optional[str] = None
             if pu.remove_habit_name:
                 rem_norm = _strip_accents(pu.remove_habit_name).lower()
                 habits_list = [h for h in habits_list if rem_norm not in _strip_accents(h.get("name", "")).lower()]
@@ -2462,19 +2585,53 @@ def _execute_brain_plan_inner(
                     fixed_from_habit_msg = f"Đã thêm lịch lặp **{pu.add_habit_name.strip()}** ({ev_s}–{ev_e})."
                     primary_intent = "ADD_RECURRING"
                 else:
-                    win = str(pu.add_habit_window or "ANYTIME").upper()
-                    if win not in _VALID_WINDOWS:
-                        win = "ANYTIME"
-                    new_h = PersonalHabit(
-                        habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
-                        name=pu.add_habit_name.strip(),
-                        preferred_window=win,
-                        frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
-                        duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
-                        category="HABIT",
-                        cognitive_load=1,
-                    ).model_dump(mode="json")
-                    habits_list.append(new_h)
+                    h_name_clean = pu.add_habit_name.strip()
+                    habit_avoid_days = _normalize_avoid_days(getattr(pu, "add_habit_avoid_days", None))
+                    existing_idx = next(
+                        (
+                            i
+                            for i, h in enumerate(habits_list)
+                            if _names_match_loosely(h_name_clean, h.get("name", ""))
+                        ),
+                        None,
+                    )
+                    if existing_idx is not None:
+                        cur_h = dict(habits_list[existing_idx])
+                        if pu.add_habit_window:
+                            win_up = str(pu.add_habit_window).upper()
+                            if win_up in _VALID_WINDOWS:
+                                cur_h["preferred_window"] = win_up
+                        if pu.add_habit_freq is not None:
+                            cur_h["frequency_per_week"] = max(1, min(7, int(pu.add_habit_freq)))
+                        if pu.add_habit_dur is not None:
+                            cur_h["duration_min"] = max(15, round_up_to_15(int(pu.add_habit_dur)))
+                        if habit_avoid_days:
+                            cur_h["avoid_days"] = _normalize_avoid_days(
+                                list(cur_h.get("avoid_days") or []) + habit_avoid_days
+                            )
+                        habits_list[existing_idx] = cur_h
+                        upserted_habit_msg = f"cập nhật thói quen **{cur_h.get('name') or h_name_clean}**"
+                        if habit_avoid_days:
+                            days_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in habit_avoid_days)
+                            upserted_habit_msg += f" (tránh {days_vi})"
+                    else:
+                        win = str(pu.add_habit_window or "ANYTIME").upper()
+                        if win not in _VALID_WINDOWS:
+                            win = "ANYTIME"
+                        new_h = PersonalHabit(
+                            habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
+                            name=h_name_clean,
+                            preferred_window=win,
+                            frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
+                            duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
+                            category="HABIT",
+                            cognitive_load=1,
+                            avoid_days=habit_avoid_days,
+                        ).model_dump(mode="json")
+                        habits_list.append(new_h)
+                        upserted_habit_msg = f"thêm thói quen **{h_name_clean}**"
+            else:
+                upserted_habit_msg = None
             comm["personal_habits"] = habits_list
             work_profile = CommitmentsProfile.model_validate(comm)
             profile_changes: List[str] = []
@@ -2484,8 +2641,8 @@ def _execute_brain_plan_inner(
                 profile_changes.append("khung giờ tập trung")
             if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
                 profile_changes.append("thói quen ước lượng")
-            if pu.add_habit_name and not fixed_from_habit_msg:
-                profile_changes.append(f"thêm thói quen **{pu.add_habit_name.strip()}**")
+            if upserted_habit_msg and not fixed_from_habit_msg:
+                profile_changes.append(upserted_habit_msg)
             if pu.remove_habit_name:
                 profile_changes.append(f"xóa thói quen **{pu.remove_habit_name.strip()}**")
             notes_vi.append("Cập nhật giờ ngủ / thói quen cá nhân.")

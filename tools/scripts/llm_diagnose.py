@@ -32,7 +32,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from smartschedule.core.models import CommitmentsProfile, FixedEvent, SleepSchedule  # noqa: E402
+from smartschedule.core.models import CommitmentsProfile, FixedEvent, PersonalHabit, SleepSchedule  # noqa: E402
 from smartschedule.nlp import chat_brain, llm_providers  # noqa: E402
 from smartschedule.nlp.parser_controller import _load_local_env  # noqa: E402
 
@@ -70,10 +70,12 @@ CASES: List[BenchmarkCase] = [
     BenchmarkCase("relative_dates_slang", "Cuối tuần này dọn phòng 1 tiếng", "ADD_TASKS", {"task.duration_min": 60, "task.deadline_day_in": ["Saturday", "Sunday"]}),
     BenchmarkCase("relative_dates_slang", "T2 tuần tới làm bài tập xác suất thống kê 1 tiếng rưỡi", "ADD_TASKS", {"task.duration_min": 90, "task.deadline_day": "Next Monday"}),
 
-    # 4. negation_preferences (3)
+    # 4. negation_preferences (5)
     BenchmarkCase("negation_preferences", "Viết báo cáo 1 tiếng rưỡi, không làm buổi sáng, hạn thứ 6", "ADD_TASKS", {"task.duration_min": 90, "task.avoid_windows_contains": "MORNING", "task.deadline_day": "Friday"}),
     BenchmarkCase("negation_preferences", "Ôn từ vựng 45p trước thứ 5, tránh buổi tối nhé", "ADD_TASKS", {"task.duration_min": 45, "task.avoid_windows_contains": "EVENING", "task.deadline_day": "Thursday"}),
     BenchmarkCase("negation_preferences", "Code phần backend 2 tiếng trước thứ 6, né buổi sáng và ưu tiên buổi chiều", "ADD_TASKS", {"task.duration_min": 120, "task.avoid_windows_contains": "MORNING", "task.preferred_window": "AFTERNOON"}),
+    BenchmarkCase("negation_preferences", "Không tập gym vào thứ 5", "UPDATE_PROFILE", {"profile.add_habit_avoid_days_contains": "Thursday"}),
+    BenchmarkCase("negation_preferences", "Đừng xếp bài tập Toán vào thứ 4", "UPDATE_TASK", {"update.target_task_id": "T_MATH", "update.new_avoid_days_contains": "Wednesday"}),
 
     # 5. update_and_anaphora (5)
     BenchmarkCase("update_and_anaphora", "Dời hạn bài tập Toán sang thứ 7", "UPDATE_TASK", {"update.target_task_id": "T_MATH", "update.new_deadline_day": "Saturday"}),
@@ -168,6 +170,9 @@ def _profile() -> CommitmentsProfile:
         fixed_events=[
             FixedEvent(event_id="MEAL_LUNCH", title="Ăn trưa", day_of_week="ALL", start_time="12:00", end_time="12:45", category="MEAL"),
             FixedEvent(event_id="FE_ENG", title="Học tiếng Anh", day_of_week=["Monday", "Wednesday"], start_time="19:30", end_time="21:00", category="ACADEMIC_CLASS"),
+        ],
+        personal_habits=[
+            PersonalHabit(habit_id="HABIT_GYM", name="Tập gym", preferred_window="AFTERNOON", frequency_per_week=3, duration_min=45),
         ],
         horizon_days=7,
     )
@@ -311,6 +316,11 @@ def _score(plan: Any, expected_action_or_case: Any, checks: Optional[Dict[str, A
         if field_name == "avoid_windows_contains":
             wins = list(getattr(target_obj, "avoid_windows", None) or [])
             if expected_val not in wins:
+                fields_ok = False
+        elif field_name.endswith("_contains"):
+            attr_name = field_name[: -len("_contains")]
+            vals = list(getattr(target_obj, attr_name, None) or [])
+            if expected_val not in vals:
                 fields_ok = False
         elif field_name == "deadline_day_in":
             if getattr(target_obj, "deadline_day", None) not in list(expected_val):
