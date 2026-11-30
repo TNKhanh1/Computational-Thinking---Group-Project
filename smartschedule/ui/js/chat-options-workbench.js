@@ -431,6 +431,8 @@ function _closeWbContextMenu() {
   if (menu) {
     menu.hidden = true;
     menu.innerHTML = "";
+    menu.style.left = "";
+    menu.style.top = "";
   }
 }
 
@@ -472,9 +474,10 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
   const baseBlocks = JSON.parse(
     JSON.stringify(bundle?.baseline_blocks || state.currentSchedule?.blocks || [])
   );
-  const initPinnedIds = new Set(
-    (bundle?.baseline_pinned_blocks || state.pinnedBlocks || []).map((p) => String(p.block_id))
-  );
+  const initPinnedIds = new Set([
+    ...(bundle?.baseline_pinned_blocks || state.pinnedBlocks || []).map((p) => String(p.block_id)),
+    ...baseBlocks.filter((b) => b && b.state === "PINNED" && b.block_id).map((b) => String(b.block_id)),
+  ]);
   const rawTray = JSON.parse(JSON.stringify(bundle?.workbench_tray_cells || []));
   if (extraTrayCell) {
     rawTray.push(JSON.parse(JSON.stringify(extraTrayCell)));
@@ -497,7 +500,7 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
     miniChat: [
       {
         role: "ai",
-        text: "Kéo ô từ khay phải (chiều cao tỉ lệ thời lượng) thả vào lịch trái. Chuột phải ô bên phải để Tách / Đổi thời lượng / Đặt hạn chót / Gộp!",
+        text: "Kéo ô từ khay phải thả vào lịch trái. Chuột phải ô bên phải để Tách / Đổi thời lượng / Đặt hạn chót / Gộp!",
       },
     ],
     busy: false,
@@ -598,20 +601,17 @@ function _renderWorkbench(root, modal, callbacks) {
     }
   }
 
-  const pxPerMin = WB_HOUR_HEIGHT / 60;
   const trayListHtml = wbState.trayCells.length
     ? wbState.trayCells
         .map((c) => {
           const isSel = wbState.selectedTrayIds.has(c.cell_id);
           const load = Math.max(1, Math.min(3, Number(c.cognitive_load || 2)));
-          const propHeight = Math.max(34, Math.min(220, Math.round(Number(c.duration_min || 60) * pxPerMin)));
           const dueShort = _formatDueShortVi(c.due, wbState.commitments);
           return `
             <div class="wb-tray-cell load-${load} ${isSel ? "is-selected" : ""}"
                  draggable="true"
                  data-wb-tray-cell="${esc(c.cell_id)}"
-                 style="min-height:${propHeight}px;"
-                 title="Chiều cao tỉ lệ thời lượng (${c.duration_min}p) · Hạn: ${dueShort} · Kéo sang lịch trái hoặc Chuột phải để Tách / Đổi giờ / Đặt hạn / Gộp">
+                 title="Thời lượng ${c.duration_min}p · Hạn: ${dueShort} · Kéo sang lịch trái hoặc Chuột phải để Tách / Đổi giờ / Đặt hạn / Gộp">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;">
                 <label style="display:flex;align-items:center;gap:7px;min-width:0;cursor:pointer;flex:1;">
                   <input type="checkbox" data-wb-select-tray="${esc(c.cell_id)}" ${isSel ? "checked" : ""} />
@@ -1204,30 +1204,67 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     // Reconstruct clean Task array from placed blocks (grouped by task_id, or standalone units)
     const tasksByTid = new Map();
     const origTaskMap = new Map((state.tasks || []).map((t) => [t.task_id, t]));
+    const origBlocksDurByTid = new Map();
+    for (const ob of state.currentSchedule?.blocks || []) {
+      const otid = String(ob.task_id || "");
+      if (!otid) continue;
+      const odur = snap15(ob.duration_min || (ob.end_slot - ob.start_slot) * 15);
+      origBlocksDurByTid.set(otid, (origBlocksDurByTid.get(otid) || 0) + odur);
+    }
 
+    // Group placed blocks by task_id sorted by start_slot so chunk_index / total_chunks are always valid & 1-based
+    const blocksByTid = new Map();
     for (const blk of wbState.scheduledBlocks) {
+      const tid = String(blk.task_id || blk.block_id);
+      if (!blocksByTid.has(tid)) blocksByTid.set(tid, []);
+      blocksByTid.get(tid).push(blk);
+    }
+    const normalizedBlocks = [];
+    for (const [tid, grp] of blocksByTid.entries()) {
+      grp.sort((a, b) => Number(a.start_slot || 0) - Number(b.start_slot || 0));
+      const totalChunks = grp.length;
+      grp.forEach((b, idx) => {
+        normalizedBlocks.push({
+          ...b,
+          task_id: tid,
+          chunk_index: idx + 1,
+          total_chunks: totalChunks,
+          state: wbState.highlightedIds.has(b.block_id) ? "PINNED" : "ACCEPTED",
+        });
+      });
+    }
+    normalizedBlocks.sort((a, b) => Number(a.start_slot || 0) - Number(b.start_slot || 0));
+
+    for (const blk of normalizedBlocks) {
       const tid = String(blk.task_id || blk.block_id);
       const dur = snap15(blk.duration_min || (blk.end_slot - blk.start_slot) * 15);
       if (!tasksByTid.has(tid)) {
-        const orig = origTaskMap.get(tid) || {};
+        const orig = origTaskMap.get(tid) || null;
         tasksByTid.set(tid, {
-          ...orig,
+          ...(orig || {}),
           task_id: tid,
-          title: String(blk.title || orig.title || tid).replace(/\s*\(Phần\s*\d+\/\d+\)\s*$/, ""),
+          title: String(blk.title || orig?.title || tid).replace(/\s*\(Phần\s*\d+\/\d+\)\s*$/, ""),
           duration_min: dur,
-          category: blk.category || orig.category || "ASSIGNMENT",
-          priority: Number(blk.priority || orig.priority || 3),
-          cognitive_load: Number(blk.cognitive_load || orig.cognitive_load || 2),
-          deadline_day: blk.deadline_day ?? orig.deadline_day ?? null,
-          deadline_time: blk.deadline_time || orig.deadline_time || "23:59",
-          due: blk.due ?? orig.due ?? null,
-          buffer_mode: orig.buffer_mode || wbState.commitments?.buffer_mode || "HABIT",
-          buffer_multiplier: Number(orig.buffer_multiplier || 1.0),
+          category: blk.category || orig?.category || "ASSIGNMENT",
+          priority: Number(blk.priority || orig?.priority || 3),
+          cognitive_load: Number(blk.cognitive_load || orig?.cognitive_load || 2),
+          deadline_day: blk.deadline_day ?? orig?.deadline_day ?? null,
+          deadline_time: blk.deadline_time || orig?.deadline_time || "23:59",
+          due: blk.due ?? orig?.due ?? null,
+          buffer_mode: "NONE",
+          buffer_multiplier: 1.0,
+          _wb_total_dur: dur,
+          _wb_orig_ref: orig,
         });
       } else {
         const cur = tasksByTid.get(tid);
         cur.duration_min = snap15(cur.duration_min + dur);
+        cur._wb_total_dur = cur.duration_min;
         cur.is_splittable = true;
+        if (blk.due && (!cur.due || String(blk.due) > String(cur.due))) {
+          cur.due = blk.due;
+          cur.deadline_day = null;
+        }
       }
     }
 
@@ -1236,55 +1273,68 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     for (const tc of wbState.trayCells || []) {
       const tid = String(tc.task_id || tc.cell_id);
       const dur = snap15(tc.duration_min || 60);
-      const orig = origTaskMap.get(tid) || {};
+      const orig = origTaskMap.get(tid) || null;
       if (!tasksByTid.has(tid)) {
         tasksByTid.set(tid, {
-          ...orig,
+          ...(orig || {}),
           task_id: tid,
-          title: String(tc.title || orig.title || tid),
+          title: String(tc.title || orig?.title || tid),
           duration_min: dur,
-          category: tc.category || orig.category || "ASSIGNMENT",
-          priority: Number(tc.priority || orig.priority || 3),
-          cognitive_load: Number(tc.cognitive_load || orig.cognitive_load || 2),
-          deadline_day: tc.deadline_day ?? orig.deadline_day ?? null,
-          deadline_time: tc.deadline_time || orig.deadline_time || "23:59",
-          due: tc.due ?? orig.due ?? null,
-          buffer_mode: orig.buffer_mode || wbState.commitments?.buffer_mode || "HABIT",
-          buffer_multiplier: Number(orig.buffer_multiplier || 1.0),
+          category: tc.category || orig?.category || "ASSIGNMENT",
+          priority: Number(tc.priority || orig?.priority || 3),
+          cognitive_load: Number(tc.cognitive_load || orig?.cognitive_load || 2),
+          deadline_day: tc.deadline_day ?? orig?.deadline_day ?? null,
+          deadline_time: tc.deadline_time || orig?.deadline_time || "23:59",
+          due: tc.due ?? orig?.due ?? null,
+          buffer_mode: "NONE",
+          buffer_multiplier: 1.0,
+          _wb_total_dur: dur,
+          _wb_orig_ref: orig,
         });
       } else {
         const cur = tasksByTid.get(tid);
         cur.duration_min = snap15(cur.duration_min + dur);
+        cur._wb_total_dur = cur.duration_min;
         cur.is_splittable = true;
       }
       unplacedTasks.push({
         task_id: tid,
-        title: String(tc.title || orig.title || tid),
+        title: String(tc.title || orig?.title || tid),
         duration_min: dur,
-        category: tc.category || orig.category || "ASSIGNMENT",
-        deadline_day: tc.deadline_day ?? orig.deadline_day ?? null,
-        deadline_time: tc.deadline_time || orig.deadline_time || "23:59",
+        category: tc.category || orig?.category || "ASSIGNMENT",
+        deadline_day: tc.deadline_day ?? orig?.deadline_day ?? null,
+        deadline_time: tc.deadline_time || orig?.deadline_time || "23:59",
         reason: "Chưa kéo lên lịch trong Bàn xếp thủ công",
         reason_code: "TRAY_UNPLACED",
       });
     }
 
-    const finalPinned = wbState.scheduledBlocks
+    // Prevent double-buffering: if task duration matches original scheduled buffered duration,
+    // restore original base duration + buffer settings; otherwise keep exact manual duration with NONE.
+    const cleanTasks = [...tasksByTid.values()].map((t) => {
+      const orig = t._wb_orig_ref;
+      const totalDur = t._wb_total_dur;
+      delete t._wb_orig_ref;
+      delete t._wb_total_dur;
+      if (orig && origBlocksDurByTid.get(t.task_id) === totalDur) {
+        t.duration_min = Number(orig.duration_min || totalDur);
+        t.buffer_mode = orig.buffer_mode || wbState.commitments?.buffer_mode || "HABIT";
+        t.buffer_multiplier = Number(orig.buffer_multiplier || 1.0);
+      }
+      return t;
+    });
+
+    const finalPinned = normalizedBlocks
       .filter((b) => wbState.highlightedIds.has(b.block_id))
       .map((b) => ({ ...b, state: "PINNED" }));
-
-    const finalBlocks = wbState.scheduledBlocks.map((b) => ({
-      ...b,
-      state: wbState.highlightedIds.has(b.block_id) ? "PINNED" : "ACCEPTED",
-    }));
 
     closeWb();
     callbacks.onSaveManualWorkbench?.({
       msgId: wbState.msgId,
       commitments: wbState.commitments,
-      tasks: [...tasksByTid.values()],
+      tasks: cleanTasks,
       pinnedBlocks: finalPinned,
-      blocks: finalBlocks,
+      blocks: normalizedBlocks,
       unplacedTasks,
     });
   });

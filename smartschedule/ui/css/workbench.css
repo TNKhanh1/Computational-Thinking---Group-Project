@@ -440,8 +440,11 @@
 .wb-tray-cell {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
   gap: 3px;
+  min-height: 54px;
+  height: 54px;
+  flex-shrink: 0;
   padding: 6px 10px;
   border-radius: 9px;
   border: 1.5px solid color-mix(in srgb, var(--p-accent) 32%, var(--p-border));
@@ -450,6 +453,7 @@
   cursor: grab;
   user-select: none;
   box-sizing: border-box;
+  overflow: hidden;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
 }
 
@@ -526,6 +530,13 @@
 }
 
 /* 6. Right-Click Floating Context Menu & Inline Tool Dialog */
+.wb-context-menu[hidden],
+.weekly-review-badge[hidden],
+.unconfirmed-past-drawer[hidden],
+.schedule-rules-floating-card[hidden] {
+  display: none !important;
+}
+
 .wb-context-menu {
   position: fixed;
   z-index: 1200;
