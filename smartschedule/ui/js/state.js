@@ -28,6 +28,7 @@ export const state = {
   unconfirmedPastBlocks: [], // past blocks awaiting user confirmation (frozen in past, red highlight)
   incompletePastLogs: [], // missed past windows logged when user clicks 'Chưa hoàn thành'
   pastDrawerExpanded: false, // bottom-left '^' bar expanded state
+  pastDueExpanded: false, // collapsible 'Những việc quá hạn' bar state
   bioQuizCompletedOnce: Boolean(localStorage.getItem("smartschedule_bio_quiz_done")),
   weeklyReviewPendingCount: 0,
   countedSundayKeys: [],

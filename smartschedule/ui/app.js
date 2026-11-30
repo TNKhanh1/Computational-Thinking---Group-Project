@@ -1305,6 +1305,12 @@ async function handleCompleteTaskFromTracker({ task_id, block_id } = {}) {
   pushUndoSnapshot(state, `hoàn thành "${task.title}"`);
   state.tasks = (state.tasks || []).filter((t) => t.task_id !== task_id);
   state.pinnedBlocks = (state.pinnedBlocks || []).filter((p) => p.task_id !== task_id);
+  if (Array.isArray(state.currentSchedule?.unplaced_tasks)) {
+    state.currentSchedule.unplaced_tasks = state.currentSchedule.unplaced_tasks.filter(
+      (u) => u.task_id !== task_id
+    );
+  }
+  invalidateSolverCaches();
   await api.completeTask({
     task_id: task.task_id,
     category: task.category || "ASSIGNMENT",
