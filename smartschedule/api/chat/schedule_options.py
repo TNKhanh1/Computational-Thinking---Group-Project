@@ -61,6 +61,8 @@ _IMMEDIATE_EXEC_INTENTS = frozenset(
         "COMPLETE_TASK",
         "QUERY_SCHEDULE",
         "ADAPT_NEXT_WEEK",
+        "ADD_RECURRING",
+        "UPDATE_PROFILE_HABIT",
     }
 )
 
@@ -252,15 +254,18 @@ def generate_schedule_proposal_options(
             return False
         seen_sigs.add(sig)
         opt_num = len(options) + 1
+        is_single_task = len(target_id_list) <= 1
+        eff_diff_tag = summary_vi if is_single_task else (diff_tag_vi or title_vi)
+        eff_badge = "" if is_single_task else ""
         options.append(
             {
                 "option_id": f"OPT_{opt_num}_{uuid.uuid4().hex[:4].upper()}",
                 "option_number": opt_num,
                 "title_vi": f"Phương án {opt_num}",
-                "diff_tag_vi": diff_tag_vi or title_vi,
-                "badge_vi": badge_vi,
+                "diff_tag_vi": eff_diff_tag,
+                "badge_vi": eff_badge,
                 "placement_summary_vi": summary_vi,
-                "description_vi": desc_vi,
+                "description_vi": summary_vi if is_single_task else desc_vi,
                 "slot_signature": sig,
                 "highlight_block_ids": hi_ids,
                 "target_task_ids": list(target_id_list),
@@ -277,18 +282,18 @@ def generate_schedule_proposal_options(
         _try_register_option(
             primary_schedule_dict,
             cand_task_models,
-            "Khớp nhịp sinh học nhất",
-            "Tối ưu #1",
-            "Đặt đúng vùng năng lượng tỉnh táo nhất và giữ ổn định lịch hiện tại.",
-            diff_tag_vi="Khớp khung năng lượng tỉnh táo nhất",
+            "Khung giờ phù hợp nhất",
+            "",
+            "Xếp vào khung giờ phù hợp và giữ ổn định lịch hiện tại.",
+            diff_tag_vi="Xếp vào khung giờ phù hợp nhất",
         )
 
     # Build solver variants masking already-proposed target spans to guarantee distinct placements
     strategy_templates = [
-        ("Khớp nhịp sinh học nhất", "Tối ưu #1", "Đặt vào vùng năng lượng cao và đảm bảo khoảng nghỉ phục hồi.", "REGULAR", "Khớp khung năng lượng tỉnh táo nhất"),
-        ("Đổi buổi trống thay thế", "Linh hoạt", "Giữ trống khung giờ đầu, dời sang buổi hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần"),
-        ("Chia nhỏ chặng vừa sức", "Chia chặng", "Tách thành các phiên ngắn để dễ tập trung và thoáng lịch.", "SPLIT_PACED", "Chia thành các phiên ngắn nhẹ nhàng"),
-        ("Giãn về nửa sau hạn chót", "Thoáng đầu tuần", "Giải phóng đầu tuần, xếp gọn vào nửa sau trước hạn.", "ALTERNATE_2", "Giãn lịch thoáng sớm, làm nửa sau"),
+        ("Khung giờ phù hợp nhất", "", "Xếp vào khung giờ phù hợp và có khoảng nghỉ.", "REGULAR", "Xếp vào khung giờ phù hợp nhất"),
+        ("Đổi sang buổi trống khác", "", "Dời sang buổi trống hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần"),
+        ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn"),
+        ("Giãn về nửa sau tuần", "", "Để thoáng đầu tuần, xếp gọn vào nửa sau.", "ALTERNATE_2", "Để thoáng đầu tuần, làm nửa sau"),
     ]
 
     for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
@@ -565,11 +570,7 @@ def intercept_chat_turn_for_options(
         candidate_profile=cand_profile,
     )
     opt_count = len(options)
-    proposal_reply = (
-        f"Mình đã chuẩn bị **{opt_count} phương án xếp lịch** phù hợp cho yêu cầu của bạn "
-        f"*(lịch hiện tại vẫn được giữ nguyên cho đến khi bạn bấm Xác nhận)*. "
-        f"Hãy nhấp vào từng thẻ bên dưới để xem trước trực quan trên lưới lịch, hoặc tự kéo-thả chỉnh thủ công nhé!"
-    )
+    proposal_reply = f"Đã chuẩn bị {opt_count} phương án xếp lịch phù hợp."
 
     proposal_bundle = {
         "bundle_id": f"PROP_{uuid.uuid4().hex[:8].upper()}",
@@ -609,7 +610,7 @@ def intercept_chat_turn_for_options(
                 {
                     "status": "AUTO_APPLIED",
                     "finalized": True,
-                    "finalized_message_vi": f"Đã tự động áp dụng {top_opt.get('label_vi') or 'Phương án tối ưu'} (thay đổi ít, 0 công việc bị đẩy).",
+                    "finalized_message_vi": "Đã cập nhật lịch trình.",
                     "auto_applied_option_id": top_opt.get("option_id"),
                     "triage_metrics": gate_metrics,
                     "alt_proposal_bundle": proposal_bundle if len(options) > 1 else None,
@@ -727,6 +728,40 @@ def _check_hard_slot_collision(
     return None
 
 
+def _ensure_deadline_covers_slot(
+    item: Dict[str, Any],
+    end_slot: int,
+    week_start_iso: str,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Ensure a user-pinned or user-dropped item's deadline (`due` / `deadline_day`) never lies
+    earlier than its explicitly placed `end_slot`, preventing `prepare_pinned_blocks` from
+    silently rejecting the pin on subsequent solves.
+    """
+    d_day = item.get("deadline_day")
+    d_time = item.get("deadline_time") or "23:59"
+    due = item.get("due")
+    try:
+        probe = Task(
+            task_id="_PROBE",
+            title="_PROBE",
+            duration_min=15,
+            deadline_day=d_day,
+            deadline_time=d_time,
+            due=due,
+        )
+        d_slot = probe.resolve_deadline_slot(week_start_iso=week_start_iso)
+    except Exception:
+        d_slot = None
+    if d_slot is not None and d_slot < end_slot:
+        # Extend rolling ISO `due` to end of the placed day (or exact end_slot if at day boundary)
+        placed_day = max(0, (end_slot - 1) // SLOTS_PER_DAY)
+        day_end_slot = max(end_slot, (placed_day + 1) * SLOTS_PER_DAY)
+        new_due = slot_to_iso(day_end_slot, week_start_iso=week_start_iso)
+        return None, "23:59", new_due
+    return d_day, d_time, due
+
+
 def _repack_workbench_calendar(
     profile: CommitmentsProfile,
     placed_cells_raw: List[Dict[str, Any]],
@@ -734,22 +769,83 @@ def _repack_workbench_calendar(
     algorithm: str = "SCORED_GREEDY",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
-    Re-solve all blocks currently on the Left 2/3 Workbench Calendar:
-      - Every block in `highlighted_ids` is passed as an immovable `PINNED` block!
-      - Every unhighlighted block is treated as a movable task unit so the solver automatically
-        relocates any overlapped unhighlighted block to a valid free slot (Q3)!
+    Re-solve blocks on the Left 2/3 Workbench Calendar with minimal perturbation:
+      - Every block in `highlighted_ids` is ALWAYS locked as an immovable `PINNED` block
+        (with its synthetic deadline relaxed if needed so the solver can never reject it).
+      - Every unhighlighted block that does NOT overlap any highlighted block, hard constraint,
+        or already-kept block is also preserved in its current slot so unrelated tasks do not
+        randomly jump around!
+      - Only unhighlighted blocks that actually collide with a highlighted/newly-dropped block
+        or hard constraint are unlocked for the solver to relocate to a valid free slot (Q3).
     """
     week_start_iso = profile.planning_week_start
+    horizon_days = max(7, min(14, int(getattr(profile, "horizon_days", 7) or 7)))
+    total_slots = horizon_days * SLOTS_PER_DAY
+
+    # Build occupancy grid of hard constraints + highlighted blocks to detect true collisions
+    check_grid = TimeGridManager(total_slots=total_slots)
+    check_grid.initialize_from_profile(profile)
+
+    highlighted_list: List[Tuple[int, Dict[str, Any]]] = []
+    unhighlighted_list: List[Tuple[int, Dict[str, Any]]] = []
+    for idx, blk in enumerate(placed_cells_raw or []):
+        orig_bid = str(blk.get("block_id") or f"WB_BLK_{idx + 1}")
+        if orig_bid in highlighted_ids:
+            highlighted_list.append((idx, blk))
+        else:
+            unhighlighted_list.append((idx, blk))
+
+    # Reserve highlighted blocks on check_grid first
+    for idx, blk in highlighted_list:
+        dur_min = _snap_15(blk.get("duration_min") or ((int(blk.get("end_slot", 4)) - int(blk.get("start_slot", 0))) * 15))
+        s_slot = int(blk.get("start_slot", 0))
+        dur_slots = max(1, dur_min // MINUTES_PER_SLOT)
+        if 0 <= s_slot and s_slot + dur_slots <= total_slots:
+            for s in range(s_slot, s_slot + dur_slots):
+                check_grid.grid[s] = f"{check_grid.STATE_BLOCK}:HI_{idx}"
+
+    # Determine which unhighlighted blocks have NO collision and should stay calmly in place
+    preserved_unhi_bids: Set[str] = set()
+    for idx, blk in unhighlighted_list:
+        orig_bid = str(blk.get("block_id") or f"WB_BLK_{idx + 1}")
+        dur_min = _snap_15(blk.get("duration_min") or ((int(blk.get("end_slot", 4)) - int(blk.get("start_slot", 0))) * 15))
+        s_slot = int(blk.get("start_slot", 0))
+        dur_slots = max(1, dur_min // MINUTES_PER_SLOT)
+        if 0 <= s_slot and s_slot + dur_slots <= total_slots and check_grid.is_range_free(s_slot, dur_slots):
+            preserved_unhi_bids.add(orig_bid)
+            check_grid.place_block(s_slot, dur_slots, orig_bid, str(blk.get("title") or orig_bid))
+
     synth_tasks: List[Task] = []
     pinned_models: List[ScheduleBlock] = []
     meta_by_synth_tid: Dict[str, Dict[str, Any]] = {}
+    forced_hi_entries: Dict[str, Dict[str, Any]] = {}
 
     for idx, blk in enumerate(placed_cells_raw or []):
         orig_bid = str(blk.get("block_id") or f"WB_BLK_{idx + 1}")
         synth_tid = f"WBUNIT_{idx + 1}_{re.sub(r'[^A-Za-z0-9_]', '', orig_bid)[:18]}"
         dur_min = _snap_15(blk.get("duration_min") or ((int(blk.get("end_slot", 4)) - int(blk.get("start_slot", 0))) * 15))
-        meta_by_synth_tid[synth_tid] = dict(blk, block_id=orig_bid, duration_min=dur_min)
+        s_slot = int(blk.get("start_slot", 0))
+        e_slot = s_slot + max(1, dur_min // MINUTES_PER_SLOT)
 
+        is_hi = orig_bid in highlighted_ids
+        should_pin = is_hi or (orig_bid in preserved_unhi_bids)
+
+        eff_d_day, eff_d_time, eff_due = (
+            _ensure_deadline_covers_slot(blk, e_slot, week_start_iso)
+            if should_pin
+            else (blk.get("deadline_day"), blk.get("deadline_time") or "23:59", blk.get("due"))
+        )
+        meta_by_synth_tid[synth_tid] = dict(
+            blk,
+            block_id=orig_bid,
+            duration_min=dur_min,
+            deadline_day=eff_d_day,
+            deadline_time=eff_d_time,
+            due=eff_due,
+        )
+
+        # For highlighted/preserved blocks, clear any past-due/stale deadline on synthetic task
+        # so prepare_pinned_blocks and detect_past_due_tasks never reject them.
         synth_tasks.append(
             Task(
                 task_id=synth_tid,
@@ -758,39 +854,46 @@ def _repack_workbench_calendar(
                 category=str(blk.get("category") or "ASSIGNMENT"),
                 priority=int(blk.get("priority") or 3),
                 cognitive_load=int(blk.get("cognitive_load") or 2),
-                deadline_day=blk.get("deadline_day"),
-                deadline_time=blk.get("deadline_time") or "23:59",
-                due=blk.get("due"),
+                deadline_day=None if is_hi else eff_d_day,
+                deadline_time=eff_d_time or "23:59",
+                due=None if is_hi else eff_due,
                 is_splittable=False,
                 buffer_mode="NONE",
                 buffer_multiplier=1.0,
             )
         )
 
-        if orig_bid in highlighted_ids:
-            s_slot = int(blk["start_slot"])
-            e_slot = s_slot + max(1, dur_min // MINUTES_PER_SLOT)
+        if should_pin:
             d_lbl, s_str = slot_to_day_time(s_slot, is_end_time=False)
             _, e_str = slot_to_day_time(e_slot, is_end_time=True)
-            pinned_models.append(
-                ScheduleBlock(
-                    block_id=f"{synth_tid}_P1",
-                    task_id=synth_tid,
-                    title=str(blk.get("title") or orig_bid),
-                    day=d_lbl,
-                    start_time=s_str,
-                    end_time=e_str,
-                    start_slot=s_slot,
-                    end_slot=e_slot,
-                    start_iso=slot_to_iso(s_slot, week_start_iso=week_start_iso),
-                    end_iso=slot_to_iso(e_slot, week_start_iso=week_start_iso),
-                    duration_min=dur_min,
-                    priority=int(blk.get("priority") or 3),
-                    category=str(blk.get("category") or "ASSIGNMENT"),
-                    cognitive_load=int(blk.get("cognitive_load") or 2),
-                    state="PINNED",
-                )
+            pb_model = ScheduleBlock(
+                block_id=f"{synth_tid}_P1",
+                task_id=synth_tid,
+                title=str(blk.get("title") or orig_bid),
+                day=d_lbl,
+                start_time=s_str,
+                end_time=e_str,
+                start_slot=s_slot,
+                end_slot=e_slot,
+                start_iso=slot_to_iso(s_slot, week_start_iso=week_start_iso),
+                end_iso=slot_to_iso(e_slot, week_start_iso=week_start_iso),
+                duration_min=dur_min,
+                priority=int(blk.get("priority") or 3),
+                category=str(blk.get("category") or "ASSIGNMENT"),
+                cognitive_load=int(blk.get("cognitive_load") or 2),
+                state="PINNED",
             )
+            pinned_models.append(pb_model)
+            if is_hi:
+                forced_hi_entries[synth_tid] = {
+                    **pb_model.model_dump(mode="json"),
+                    "block_id": orig_bid,
+                    "task_id": str(blk.get("task_id") or orig_bid),
+                    "deadline_day": eff_d_day,
+                    "deadline_time": eff_d_time or "23:59",
+                    "due": eff_due,
+                    "state": "PINNED",
+                }
 
     clean_prof = profile.model_copy(
         update={"personal_habits": [], "buffer_mode": "HABIT", "estimate_habit": None},
@@ -827,6 +930,14 @@ def _repack_workbench_calendar(
             }
         )
         new_blocks.append(b_dict)
+
+    # Safety net: a highlighted block must NEVER be silently dropped to overflow_tray
+    for synth_tid, hi_entry in forced_hi_entries.items():
+        if synth_tid not in placed_synth_ids:
+            placed_synth_ids.add(synth_tid)
+            new_blocks.append(hi_entry)
+
+    new_blocks.sort(key=lambda b: (int(b.get("start_slot", 0)), str(b.get("block_id", ""))))
 
     overflow_tray: List[Dict[str, Any]] = []
     for synth_tid, orig_meta in meta_by_synth_tid.items():
@@ -898,6 +1009,9 @@ def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
         _, e_hhmm = slot_to_day_time(e_slot, is_end_time=True)
         new_bid = f"{cell.get('task_id') or 'WB'}_{uuid.uuid4().hex[:5].upper()}"
 
+        eff_d_day, eff_d_time, eff_due = _ensure_deadline_covers_slot(
+            cell, e_slot, profile.planning_week_start
+        )
         placed_entry = {
             "block_id": new_bid,
             "task_id": str(cell.get("task_id") or new_bid),
@@ -911,9 +1025,9 @@ def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
             "category": str(cell.get("category") or "ASSIGNMENT"),
             "priority": int(cell.get("priority") or 3),
             "cognitive_load": int(cell.get("cognitive_load") or 2),
-            "deadline_day": cell.get("deadline_day"),
-            "deadline_time": cell.get("deadline_time") or "23:59",
-            "due": cell.get("due"),
+            "deadline_day": eff_d_day,
+            "deadline_time": eff_d_time or "23:59",
+            "due": eff_due,
             "state": "PINNED",
         }
         remaining_tray = [c for c in tray_cells if str(c.get("cell_id")) != item_id]
@@ -958,6 +1072,9 @@ def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
     updated_list: List[Dict[str, Any]] = []
     for b in scheduled_blocks:
         if str(b.get("block_id")) == item_id:
+            eff_d_day, eff_d_time, eff_due = _ensure_deadline_covers_slot(
+                b, e_slot, profile.planning_week_start
+            )
             b_upd = dict(
                 b,
                 day=day_label,
@@ -966,6 +1083,9 @@ def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
                 start_slot=s_slot,
                 end_slot=e_slot,
                 duration_min=dur_min,
+                deadline_day=eff_d_day,
+                deadline_time=eff_d_time or "23:59",
+                due=eff_due,
             )
             updated_list.append(b_upd)
         else:

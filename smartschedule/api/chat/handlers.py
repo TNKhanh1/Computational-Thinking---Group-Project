@@ -64,6 +64,7 @@ from smartschedule.core.task_tracer import (
 )
 from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
 from smartschedule.nlp.chat_brain import (
+    BrainFixedEventSpec,
     BrainTaskSpec,
     ChatBrainPlan,
     get_chat_brain_status,
@@ -303,48 +304,18 @@ def _finalize_solve_and_package(
     placed_for_task = [b for b in out.blocks if mutated_task_id and b.task_id == mutated_task_id]
     mutated_title = next((str(t.get("title") or "") for t in tasks_raw if t.get("task_id") == mutated_task_id), "")
 
-    if edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"):
-        if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
-            u_info = unplaced_by_id[str(mutated_task_id)]
-            title_show = mutated_title or str(u_info.get("title") or "công việc này")
-            reason_show = str(u_info.get("reason") or "không còn đủ khung giờ trống phù hợp").strip()
-            if edge_case.get("type") == "PAST_TIME":
-                reply_vi = (
-                    f"⏰ Chưa thể xếp **{title_show}** lên lịch vì thời gian hoặc hạn chót đã qua ({reason_show}). "
-                    "Bạn hãy dời giờ hoặc xóa bên dưới nhé."
-                )
-            else:
-                partial_txt = (
-                    f" (mới xếp được một phần vào {', '.join(f'{b.start_time}–{b.end_time}' for b in placed_for_task)})"
-                    if placed_for_task
-                    else ""
-                )
-                reply_vi = (
-                    f"⚠️ Chưa thể xếp đủ **{title_show}** lên lịch{partial_txt} vì đang bị kẹt ({reason_show}). "
-                    "Bạn hãy chọn hướng gỡ rối bên dưới nhé."
-                )
+    if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
+        u_info = unplaced_by_id[str(mutated_task_id)]
+        title_show = mutated_title or str(u_info.get("title") or "công việc này")
+        if edge_case and edge_case.get("type") == "PAST_TIME":
+            reply_vi = f"Chưa thể xếp **{title_show}** vì thời gian đã qua."
         else:
-            other_titles = [
-                str(u.get("title") or u.get("task_id") or "Công việc")
-                for u in unplaced_list
-                if str(u.get("task_id") or "") != str(mutated_task_id or "")
-            ]
-            if placed_for_task and other_titles:
-                slots_txt = ", ".join(
-                    f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
-                    for b in placed_for_task
-                )
-                bumped_txt = ", ".join(f"**{t}**" for t in other_titles[:3])
-                reply_vi = (
-                    f"⚠️ Lưu ý: Lịch đang bị kẹt — hiện có {len(other_titles)} việc chưa xếp được ({bumped_txt}). "
-                    f"Tạm thời **{mutated_title or 'công việc mới'}** đang nằm ở {slots_txt}; bạn chọn hướng gỡ rối bên dưới trước khi chốt nhé."
-                )
-            elif unplaced_list:
-                all_unp = ", ".join(f"**{str(u.get('title') or u.get('task_id'))}**" for u in unplaced_list[:3])
-                reply_vi = (
-                    f"⚠️ Lưu ý: Sau khi cập nhật, lịch đang bị kẹt với {len(unplaced_list)} việc chưa xếp được ({all_unp}). "
-                    "Bạn chọn hướng gỡ rối bên dưới nhé."
-                )
+            partial_txt = (
+                f" (mới xếp được một phần vào {', '.join(f'{b.start_time}–{b.end_time}' for b in placed_for_task)})"
+                if placed_for_task
+                else ""
+            )
+            reply_vi = f"Chưa thể xếp đủ **{title_show}**{partial_txt} do thiếu giờ trống."
     elif placed_for_task:
         slots_txt = ", ".join(
             f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
@@ -386,20 +357,12 @@ def _finalize_solve_and_package(
                 if tok not in actual_clock_tokens and tok != mutated_dl_time
             ]
             if hallucinated:
-                reply_vi = f"Đã ghi nhận và lên lịch cho **{mutated_title or 'công việc của bạn'}**."
+                reply_vi = f"Đã xếp **{mutated_title or 'công việc của bạn'}**."
         if slots_txt not in reply_vi:
-            reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
-    elif (
-        mutated_task_id
-        and str(mutated_task_id) in unplaced_by_id
-        and not (edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"))
-    ):
-        u_info = unplaced_by_id[str(mutated_task_id)]
-        reason_show = str(u_info.get("reason") or "chưa tìm thấy khung giờ hợp lệ").strip()
-        reply_vi = f"⚠️ Chưa thể xếp **{mutated_title or 'công việc này'}** lên lịch ({reason_show})."
+            reply_vi = f"{reply_vi} Khung giờ: {slots_txt}."
 
-    if out.summary.hard_constraint_violations > 0 and "vi phạm" not in reply_vi.lower():
-        reply_vi = f"⚠️ Phát hiện {out.summary.hard_constraint_violations} ràng buộc cứng cần kiểm tra. {reply_vi}"
+    if out.summary.hard_constraint_violations > 0 and "trùng" not in reply_vi.lower():
+        reply_vi = f"Có {out.summary.hard_constraint_violations} lịch bị trùng giờ cần kiểm tra. {reply_vi}"
 
     comm_dict = profile.model_dump(mode="json")
 
@@ -438,11 +401,11 @@ def _finalize_solve_and_package(
         "intent": intent,
         "finalized": edge_case is None or edge_case.get("type") not in ("DEADLOCK", "PAST_TIME"),
         "finalized_message_vi": (
-            "⚠️ Lịch trình đang bị kẹt — hãy chọn một hướng gỡ rối bên dưới."
+            "Lịch đang thiếu giờ trống."
             if edge_case and edge_case.get("type") == "DEADLOCK"
-            else "⏰ Một số công việc có thời gian đã qua nên chưa thể xếp."
+            else "Một số việc có thời gian đã qua."
             if edge_case and edge_case.get("type") == "PAST_TIME"
-            else "✅ Đã hoàn tất và chốt lịch trình mới!"
+            else "Đã cập nhật lịch trình."
         ),
         "reply_vi": reply_vi,
         "thinking_summary": thinking_summary,
@@ -525,13 +488,13 @@ def _build_past_time_clarification(
 
     if has_explicit_window and start_time and end_time:
         reply_vi = (
-            f"⏰ Không thể đặt lịch **{title}** vì khung giờ **{start_time} – {end_time} {day_vi}** "
-            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn muốn dời sang khung giờ khác không?"
+            f"Không thể đặt **{title}** vào **{start_time}–{end_time} {day_vi}** "
+            f"vì giờ này đã qua (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn giờ khác nhé:"
         )
     else:
         reply_vi = (
-            f"⏰ Không thể đặt lịch **{title}** vì hạn chót **{deadline_time or '23:59'} {day_vi}** "
-            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn thời điểm ở tương lai nhé:"
+            f"Không thể đặt **{title}** vì hạn chót **{deadline_time or '23:59'} {day_vi}** "
+            f"đã qua (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn thời điểm khác nhé:"
         )
 
     chips: List[Dict[str, Any]] = []
@@ -608,10 +571,8 @@ def _maybe_offline_smalltalk_reply(
         "status": "ANSWERED",
         "intent": "QUERY_SCHEDULE",
         "reply_vi": (
-            "Chào bạn! Mình là trợ lý xếp lịch **SmartSchedule**. "
-            "Bạn có thể nhắn tự nhiên việc cần làm kèm giờ hoặc hạn chót (VD: *\"Tập gym 1 tiếng tối nay\"*, "
-            "*\"Hôm nay có lịch gì?\"*), hoặc vào **⚙️ Cài đặt → AI Chatbot (Gemini)** dán `GEMINI_API_KEY` miễn phí "
-            "để mình hiểu câu tự do và ngữ cảnh hội thoại thông minh hơn nhiều nhé."
+            "Chào bạn! Nhắn việc cần làm kèm giờ hoặc hạn chót để mình xếp lịch nhé "
+            "(VD: *\"Tập gym 1 tiếng tối nay\"*, *\"Hôm nay có lịch gì?\"*)."
         ),
         "pending_draft": None,
         "missing_fields": [],
@@ -629,17 +590,96 @@ def _maybe_offline_smalltalk_reply(
 
 
 _FAST_PATH_PURE_DURATION_RE = re.compile(
-    r"^\s*(?:⏱\s*)?(?:khoang\s*|tam\s*|chung\s*|mat\s*)?\d+(?:[.,]\d+)?\s*"
-    r"(?:phut|p|mins?|minutes?|m|tieng|gio|hours?|h)(?:\s*ruoi|\s*\d+\s*(?:phut|p)?)?\s*$",
+    r"^\s*(?:⏱\s*)?"
+    r"(?:(?:thoi\s*gian|thoi\s*luong|hoc|lam|dai|keo\s*dai)(?:\s+(?:la|trong|khoang|tam|chung|khoang\s*tam))?\s+|"
+    r"(?:khoang|tam|chung|mat|la)\s+)?"
+    r"(?:\d+(?:[.,]\d+)?\s*(?:phut|p|mins?|minutes?|m|tieng|gio|hours?|h)(?:\s*ruoi|\s*\d+\s*(?:phut|p)?)?|"
+    r"nua\s*(?:tieng|gio))"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 _FAST_PATH_PURE_RANGE_RE = re.compile(
     r"^\s*(?:tu\s*|from\s*)?\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)?"
     r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*(?:-|–|—|\bden\b|\btoi\b|\bto\b)\s*"
     r"\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)"
-    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*$",
+    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
+_FAST_PATH_END_TIME_RE = re.compile(
+    r"^\s*(?:den|toi|ket\s*thuc(?:\s+luc)?|het(?:\s+luc)?)\s*(\d{1,2})\s*(?::|h|g)?\s*(\d{1,2})?"
+    r"\s*(sang|trua|chieu|toi|dem|am|pm)?"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _extract_fast_path_end_clock(clean_norm: str) -> Optional[str]:
+    m = _FAST_PATH_END_TIME_RE.match(clean_norm)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2)) if m.group(2) is not None else 0
+    mer = str(m.group(3) or "").lower()
+    if mer in ("chieu", "toi", "dem", "pm") and 1 <= hh < 12:
+        hh += 12
+    elif mer in ("sang", "am") and hh == 12:
+        hh = 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return f"{hh:02d}:{mm:02d}"
+
+
+def _resolve_fast_path_window(
+    *,
+    clean_norm: str,
+    norm_prompt: str,
+    existing_start: Optional[str],
+) -> Optional[Tuple[Optional[str], Optional[str], int]]:
+    """
+    Resolve `(start_time, end_time, duration_min)` for short follow-ups (pure range, end-clock, or duration).
+    Returns `None` if input is not a pure follow-up or overflows midnight.
+    """
+    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
+    if is_pure_range:
+        s_t, e_t = _extract_time_range(clean_norm)
+        if not (s_t and e_t):
+            return None
+        sh, sm = map(int, s_t.split(":"))
+        eh, em = map(int, e_t.split(":"))
+        if (eh * 60 + em) <= (sh * 60 + sm):
+            return None
+        return s_t, e_t, max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
+
+    start_clean = str(existing_start or "").strip()
+    has_start = bool(re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", start_clean))
+    end_clock = _extract_fast_path_end_clock(clean_norm) if has_start else None
+    if end_clock and has_start:
+        sh, sm = map(int, start_clean.split(":"))
+        eh, em = map(int, end_clock.split(":"))
+        if (eh * 60 + em) <= (sh * 60 + sm):
+            return None
+        return f"{sh:02d}:{sm:02d}", end_clock, max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
+
+    is_pure_dur = bool(_FAST_PATH_PURE_DURATION_RE.match(norm_prompt) or _FAST_PATH_PURE_DURATION_RE.match(clean_norm))
+    if not is_pure_dur:
+        return None
+    if "nua tieng" in clean_norm or "nua gio" in clean_norm:
+        dur_min, dur_inf = 30, False
+    else:
+        dur_min, dur_inf = _extract_flexible_duration_min(clean_norm)
+    if dur_inf or not dur_min or dur_min <= 0:
+        return None
+    rounded_dur = max(15, round_up_to_15(int(dur_min)))
+    if has_start:
+        sh, sm = map(int, start_clean.split(":"))
+        start_min = sh * 60 + sm
+        end_min = start_min + rounded_dur
+        if end_min >= 1440:
+            return None
+        end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
+        return f"{sh:02d}:{sm:02d}", end_hhmm, rounded_dur
+    return None, None, rounded_dur
 
 
 def _try_fast_path_draft_completion(
@@ -661,72 +701,80 @@ def _try_fast_path_draft_completion(
     payload: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """
-    Chốt 7 / Lỗi 5: Complete an `LLM_FOLLOWUP` clarification draft with 0 LLM calls
-    ONLY when the user enters a pure duration (`'1 tiếng'`) or pure clock range (`'19:00-20:30'`).
+    Chốt 7 / Lỗi 5: Complete an `LLM_FOLLOWUP` clarification draft (task OR recurring fixed event)
+    with 0 LLM calls when the user replies with a short duration, end clock, or range.
     """
     if not isinstance(pending_draft, dict) or pending_draft.get("intent") != "LLM_FOLLOWUP":
         return None
-    partial = pending_draft.get("partial_task")
-    if not isinstance(partial, dict) or not partial.get("title"):
-        return None
 
     clean_norm = re.sub(r"^[^\w\d]+", "", norm_prompt).strip()
-    is_pure_dur = bool(_FAST_PATH_PURE_DURATION_RE.match(norm_prompt) or _FAST_PATH_PURE_DURATION_RE.match(clean_norm))
-    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
-    if not (is_pure_dur or is_pure_range):
-        return None
-
-    task_data = dict(partial)
     exec_payload = dict(payload)
-    if is_pure_range:
-        s_t, e_t = _extract_time_range(clean_norm)
-        if not (s_t and e_t):
+
+    partial_fe = pending_draft.get("partial_fixed_event")
+    if isinstance(partial_fe, dict) and partial_fe.get("title"):
+        resolved_fe = _resolve_fast_path_window(
+            clean_norm=clean_norm,
+            norm_prompt=norm_prompt,
+            existing_start=partial_fe.get("start_time"),
+        )
+        if resolved_fe is None or not resolved_fe[0] or not resolved_fe[1]:
             return None
-        task_data["start_time"] = s_t
-        task_data["end_time"] = e_t
-        task_data["deadline_time"] = e_t
-        sh, sm = map(int, s_t.split(":"))
-        eh, em = map(int, e_t.split(":"))
-        if (eh * 60 + em) <= (sh * 60 + sm):
+        s_fe, e_fe, _ = resolved_fe
+        fe_days = partial_fe.get("day_of_week") or ["ALL"]
+        if isinstance(fe_days, str):
+            fe_days = [fe_days]
+        try:
+            fe_spec = BrainFixedEventSpec(
+                title=str(partial_fe["title"]).strip(),
+                day_of_week=list(fe_days),
+                start_time=s_fe,
+                end_time=e_fe,
+                category=str(partial_fe.get("category") or "ACADEMIC_CLASS"),
+            )
+        except Exception:
             return None
-        task_data["duration_min"] = max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
-        # Ensure executor sees explicit range so DEF-1 preserves chip selection
-        exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
+        exec_payload["prompt"] = f"{fe_spec.title} từ {s_fe} đến {e_fe}"
+        plan = ChatBrainPlan(
+            action="ADD_FIXED_EVENT",
+            reply_vi=f"Đã thêm lịch cố định **{fe_spec.title}** ({s_fe}–{e_fe}).",
+            fixed_event_to_add=fe_spec,
+            thinking_summary_vi="Hoàn tất lịch lặp từ câu trả lời ngắn (0 API call).",
+        )
     else:
-        dur_min, dur_inf = _extract_flexible_duration_min(clean_norm)
-        if dur_inf or not dur_min or dur_min <= 0:
+        partial = pending_draft.get("partial_task")
+        if not isinstance(partial, dict) or not partial.get("title"):
             return None
-        rounded_dur = max(15, round_up_to_15(int(dur_min)))
-        task_data["duration_min"] = rounded_dur
-        existing_start = str(partial.get("start_time") or "").strip()
-        if re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", existing_start):
-            sh, sm = map(int, existing_start.split(":"))
-            start_min = sh * 60 + sm
-            end_min = min(23 * 60 + 59, start_min + rounded_dur)
-            if end_min > start_min:
-                end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
-                task_data["start_time"] = f"{sh:02d}:{sm:02d}"
-                task_data["end_time"] = end_hhmm
-                task_data["deadline_time"] = end_hhmm
-                exec_payload["prompt"] = f"{partial['title']} từ {task_data['start_time']} đến {end_hhmm}"
-            else:
-                task_data["start_time"] = None
-                task_data["end_time"] = None
+        resolved_t = _resolve_fast_path_window(
+            clean_norm=clean_norm,
+            norm_prompt=norm_prompt,
+            existing_start=partial.get("start_time") or partial.get("start_after_time"),
+        )
+        if resolved_t is None:
+            return None
+        s_t, e_t, dur_t = resolved_t
+        task_data = dict(partial)
+        task_data["duration_min"] = dur_t
+        if s_t and e_t:
+            task_data["start_time"] = s_t
+            task_data["end_time"] = e_t
+            task_data["deadline_time"] = e_t
+            exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
         else:
             task_data["start_time"] = None
             task_data["end_time"] = None
 
-    try:
-        spec = BrainTaskSpec.model_validate(task_data)
-    except Exception:
-        return None
+        try:
+            spec = BrainTaskSpec.model_validate(task_data)
+        except Exception:
+            return None
 
-    plan = ChatBrainPlan(
-        action="ADD_TASKS",
-        reply_vi=f"Đã lên lịch **{spec.title}** ({spec.duration_min} phút).",
-        tasks_to_add=[spec],
-        thinking_summary_vi="Hoàn tất bản nháp từ câu trả lời ngắn (0 API call).",
-    )
+        plan = ChatBrainPlan(
+            action="ADD_TASKS",
+            reply_vi=f"Đã lên lịch **{spec.title}** ({spec.duration_min} phút).",
+            tasks_to_add=[spec],
+            thinking_summary_vi="Hoàn tất bản nháp từ câu trả lời ngắn (0 API call).",
+        )
+
     dis_fn = (
         (lambda d: _normalize_delegated_response(_m5_disruption_turn(d), algorithm))
         if _m5_disruption_turn is not None
@@ -820,7 +868,7 @@ def _process_chat_turn_impl(
         return {
             "status": "CANCELLED",
             "intent": "CANCELLED",
-            "reply_vi": "Đã hủy thao tác đang dở. Bạn có thể nhập yêu cầu mới bất cứ lúc nào.",
+            "reply_vi": "Đã hủy.",
             "pending_draft": None,
             "missing_fields": [],
             "quick_chips": [],
@@ -1056,6 +1104,8 @@ def _process_chat_turn_impl(
             attachment_digest=attachment_digest_for_llm,
             workspace_id=workspace_id,
             pinned_raw=pinned_raw,
+            last_task_id=last_task_id,
+            completed_blocks=completed_blocks,
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
@@ -1378,10 +1428,7 @@ def _process_chat_turn_impl(
             auto_save=auto_save,
             mutated_task_id=target_id,
             context_note_vi=context_note,
-            reply_vi=(
-                f"Đã cập nhật hạn chót mới cho **{mutated_task['title']}** sang **{dl_time_str} {dl_vi}**. "
-                f"{rem_info['explanation_vi']}"
-            ),
+            reply_vi=f"Đã đổi hạn chót **{mutated_task['title']}** sang **{dl_time_str} {dl_vi}**.",
             remaining_estimation=rem_info,
             traced_task={
                 "task_id": target_id,

@@ -46,8 +46,10 @@ from smartschedule.core.utils import (
     SLOTS_PER_DAY,
     SLOTS_PER_WEEK,
     day_time_to_slot,
+    is_slot_span_on_avoided_days,
     iso_to_slot,
     minutes_to_slots,
+    resolve_avoid_day_rules,
     round_up_to_15,
     slot_to_day_time,
     slot_to_iso,
@@ -725,8 +727,24 @@ class BaseScheduler(ABC):
                 continue
 
             max_end = chunk_max_ends[idx]
-            candidates = self.find_valid_start_slots(grid, ch.duration_slots, current_min_start, max_end)
+            raw_candidates = self.find_valid_start_slots(grid, ch.duration_slots, current_min_start, max_end)
+            avoid_days_list = list(getattr(task, "avoid_days", None) or [])
+            excl_weekdays, excl_exact = resolve_avoid_day_rules(avoid_days_list)
+            if excl_weekdays or excl_exact:
+                candidates = [
+                    s
+                    for s in raw_candidates
+                    if not is_slot_span_on_avoided_days(s, ch.duration_slots, excl_weekdays, excl_exact)
+                ]
+            else:
+                candidates = raw_candidates
             if not candidates:
+                if raw_candidates and (excl_weekdays or excl_exact):
+                    failed_reason = (
+                        f"Không còn khung giờ trống ngoài các ngày đã tránh ({', '.join(avoid_days_list)})."
+                    )
+                    fail_code = "AVOID_DAYS_CONFLICT"
+                    break
                 avail_slots = grid.count_free_slots_in_range(start_from=current_min_start, up_to=max_end)
                 if avail_slots < ch.duration_slots:
                     failed_reason = (
@@ -741,9 +759,10 @@ class BaseScheduler(ABC):
                 break
 
             energy_prof = profile.get_energy_profile()
+            cand_set = set(candidates)
             if best_fit:
                 free_ivs = grid.get_free_intervals(start_from=current_min_start, up_to=max_end)
-                valid_ivs = [(ivs, ivl) for ivs, ivl in free_ivs if ivl >= ch.duration_slots]
+                valid_ivs = [(ivs, ivl) for ivs, ivl in free_ivs if ivl >= ch.duration_slots and ivs in cand_set]
                 if not valid_ivs:
                     chosen_start = candidates[0]
                     avg_energy = energy_prof.level_for_slot(chosen_start)
@@ -751,7 +770,8 @@ class BaseScheduler(ABC):
                     iv_for_start: Dict[int, int] = {}
                     for ivs, ivl in valid_ivs:
                         for pos in range(ivs, ivs + ivl - ch.duration_slots + 1):
-                            iv_for_start[pos] = ivl
+                            if pos in cand_set:
+                                iv_for_start[pos] = ivl
                     scored = [
                         (
                             self.score_candidate_slot(grid, ch, s, profile, placed_blocks)[0]

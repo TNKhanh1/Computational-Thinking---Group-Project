@@ -24,9 +24,10 @@ _SCHEDULING_RE = re.compile(
     # note: "thi" (= thì), "tieng anh", "ngu phap" are excluded on purpose (accent folding collisions)
     r"phut|tieng(?!\s*(?:anh|viet|phap|nhat|han|trung|duc|nga))|gio|\d{1,2}\s*h(?:\d{2})?|\d{1,2}:\d{2}|"
     r"thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|"
-    r"chu\s*nhat|hom\s*nay|ngay\s*mai|toi\s*nay|sang\s*mai|chieu\s*nay|tuan|ranh|nhac|hoan\s*thanh|"
+    r"chu\s*nhat|hom\s*nay|ngay\s*mai|toi\s*nay|sang\s*mai|chieu\s*nay|chieu\s*mai|toi\s*mai|ngay\s*kia|cuoi\s*tuan|tuan|ranh|nhac|hoan\s*thanh|"
     r"xong|xoa|huy|doi|chuyen|uu\s*tien|ngu(?!\s*(?:phap|van|am))|an\s*(?:trua|toi|sang)|on\s*(?:tap|thi|bai)|"
     r"lam\s*bai|bai\s*tap|do\s*an|du\s*an|lab|kiem\s*tra|lich\s*thi|thi\s*(?:cuoi|giua)\s*ky|hop|gym|"
+    r"bao\s*cao|thuyet\s*trinh|slide|di\s*boi|chay\s*bo|tap\s*the\s*duc|chia\s*nho|tranh\s*buoi|dung\s*xep|bo\s*khoa|dot\s*xuat|ket\s*viec|can\s*lam|"
     r"thoi\s*quen|nhip\s*sinh\s*hoc|nang\s*luong|"
     r"ke\s*hoach|plan|schedule)\b",
     re.IGNORECASE,
@@ -70,9 +71,8 @@ _REPLY_MARKERS_RE = re.compile(
 )
 
 OUT_OF_SCOPE_REPLY_VI = (
-    "Mình là trợ lý xếp lịch **SmartSchedule** nên chỉ hỗ trợ thêm, sắp xếp, dời, xóa công việc và xem lịch — "
-    "mình không giải bài tập, viết code hay trả lời kiến thức chung. "
-    "Nếu đây là bài bạn cần làm, hãy nhắn kiểu *\"Làm bài tập Toán 1 tiếng trước Thứ 5\"* để mình xếp vào lịch nhé."
+    "Mình chỉ hỗ trợ sắp xếp và xem lịch. "
+    "Nếu đây là việc cần làm, bạn nhắn kèm thời lượng hoặc hạn chót nhé (VD: *\"Làm bài tập Toán 1 tiếng trước Thứ 5\"*)."
 )
 OUT_OF_SCOPE_CHIPS: List[Dict[str, str]] = [
     {"label": "📅 Hôm nay có lịch gì?", "prompt": "Hôm nay có lịch gì?"},

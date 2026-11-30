@@ -95,23 +95,23 @@ def _json_contract_instruction() -> str:
     schema = json.dumps(ChatBrainPlan.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
     return (
         "\n\nOUTPUT FORMAT: respond with exactly ONE json object (no markdown, no prose) that validates "
-        f"against this JSON Schema:\n{schema}"
+        "against this JSON Schema. Emit `thinking_summary_vi` FIRST (1-2 short Vietnamese sentences reasoning about "
+        "intent, target task/date, and constraints) before `action`, and use exact enum strings:\n"
+        f"{schema}"
     )
 
 
 def _classify_http_failure(provider: str, status: Optional[int], body_txt: str, exc: Optional[Exception]) -> Tuple[str, str]:
-    label = (_PRESETS.get(provider) or {}).get("label", provider)
-    key_env = (_PRESETS.get(provider) or {}).get("key_env", "API_KEY")
     low = str(body_txt or exc or "").lower()
     if status in (401, 403):
-        return "INVALID_API_KEY", f"🔑 {key_env} ({label}) không hợp lệ hoặc đã bị thu hồi."
+        return "INVALID_API_KEY", "API key không hợp lệ."
     if status == 402 or "insufficient balance" in low:
-        return "QUOTA_EXCEEDED", f"⏳ Tài khoản {label} đã hết số dư (402). Đang tạm chạy chế độ Offline Regex."
+        return "QUOTA_EXCEEDED", "Hệ thống quá tải."
     if status == 429 or "rate limit" in low:
-        return "QUOTA_EXCEEDED", f"⏳ {label} đang giới hạn tần suất (429). Đang tạm chạy chế độ Offline Regex."
+        return "QUOTA_EXCEEDED", "Hệ thống quá tải."
     if (status is not None and status >= 500) or "timeout" in low or "timed out" in low:
-        return "MODEL_BUSY", f"⏳ {label} đang quá tải hoặc phản hồi chậm. Đang tạm chạy chế độ Offline Regex."
-    return "API_ERROR", f"⚠️ Không gọi được {label} (lỗi mạng hoặc dịch vụ). Đang tạm chạy chế độ Offline Regex."
+        return "MODEL_BUSY", "Hệ thống quá tải."
+    return "API_ERROR", "Hệ thống quá tải."
 
 
 def plan_with_openai_compatible(
@@ -202,7 +202,7 @@ def plan_with_openai_compatible(
         if plan is None:
             if error_out is not None:
                 error_out["code"] = "API_ERROR"
-                error_out["message_vi"] = "⚠️ Phản hồi LLM dự phòng không đúng định dạng JSON. Đang tạm dùng Offline Regex."
+                error_out["message_vi"] = "Hệ thống quá tải."
             return None
 
         meta = {

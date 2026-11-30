@@ -519,10 +519,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       }
     }
 
+    const scheduleMutated = res.status === "APPLIED" || isAutoApplied;
     const defaultPostActions =
-      Array.isArray(res.post_actions) && res.post_actions.length
+      scheduleMutated && Array.isArray(res.post_actions) && res.post_actions.length
         ? res.post_actions
-        : [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }];
+        : scheduleMutated
+          ? [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }]
+          : [];
 
     const attachedBundle = isProposedOptions
       ? res.proposal_bundle
@@ -533,17 +536,35 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       attachedBundle._baseRevision = state.scheduleRevision;
     }
 
+    const unplacedNow = (state.currentSchedule?.unplaced_tasks || []);
+    const mutatedFailed = Boolean(
+      res.mutated_task_id && unplacedNow.some((u) => String(u.task_id || "") === String(res.mutated_task_id))
+    );
+    let unplacedNote = "";
+    if (unplacedNow.length === 0) {
+      state._turnsSinceUnplacedNote = 0;
+    } else if (mutatedFailed) {
+      state._turnsSinceUnplacedNote = 0;
+    } else {
+      state._turnsSinceUnplacedNote = (state._turnsSinceUnplacedNote || 0) + 1;
+      if (state._turnsSinceUnplacedNote >= 3) {
+        state._turnsSinceUnplacedNote = 0;
+        unplacedNote = "Lưu ý: Có một số việc chưa thể xếp được. Vui lòng giải quyết.";
+      }
+    }
+
     targetStream.push({
       id: `a_${Date.now()}`,
       role: "assistant",
-      text: res.reply_vi || "Đã cập nhật lịch trình của bạn.",
+      text: res.reply_vi || "Đã cập nhật lịch trình.",
       quickChips: res.quick_chips || [],
       postActions: defaultPostActions,
       proposalBundle: attachedBundle,
-      edgeCase: res.edge_case || null,
+      edgeCase: null,
+      unplacedNote,
       remainingEstimation: res.remaining_estimation || null,
       thinkingSummary: res.thinking_summary || null,
-      finalizedMessage: state.activeView === "calendar" && (res.status === "APPLIED" || isAutoApplied) ? res.finalized_message_vi : "",
+      finalizedMessage: "",
       tracedTaskId: res.traced_task?.task_id || res.mutated_task_id || null,
       conflict: res.conflict || null,
       attachmentDigest: res.attachment_digest || null,
@@ -567,10 +588,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
         localStorage.removeItem("smartschedule_gemini_key");
       }
       renderGeminiKeyStatusBadge();
-      showToast(
-        res.chat_engine.error_vi,
-        isInvalidKey ? "danger" : "warn"
-      );
+      if (isInvalidKey) {
+        showToast("API key không hợp lệ.", "danger");
+      }
     } else if (res.chat_engine?.mode === "gemini" || res.chat_engine?.mode === "deepseek") {
       const modeProvider = res.chat_engine.provider || res.chat_engine.mode;
       state.chatBrainStatus = {
@@ -583,9 +603,6 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
         error_vi: null,
       };
       renderGeminiKeyStatusBadge();
-    }
-    if (isAutoApplied) {
-      showToast(res.finalized_message_vi || "⚡ Đã tự động áp dụng lịch trình tối ưu!", "ok", { onUndo: handleUndo });
     }
     if (res.status === "APPLIED" && res.intent === "COMPLETE_TASK") {
       const doneTid =
@@ -1021,6 +1038,19 @@ async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
       state: hiIds.has(b.block_id) ? "PINNED" : "ACCEPTED",
     }));
     state.pinnedBlocks = nextBlocks.filter((b) => hiIds.has(b.block_id));
+
+    // Sync any extended deadline from the moved block into state.tasks so future solves never drop the pin
+    const movedOut = nextBlocks.find((b) => b.block_id === blockId);
+    if (movedOut && movedOut.due) {
+      const taskObj = (state.tasks || []).find((t) => t.task_id === movedOut.task_id);
+      if (taskObj && (!taskObj.due || String(movedOut.due) > String(taskObj.due))) {
+        taskObj.due = movedOut.due;
+        taskObj.deadline_day = null;
+      }
+    }
+    if (targetDay >= 7 && Number(state.commitments?.horizon_days || 7) < 14) {
+      state.commitments.horizon_days = 14;
+    }
 
     const nextSched = {
       ...(state.currentSchedule || {}),

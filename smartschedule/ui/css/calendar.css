@@ -400,7 +400,9 @@
 
 /* Tasks whose deadline is before the planning week (after navigating forward): informational, not an error */
 .past-due-strip { border-color: var(--st-info-border); }
-.past-due-strip.is-collapsed { padding: 8px 14px; gap: 0; }
+.unplaced-collapsible-strip { border-color: var(--st-danger-border); }
+.past-due-strip.is-collapsed,
+.unplaced-collapsible-strip.is-collapsed { padding: 8px 14px; gap: 0; }
 .past-due-toggle {
   width: 100%;
   display: flex;
@@ -426,7 +428,8 @@
   color: var(--p-muted);
   transition: transform var(--t-fast) var(--ease-out);
 }
-.past-due-strip:not(.is-collapsed) .past-due-chevron { transform: rotate(90deg); }
+.past-due-strip:not(.is-collapsed) .past-due-chevron,
+.unplaced-collapsible-strip:not(.is-collapsed) .past-due-chevron { transform: rotate(90deg); }
 .past-due-body {
   display: flex;
   flex-direction: column;
