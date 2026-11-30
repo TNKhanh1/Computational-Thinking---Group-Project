@@ -165,6 +165,18 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
 
+  decomposeAttachment: (payload) =>
+    request("/api/attachments/decompose", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  commitAttachmentSubtasks: (payload) =>
+    request("/api/attachments/commit-subtasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   initRealWeek: (payload) =>
     request("/api/workspace/init-real-week", {
       method: "POST",

@@ -52,8 +52,10 @@ from smartschedule.nlp.chat_brain import (
     save_gemini_api_key_to_env,
     verify_gemini_api_key,
 )
+from smartschedule.nlp.doc_attachment_parser import decompose_attachment_to_tasks
 from smartschedule.nlp.llm_rate_guard import get_rate_guard
-from smartschedule.nlp.parser_controller import parse_natural_language_task
+from smartschedule.nlp.parser_controller import WEEKDAYS, parse_natural_language_task
+from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
 from smartschedule.core.solvers.local_repair import LocalRepairEngine
 from smartschedule.core.storage import (
     append_completion_log,
@@ -856,6 +858,166 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
 def api_chat_status():
     """Return active AI engine status (Gemini LLM vs offline deterministic fallback)."""
     return get_chat_brain_status()
+
+
+@app.post("/api/attachments/decompose")
+def api_attachments_decompose(payload: Dict[str, Any] = Body(...)):
+    """Read & decompose `.pdf`, `.md`, or `.txt` attachment into editable subtasks (`$0` / 1-call Gemini)."""
+    filename = str(payload.get("filename") or "attachment.txt")
+    content = payload.get("content")
+    if content is None:
+        raise HTTPException(status_code=400, detail="Missing attachment content.")
+    prompt_hint = str(payload.get("prompt_hint") or "")
+    key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    try:
+        return decompose_attachment_to_tasks(
+            filename,
+            content,
+            prompt_hint=prompt_hint,
+            api_key_override=key_ov,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/attachments/commit-subtasks")
+def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = Body(...)):
+    """Convert approved attachment checklist items into DAG-linked tasks & solve schedule."""
+    raw_subtasks = [s for s in (payload.get("subtasks") or []) if isinstance(s, dict) and s.get("checked", True)]
+    if not raw_subtasks:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 bước công việc để xếp lịch.")
+
+    ws_id = resolve_workspace_id(request, str(payload.get("workspace_id") or "default"))
+    saved_rec = load_workspace_state(workspace_id=ws_id)
+    saved_state = (saved_rec.get("state") or {}) if isinstance(saved_rec, dict) else {}
+
+    comm_dict = dict(payload.get("commitments") or saved_state.get("commitments") or {})
+    comm_dict.setdefault("student_id", "STUDENT_01")
+    comm_dict.setdefault("planning_week_start", "2026-11-02T00:00:00+07:00")
+    comm_dict.setdefault("now", "2026-11-02T08:00:00+07:00")
+
+    tasks_list: List[Dict[str, Any]] = [
+        dict(t)
+        for t in (payload.get("tasks") if isinstance(payload.get("tasks"), list) else (saved_state.get("tasks") or []))
+        if isinstance(t, dict)
+    ]
+    pinned_raw: List[Dict[str, Any]] = [
+        dict(pb)
+        for pb in (
+            payload.get("pinned_blocks")
+            if isinstance(payload.get("pinned_blocks"), list)
+            else (saved_state.get("pinnedBlocks") or [])
+        )
+        if isinstance(pb, dict)
+    ]
+
+    dl_date_str = str(payload.get("deadline_date") or "").strip() or None
+    dl_time_str = str(payload.get("deadline_time") or "23:59").strip() or "23:59"
+    dl_day_label: Optional[str] = None
+    due_iso: Optional[str] = None
+
+    if dl_date_str:
+        try:
+            ws_dt = parse_iso_datetime(str(comm_dict.get("planning_week_start")))
+            dl_dt = parse_iso_datetime(f"{dl_date_str}T{dl_time_str}:00+07:00")
+            day_offset = (dl_dt.date() - ws_dt.date()).days
+            if 0 <= day_offset < 7:
+                dl_day_label = WEEKDAYS[day_offset]
+            elif 7 <= day_offset < 14:
+                dl_day_label = f"Next {WEEKDAYS[day_offset - 7]}"
+                comm_dict["horizon_days"] = 14
+            due_iso = f"{dl_date_str}T{dl_time_str}:00+07:00"
+        except Exception:
+            due_iso = None
+
+    doc_title = str(payload.get("doc_title") or "").strip()
+    existing_ids = {str(t.get("task_id") or "") for t in tasks_list}
+    created_ids: List[str] = []
+    default_prio = max(1, min(5, int(payload.get("suggested_priority") or 4)))
+
+    for idx, st in enumerate(raw_subtasks):
+        tid = f"DOC_{uuid.uuid4().hex[:5].upper()}"
+        while tid in existing_ids:
+            tid = f"DOC_{uuid.uuid4().hex[:5].upper()}"
+        existing_ids.add(tid)
+
+        step_title = str(st.get("title") or f"Bước {idx + 1}").strip()
+        if doc_title and doc_title.lower() not in step_title.lower() and len(doc_title) <= 32:
+            full_title = f"{doc_title} · {step_title}"
+        else:
+            full_title = step_title
+
+        dur = max(15, min(240, round_up_to_15(int(st.get("estimated_min") or 60))))
+        load = max(1, min(3, int(st.get("cognitive_load") or 2)))
+        deps = [created_ids[-1]] if (created_ids and st.get("depends_on_prev")) else []
+
+        tasks_list.append(
+            {
+                "task_id": tid,
+                "title": full_title[:120],
+                "duration_min": dur,
+                "category": str(st.get("category") or ("CODING" if load == 3 else "ASSIGNMENT")),
+                "priority": default_prio,
+                "cognitive_load": load,
+                "deadline_day": dl_day_label,
+                "deadline_time": dl_time_str if dl_day_label else None,
+                "due": due_iso,
+                "is_splittable": dur >= 90,
+                "depends_on": deps,
+                "buffer_mode": str(comm_dict.get("buffer_mode") or "COGNITIVE_LOAD"),
+            }
+        )
+        created_ids.append(tid)
+
+    profile = CommitmentsProfile.model_validate(comm_dict)
+    task_models = [Task.model_validate(t) for t in tasks_list]
+    pinned_models = [ScheduleBlock.model_validate(pb) for pb in pinned_raw]
+    algo = str(payload.get("algorithm") or "SCORED_GREEDY")
+    eff_algo = algo if algo in ScheduleController.SOLVER_REGISTRY else "SCORED_GREEDY"
+
+    out, _ = ScheduleController.solve_schedule(
+        profile=profile,
+        tasks=task_models,
+        algorithm=eff_algo,
+        pinned_blocks=pinned_models,
+    )
+    if eff_algo == "SCORED_GREEDY" and out.summary.tasks_unplaced > 0 and "HYBRID_ALNS" in ScheduleController.SOLVER_REGISTRY:
+        alns_out, _ = ScheduleController.solve_schedule(
+            profile=profile,
+            tasks=task_models,
+            algorithm="HYBRID_ALNS",
+            pinned_blocks=pinned_models,
+        )
+        if alns_out.summary.tasks_unplaced < out.summary.tasks_unplaced:
+            out = alns_out
+            eff_algo = "HYBRID_ALNS"
+
+    sched_dict = _enrich_response(out, profile, task_models, pinned_models)
+    prof_dump = profile.model_dump(mode="json")
+
+    if bool(payload.get("auto_save", True)):
+        next_state = dict(saved_state)
+        next_state.update(
+            {
+                "commitments": prof_dump,
+                "tasks": tasks_list,
+                "pinnedBlocks": pinned_raw,
+                "currentSchedule": sched_dict,
+            }
+        )
+        save_workspace_state(next_state, workspace_id=ws_id)
+
+    return {
+        "ok": True,
+        "added_count": len(created_ids),
+        "created_task_ids": created_ids,
+        "updated_commitments": prof_dump,
+        "updated_tasks": tasks_list,
+        "updated_pinned_blocks": pinned_raw,
+        "schedule": sched_dict,
+    }
 
 
 @app.post("/api/chat/config")
