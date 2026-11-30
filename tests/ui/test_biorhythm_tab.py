@@ -20,7 +20,7 @@ def test_biorhythm_tab_markup_and_invariants():
     assert '<div class="view-panel active" id="viewChat"' in html
     assert "Nền năng lượng sinh học" not in html
     assert 'id="btnOpenQuickAddTask"' in html
-    assert 'id="btnOpenInputModal"' in html
+    assert 'id="btnOpenInputModal"' not in html
 
     js_res = client.get("/js/render-biorhythm.js")
     assert js_res.status_code == 200
