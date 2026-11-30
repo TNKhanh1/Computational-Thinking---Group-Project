@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from smartschedule.core.models import Task
+from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
 
 try:
     from dotenv import load_dotenv
@@ -863,15 +864,26 @@ class GeminiNLParser:
         if genai is None or genai_types is None:
             raise RuntimeError("google-genai package is not installed.")
         self.client = _get_gemini_client(api_key)
+        self._fp = key_fingerprint(
+            "vertex" if os.getenv("GEMINI_USE_VERTEX", "").strip() == "1" else "gemini",
+            api_key,
+        )
         configured = os.getenv("GEMINI_MODEL", "").strip()
+        rate_guard = get_rate_guard()
+        cached_models = rate_guard.get_cached_models(self._fp)
         ordered: List[str] = []
-        raw_list = ([configured] if configured else []) + list(model_candidates or DEFAULT_GEMINI_MODELS)
+        raw_list = (
+            ([configured] if configured else [])
+            + (list(model_candidates) if model_candidates else list(cached_models or DEFAULT_GEMINI_MODELS))
+        )
         for m in raw_list:
             if m and m not in ordered and m not in _UNAVAILABLE_MODELS:
                 ordered.append(m)
         if not ordered:
             ordered = list(DEFAULT_GEMINI_MODELS)
-        self.models = tuple(ordered)
+        uncooled = [m for m in ordered if not rate_guard.is_model_cooled_down(self._fp, m)]
+        cooled = [m for m in ordered if rate_guard.is_model_cooled_down(self._fp, m)]
+        self.models = tuple(uncooled + cooled)
 
     def _build_prompt(self, raw: str, now_day: str) -> str:
         return (
@@ -902,16 +914,25 @@ class GeminiNLParser:
         last_err: Optional[Exception] = None
         parsed: Optional[GeminiNLSchema] = None
 
+        rate_guard = get_rate_guard()
+        first_model = self.models[0] if self.models else ""
+        can_call, _, _ = rate_guard.check_can_call(self._fp, active_model=first_model, check_dedupe=False)
+        if not can_call:
+            raise RuntimeError("Gemini rate guard cooldown active; using offline fallback.")
+
         config_kwargs: Dict[str, Any] = {
             "response_mime_type": "application/json",
             "response_schema": GeminiNLSchema,
             "temperature": 0.1,
         }
-        if hasattr(genai_types, "ThinkingConfig"):
-            config_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=0)
         gen_config = genai_types.GenerateContentConfig(**config_kwargs)
 
+        attempts_made = 0
         for model_name in self.models:
+            if model_name in _UNAVAILABLE_MODELS:
+                continue
+            attempts_made += 1
+            rate_guard.record_attempt(self._fp)
             try:
                 response = self.client.models.generate_content(
                     model=model_name,
@@ -920,12 +941,51 @@ class GeminiNLParser:
                 )
                 parsed = response.parsed
                 if parsed is not None:
+                    rate_guard.record_success(self._fp, model_name)
                     break
+                break
             except Exception as exc:
                 last_err = exc
                 err_msg = str(exc).lower()
-                if "404" in err_msg or "not_found" in err_msg or "no longer available" in err_msg:
+                is_not_found = "404" in err_msg or "not_found" in err_msg or "no longer available" in err_msg
+                if is_not_found and "api_key_invalid" not in err_msg:
                     _UNAVAILABLE_MODELS.add(model_name)
+                    if attempts_made < 2:
+                        continue
+                    break
+                if any(tok in err_msg for tok in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
+                    rate_guard.record_rate_or_server_failure(
+                        self._fp,
+                        model_name,
+                        "QUOTA_EXCEEDED",
+                        "Gemini API đang tạm giới hạn tốc độ (429).",
+                        exc,
+                        unavailable=_UNAVAILABLE_MODELS,
+                    )
+                elif type(exc).__name__.lower() == "readtimeout" or any(
+                    tok in err_msg
+                    for tok in (
+                        "503",
+                        "504",
+                        "unavailable",
+                        "high demand",
+                        "overloaded",
+                        "deadline_exceeded",
+                        "deadline expired",
+                        "readtimeout",
+                        "read timed out",
+                        "read operation timed out",
+                    )
+                ):
+                    rate_guard.record_rate_or_server_failure(
+                        self._fp,
+                        model_name,
+                        "MODEL_BUSY",
+                        "Gemini API đang quá tải hoặc phản hồi chậm (503/504).",
+                        exc,
+                        unavailable=_UNAVAILABLE_MODELS,
+                    )
+                break
 
         if parsed is None:
             raise RuntimeError(f"All Gemini models failed: {last_err}")

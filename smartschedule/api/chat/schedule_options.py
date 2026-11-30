@@ -1,0 +1,1387 @@
+"""
+Interactive 1-3 Schedule Option Generator & Manual Workbench Tool Engine
+(`smartschedule.api.chat.schedule_options`).
+
+Implements M5_more01 specification (confirmed Q1-Q6):
+  1. Converts task-adding / task-rescheduling chat turns into `status="PROPOSED_OPTIONS"`
+     with 1-3 genuinely distinct schedule placements in < 80ms (0 extra LLM API calls),
+     keeping live workspace untouched until user clicks Accept.
+  2. Supports `POST /api/chat/regenerate-options` to propose 1-3 fresh non-repeating options
+     by masking previously shown slot signatures.
+  3. Powers the Manual 2/3+1/3 Workbench (`POST /api/workbench/drop-place` &
+     `POST /api/workbench/chat-tool`):
+       - Hard collision detection against Sleep, FixedEvents, and Highlighted (pinned) blocks
+         returning exact `collided_target` metadata for the 1.5s red border flash (Q3).
+       - Automatic solver relocation of unhighlighted movable blocks when overlapped (Q3).
+       - Direct cell tools (`SPLIT`, `MERGE`, `RESIZE`, `PIN/UNPIN`, `MOVE_TO_TRAY`, `PLACE`,
+         `AUTO_PLACE_TRAY`) strictly quantized to 15-minute multiples (Q4).
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+import time
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from smartschedule.core.controller import ScheduleController
+from smartschedule.core.grid_manager import TimeGridManager
+from smartschedule.core.models import (
+    CommitmentsProfile,
+    FixedEvent,
+    ScheduleBlock,
+    ScheduleOutput,
+    Task,
+)
+from smartschedule.core.storage import load_workspace_state, save_workspace_state
+from smartschedule.core.utils import (
+    MINUTES_PER_SLOT,
+    SLOTS_PER_DAY,
+    day_time_to_slot,
+    parse_day_to_index,
+    parse_time_to_slot_offset,
+    round_up_to_15,
+    slot_to_day_time,
+    slot_to_iso,
+)
+from smartschedule.nlp.clause_condenser import (
+    _WEEKDAY_VI_MAP,
+    _extract_flexible_duration_min,
+    _extract_time_range,
+    _parse_clock_token,
+    _resolve_day_token,
+    _resolve_now_weekday,
+)
+from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
+
+_IMMEDIATE_EXEC_INTENTS = frozenset(
+    {
+        "DELETE_ITEM",
+        "COMPLETE_TASK",
+        "QUERY_SCHEDULE",
+        "ADAPT_NEXT_WEEK",
+    }
+)
+
+
+def _snap_15(minutes: Any, minimum: int = 15) -> int:
+    try:
+        raw = int(round(float(minutes)))
+    except (TypeError, ValueError):
+        raw = minimum
+    snapped = int(round(raw / 15.0) * 15)
+    return max(minimum, snapped)
+
+
+def _enrich_schedule_for_option(
+    profile: CommitmentsProfile,
+    out: ScheduleOutput,
+    enrich_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    raw_tasks: Optional[List[Task]] = None,
+    pinned_blocks: Optional[List[ScheduleBlock]] = None,
+) -> Dict[str, Any]:
+    if enrich_fn is not None:
+        return enrich_fn(out, profile=profile, raw_tasks=raw_tasks, pinned_blocks=pinned_blocks)
+    insights = ScheduleController.compute_schedule_insights(profile, out)
+    data = out.model_dump()
+    data["unplaced"] = data["unplaced_tasks"]
+    b_energies = insights.get("block_energies", {})
+    for blk in data.get("blocks", []):
+        blk["energy_level"] = b_energies.get(blk.get("block_id"))
+    data["metrics"] = {
+        "hard_violations": out.summary.hard_constraint_violations,
+        "deadline_rate": round(out.summary.deadline_satisfaction_rate / 100.0, 4),
+        "deadline_satisfaction_pct": out.summary.deadline_satisfaction_rate,
+        "exec_ms": out.execution_time_ms,
+        "free_slots": out.summary.free_slots_remaining,
+        "rest_slots": out.summary.rest_slots,
+        "fragmentation_index": out.summary.fragmentation_index,
+        "experience_rating": out.summary.experience_rating,
+        "experience_label": out.summary.experience_label,
+        "crunch_tier_used": out.summary.crunch_tier_used,
+        "peak_match_rate_pct": insights.get("peak_match_rate_pct", 100.0),
+    }
+    return data
+
+
+def _identify_target_task_ids(
+    baseline_tasks: List[Dict[str, Any]],
+    candidate_tasks: List[Dict[str, Any]],
+    mutated_task_id: Optional[str] = None,
+) -> List[str]:
+    base_by_id = {str(t.get("task_id")): t for t in (baseline_tasks or []) if isinstance(t, dict) and t.get("task_id")}
+    added_ids: List[str] = []
+    changed_ids: List[str] = []
+    for ct in candidate_tasks or []:
+        if not isinstance(ct, dict) or not ct.get("task_id"):
+            continue
+        tid = str(ct["task_id"])
+        if tid not in base_by_id:
+            added_ids.append(tid)
+        elif ct != base_by_id[tid]:
+            changed_ids.append(tid)
+
+    if added_ids:
+        return added_ids
+    if mutated_task_id and any(str(t.get("task_id")) == str(mutated_task_id) for t in candidate_tasks):
+        return [str(mutated_task_id)]
+    if changed_ids:
+        return changed_ids
+    return [str(candidate_tasks[-1]["task_id"])] if candidate_tasks else []
+
+
+def _compute_placement_signature_and_summary(
+    blocks: List[Dict[str, Any]],
+    target_ids: Set[str],
+    baseline_blocks: List[Dict[str, Any]],
+) -> Tuple[str, str, List[str]]:
+    base_map = {
+        str(b.get("block_id")): (b.get("day"), b.get("start_time"), b.get("end_time"))
+        for b in (baseline_blocks or [])
+        if isinstance(b, dict) and b.get("block_id")
+    }
+    highlighted_ids: List[str] = []
+    target_spans: List[Tuple[int, str, str, str]] = []
+
+    for b in sorted(blocks or [], key=lambda x: int(x.get("start_slot", 0))):
+        bid = str(b.get("block_id") or "")
+        tid = str(b.get("task_id") or "")
+        tup = (b.get("day"), b.get("start_time"), b.get("end_time"))
+        if tid in target_ids or bid not in base_map or base_map[bid] != tup:
+            highlighted_ids.append(bid)
+        if tid in target_ids or ( not target_ids and (bid not in base_map or base_map[bid] != tup) ):
+            target_spans.append(
+                (
+                    int(b.get("start_slot", 0)),
+                    str(b.get("day") or ""),
+                    str(b.get("start_time") or ""),
+                    str(b.get("end_time") or ""),
+                )
+            )
+
+    if not target_spans:
+        return "", "Giữ nguyên cấu trúc lịch hiện tại", highlighted_ids
+
+    sig = "|".join(f"{d}:{s}-{e}" for _, d, s, e in target_spans)
+    summary_parts = []
+    for _, d, s, e in target_spans[:3]:
+        d_vi = _WEEKDAY_VI_MAP.get(d, d)
+        summary_parts.append(f"{d_vi} {s}–{e}")
+    if len(target_spans) > 3:
+        summary_parts.append(f"+{len(target_spans) - 3} phiên nữa")
+    return sig, " · ".join(summary_parts), highlighted_ids
+
+
+def _parse_signature_masks(signatures: List[str]) -> List[FixedEvent]:
+    masks: List[FixedEvent] = []
+    idx = 0
+    for sig in signatures or []:
+        for part in str(sig or "").split("|"):
+            part = part.strip()
+            m = re.match(r"^([A-Za-z ]+):(\d{2}:\d{2})-(\d{2}:\d{2})$", part)
+            if not m:
+                continue
+            day_s, st_s, en_s = m.group(1).strip(), m.group(2), m.group(3)
+            if st_s == en_s:
+                continue
+            idx += 1
+            masks.append(
+                FixedEvent(
+                    event_id=f"_OPT_MASK_{idx}",
+                    title="Mask",
+                    day_of_week=day_s,
+                    start_time=st_s,
+                    end_time=en_s,
+                    category="ADVISORY_BUFFER",
+                )
+            )
+    return masks
+
+
+def generate_schedule_proposal_options(
+    *,
+    candidate_profile: CommitmentsProfile,
+    baseline_tasks_raw: List[Dict[str, Any]],
+    candidate_tasks_raw: List[Dict[str, Any]],
+    baseline_pinned_raw: List[Dict[str, Any]],
+    candidate_pinned_raw: List[Dict[str, Any]],
+    baseline_blocks_raw: List[Dict[str, Any]],
+    mutated_task_id: Optional[str] = None,
+    primary_schedule_dict: Optional[Dict[str, Any]] = None,
+    excluded_signatures: Optional[List[str]] = None,
+    algorithm: str = "SCORED_GREEDY",
+    max_options: int = 3,
+    enrich_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Produce 1-3 genuinely distinct, constraint-valid schedule options without extra LLM calls.
+    """
+    target_id_list = _identify_target_task_ids(baseline_tasks_raw, candidate_tasks_raw, mutated_task_id)
+    target_ids = set(target_id_list)
+    seen_sigs: Set[str] = {s for s in (excluded_signatures or []) if s}
+
+    base_pin_models = [ScheduleBlock.model_validate(pb) for pb in (baseline_pinned_raw or [])]
+    cand_pin_models = [ScheduleBlock.model_validate(pb) for pb in (candidate_pinned_raw or [])]
+    cand_task_models = [Task.model_validate(t) for t in (candidate_tasks_raw or [])]
+
+    # Clean output commitments (strip any temporary mask events)
+    clean_comm_dump = candidate_profile.model_dump(mode="json")
+    # Per M5_more01 rule: newly added AI cells default to UNHIGHLIGHTED on "Lịch Trình Tuần";
+    # only previously user-highlighted (`baseline_pinned_raw`) blocks stay locked!
+    clean_pins_dump = [pb.model_dump(mode="json") for pb in base_pin_models]
+
+    options: List[Dict[str, Any]] = []
+
+    def _try_register_option(
+        sched_dict: Dict[str, Any],
+        tasks_models_used: List[Task],
+        title_vi: str,
+        badge_vi: str,
+        desc_vi: str,
+        diff_tag_vi: str = "",
+    ) -> bool:
+        blocks = sched_dict.get("blocks") or []
+        unplaced_ids = {str(u.get("task_id")) for u in (sched_dict.get("unplaced_tasks") or [])}
+        if target_ids and target_ids.issubset(unplaced_ids):
+            return False
+        sig, summary_vi, hi_ids = _compute_placement_signature_and_summary(
+            blocks, target_ids, baseline_blocks_raw
+        )
+        if not sig or sig in seen_sigs:
+            return False
+        seen_sigs.add(sig)
+        opt_num = len(options) + 1
+        options.append(
+            {
+                "option_id": f"OPT_{opt_num}_{uuid.uuid4().hex[:4].upper()}",
+                "option_number": opt_num,
+                "title_vi": f"Phương án {opt_num}",
+                "diff_tag_vi": diff_tag_vi or title_vi,
+                "badge_vi": badge_vi,
+                "placement_summary_vi": summary_vi,
+                "description_vi": desc_vi,
+                "slot_signature": sig,
+                "highlight_block_ids": hi_ids,
+                "target_task_ids": list(target_id_list),
+                "commitments": clean_comm_dump,
+                "tasks": [t.model_dump(mode="json") for t in tasks_models_used],
+                "pinned_blocks": clean_pins_dump,
+                "schedule": sched_dict,
+            }
+        )
+        return True
+
+    # Strategy 1: Primary ergonomic / user-requested slot solution
+    if primary_schedule_dict and not excluded_signatures:
+        _try_register_option(
+            primary_schedule_dict,
+            cand_task_models,
+            "Khớp nhịp sinh học nhất",
+            "Tối ưu #1",
+            "Đặt đúng vùng năng lượng tỉnh táo nhất và giữ ổn định lịch hiện tại.",
+            diff_tag_vi="Khớp khung năng lượng tỉnh táo nhất",
+        )
+
+    # Build solver variants masking already-proposed target spans to guarantee distinct placements
+    strategy_templates = [
+        ("Khớp nhịp sinh học nhất", "Tối ưu #1", "Đặt vào vùng năng lượng cao và đảm bảo khoảng nghỉ phục hồi.", "REGULAR", "Khớp khung năng lượng tỉnh táo nhất"),
+        ("Đổi buổi trống thay thế", "Linh hoạt", "Giữ trống khung giờ đầu, dời sang buổi hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần"),
+        ("Chia nhỏ chặng vừa sức", "Chia chặng", "Tách thành các phiên ngắn để dễ tập trung và thoáng lịch.", "SPLIT_PACED", "Chia thành các phiên ngắn nhẹ nhàng"),
+        ("Giãn về nửa sau hạn chót", "Thoáng đầu tuần", "Giải phóng đầu tuần, xếp gọn vào nửa sau trước hạn.", "ALTERNATE_2", "Giãn lịch thoáng sớm, làm nửa sau"),
+    ]
+
+    for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
+        if len(options) >= max_options:
+            break
+
+        mask_events = _parse_signature_masks(list(seen_sigs))
+        prof_try = candidate_profile.model_copy(deep=True)
+        prof_try.fixed_events = list(prof_try.fixed_events) + mask_events
+
+        tasks_try: List[Task] = []
+        mutated_for_split = False
+        for tm in cand_task_models:
+            if s_kind == "SPLIT_PACED" and tm.task_id in target_ids and tm.duration_min >= 60:
+                half_chunk = _snap_15(max(30, tm.duration_min // 2))
+                if half_chunk < tm.duration_min:
+                    t_sp = tm.model_copy(
+                        update={
+                            "is_splittable": True,
+                            "min_chunk_min": 30,
+                            "max_chunk_min": half_chunk,
+                            "work_rhythm": "BALANCED",
+                        },
+                        deep=True,
+                    )
+                    t_sp.model_fields_set.update({"is_splittable", "min_chunk_min", "max_chunk_min", "work_rhythm"})
+                    tasks_try.append(t_sp)
+                    mutated_for_split = True
+                    continue
+            # Clear single-window lock on alternate tries if user had locked start_after/preferred_window
+            if s_kind in ("ALTERNATE_1", "ALTERNATE_2") and tm.task_id in target_ids:
+                alt_win = {"MORNING": "AFTERNOON", "AFTERNOON": "EVENING", "EVENING": "MORNING"}.get(
+                    str(tm.preferred_window or "").upper(), "EVENING" if s_kind == "ALTERNATE_1" else "MORNING"
+                )
+                t_alt = tm.model_copy(update={"preferred_window": alt_win}, deep=True)
+                tasks_try.append(t_alt)
+            else:
+                tasks_try.append(tm.model_copy(deep=True))
+
+        if s_kind == "SPLIT_PACED" and not mutated_for_split:
+            continue
+
+        # Use only baseline pins on alternate tries so an explicit clock pin doesn't block all alternatives
+        pins_try = cand_pin_models if (len(options) == 0 and not excluded_signatures) else base_pin_models
+        try:
+            out, _, _ = ScheduleController.solve_adaptive(
+                profile=prof_try,
+                tasks=tasks_try,
+                algorithm=algorithm,
+                pinned_blocks=pins_try,
+            )
+            # Rebuild clean schedule metadata against unmasked candidate_profile while preserving exact chosen blocks!
+            clean_out = out.model_copy(deep=True)
+            enriched = _enrich_schedule_for_option(
+                candidate_profile,
+                clean_out,
+                enrich_fn=enrich_fn,
+                raw_tasks=tasks_try,
+                pinned_blocks=base_pin_models,
+            )
+            _try_register_option(enriched, tasks_try, s_title, s_badge, s_desc, diff_tag_vi=s_diff)
+        except Exception:
+            continue
+
+    return options
+
+
+def build_workbench_seed_tray_cells(
+    baseline_tasks_raw: List[Dict[str, Any]],
+    candidate_tasks_raw: List[Dict[str, Any]],
+    mutated_task_id: Optional[str] = None,
+    candidate_profile: Optional[CommitmentsProfile] = None,
+) -> List[Dict[str, Any]]:
+    """Build initial pending task cells for the Right 1/3 Tray when opening Manual Workbench (`Q6` rolling ISO `due`)."""
+    target_ids = set(_identify_target_task_ids(baseline_tasks_raw, candidate_tasks_raw, mutated_task_id))
+    default_rolling_due: Optional[str] = None
+    if candidate_profile is not None:
+        now_sl = 0
+        if candidate_profile.now:
+            try:
+                from smartschedule.core.utils import iso_to_slot
+
+                parsed_sl = iso_to_slot(candidate_profile.now, candidate_profile.planning_week_start, is_end_or_deadline=False)
+                if parsed_sl is not None:
+                    now_sl = max(0, int(parsed_sl))
+            except Exception:
+                now_sl = 0
+        now_day = now_sl // SLOTS_PER_DAY
+        end_rolling_day = min(13, max(6, now_day + 7))
+        default_rolling_due = slot_to_iso((end_rolling_day + 1) * SLOTS_PER_DAY, week_start_iso=candidate_profile.planning_week_start)
+
+    tray: List[Dict[str, Any]] = []
+    for ct in candidate_tasks_raw or []:
+        if not isinstance(ct, dict):
+            continue
+        tid = str(ct.get("task_id") or "")
+        if tid in target_ids:
+            dur = _snap_15(ct.get("duration_min") or 60)
+            due_val = ct.get("due")
+            if not due_val and ct.get("deadline_day") and candidate_profile is not None:
+                d_idx = parse_day_to_index(str(ct["deadline_day"]))
+                t_off = parse_time_to_slot_offset(str(ct.get("deadline_time") or "23:59"), is_end_or_deadline=True)
+                due_val = slot_to_iso(d_idx * SLOTS_PER_DAY + t_off, week_start_iso=candidate_profile.planning_week_start)
+            if not due_val:
+                due_val = default_rolling_due
+            tray.append(
+                {
+                    "cell_id": f"CELL_{uuid.uuid4().hex[:6].upper()}",
+                    "task_id": tid,
+                    "title": str(ct.get("title") or tid),
+                    "duration_min": dur,
+                    "category": str(ct.get("category") or "ASSIGNMENT"),
+                    "priority": int(ct.get("priority") or 3),
+                    "cognitive_load": int(ct.get("cognitive_load") or 2),
+                    "deadline_day": ct.get("deadline_day"),
+                    "deadline_time": ct.get("deadline_time") or "23:59",
+                    "due": due_val,
+                    "preferred_window": ct.get("preferred_window"),
+                }
+            )
+    return tray
+
+
+def compute_proposal_perturbation_gate(
+    options: List[Dict[str, Any]],
+    baseline_blocks: List[Dict[str, Any]],
+    max_moved_blocks: int = 2,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Confidence & perturbation gate for Smart Triage (`propose_options="SMART"`).
+    Returns (should_auto_apply, metrics) where should_auto_apply is True only when
+    unplaced_count == 0 and the top option changes at most `max_moved_blocks` existing blocks.
+    """
+    if not options:
+        return False, {"moved_count": 0, "unplaced_count": 0, "perturbation": 0}
+
+    top = options[0]
+    top_sched = top.get("schedule") if isinstance(top.get("schedule"), dict) else {}
+    top_blocks = list(top_sched.get("blocks") or [])
+    unplaced_count = len(top_sched.get("unplaced_tasks") or [])
+
+    base_slots = {
+        str(b.get("block_id") or b.get("id") or f"{b.get('task_id')}_{b.get('start_slot')}"): (
+            int(b.get("start_slot") or 0),
+            int(b.get("end_slot") or 0),
+        )
+        for b in (baseline_blocks or [])
+    }
+    moved_count = 0
+    for blk in top_blocks:
+        bid = str(blk.get("block_id") or blk.get("id") or f"{blk.get('task_id')}_{blk.get('start_slot')}")
+        prev = base_slots.get(bid)
+        cur = (int(blk.get("start_slot") or 0), int(blk.get("end_slot") or 0))
+        if prev is not None and prev != cur:
+            moved_count += 1
+
+    perturbation = moved_count + 2 * unplaced_count
+    should_auto_apply = unplaced_count == 0 and moved_count <= max_moved_blocks
+    return should_auto_apply, {
+        "moved_count": moved_count,
+        "unplaced_count": unplaced_count,
+        "perturbation": perturbation,
+    }
+
+
+def intercept_chat_turn_for_options(
+    payload: Dict[str, Any],
+    run_inner_turn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    enrich_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Wrap `/api/chat/turn` when `payload.get("propose_options")` is enabled:
+      - Immediate execution for queries, deletions, completions, clarifications, or pure profile edits (Q1).
+      - Strict `propose_options=True`: always returns 1-3 Option Proposal (`status="PROPOSED_OPTIONS"`),
+        leaving live SQLite state untouched until user confirms.
+      - `propose_options="SMART"`: runs Smart Triage (`compute_proposal_perturbation_gate`) and
+        auto-applies low-perturbation single-pass plans with one-click Undo + `alt_proposal_bundle`.
+    """
+    raw_propose_mode = payload.get("propose_options", False)
+    if not raw_propose_mode:
+        return run_inner_turn(payload)
+    smart_triage = isinstance(raw_propose_mode, str) and raw_propose_mode.strip().upper() == "SMART"
+
+    ws_id = str(payload.get("workspace_id") or "default")
+    orig_auto_save = bool(payload.get("auto_save", True))
+    saved_rec = load_workspace_state(workspace_id=ws_id)
+    saved_state = (saved_rec.get("state") or {}) if isinstance(saved_rec, dict) else {}
+
+    baseline_comm = copy.deepcopy(
+        payload.get("commitments") or payload.get("profile") or saved_state.get("commitments") or {}
+    )
+    baseline_tasks = copy.deepcopy(
+        payload.get("tasks") if payload.get("tasks") is not None else (saved_state.get("tasks") or [])
+    )
+    baseline_pinned = copy.deepcopy(
+        payload.get("pinned_blocks")
+        if payload.get("pinned_blocks") is not None
+        else (saved_state.get("pinnedBlocks") or [])
+    )
+    baseline_sched = copy.deepcopy(
+        payload.get("current_schedule")
+        or payload.get("schedule")
+        or saved_state.get("currentSchedule")
+        or {}
+    )
+    baseline_blocks = list(baseline_sched.get("blocks") or []) if isinstance(baseline_sched, dict) else []
+
+    inner_payload = dict(payload)
+    inner_payload["auto_save"] = False
+    res = run_inner_turn(inner_payload)
+
+    status = str(res.get("status") or "")
+    intent = str(res.get("intent") or "")
+    cand_tasks = res.get("updated_tasks") if isinstance(res.get("updated_tasks"), list) else baseline_tasks
+    cand_comm = res.get("updated_commitments") if isinstance(res.get("updated_commitments"), dict) else baseline_comm
+    cand_pinned = (
+        res.get("updated_pinned_blocks") if isinstance(res.get("updated_pinned_blocks"), list) else baseline_pinned
+    )
+
+    added_task_count = max(0, len(cand_tasks) - len(baseline_tasks))
+    added_habit_count = max(
+        0,
+        len(cand_comm.get("personal_habits") or []) - len(baseline_comm.get("personal_habits") or []),
+    )
+    is_pure_profile_without_new_work = (
+        intent == "UPDATE_PROFILE_HABIT" and added_task_count == 0 and added_habit_count == 0
+    )
+
+    # Non-proposal turns execute immediately & persist if requested (Q1)
+    if (
+        status != "APPLIED"
+        or (intent in _IMMEDIATE_EXEC_INTENTS and added_task_count == 0)
+        or is_pure_profile_without_new_work
+    ):
+        if orig_auto_save and status == "APPLIED":
+            next_state = dict(saved_state)
+            next_state.update(
+                {
+                    "commitments": cand_comm,
+                    "tasks": cand_tasks,
+                    "pinnedBlocks": cand_pinned,
+                    "currentSchedule": res.get("schedule") or saved_state.get("currentSchedule"),
+                }
+            )
+            save_workspace_state(next_state, workspace_id=ws_id)
+        return res
+
+    # Build 1-3 distinct schedule options without mutating live workspace!
+    cand_profile = CommitmentsProfile.model_validate(cand_comm)
+    algo = str(payload.get("algorithm") or "SCORED_GREEDY")
+    options = generate_schedule_proposal_options(
+        candidate_profile=cand_profile,
+        baseline_tasks_raw=baseline_tasks,
+        candidate_tasks_raw=cand_tasks,
+        baseline_pinned_raw=baseline_pinned,
+        candidate_pinned_raw=cand_pinned,
+        baseline_blocks_raw=baseline_blocks,
+        mutated_task_id=res.get("mutated_task_id"),
+        primary_schedule_dict=res.get("schedule") if isinstance(res.get("schedule"), dict) else None,
+        excluded_signatures=[],
+        algorithm=algo,
+        max_options=3,
+        enrich_fn=enrich_fn,
+    )
+
+    # If no valid placement exists at all (e.g. severe deadlock / unplaced), keep immediate diagnostic turn
+    if not options:
+        return res
+
+    seed_tray = build_workbench_seed_tray_cells(
+        baseline_tasks,
+        cand_tasks,
+        mutated_task_id=res.get("mutated_task_id"),
+        candidate_profile=cand_profile,
+    )
+    opt_count = len(options)
+    proposal_reply = (
+        f"Mình đã chuẩn bị **{opt_count} phương án xếp lịch** phù hợp cho yêu cầu của bạn "
+        f"*(lịch hiện tại vẫn được giữ nguyên cho đến khi bạn bấm Xác nhận)*. "
+        f"Hãy nhấp vào từng thẻ bên dưới để xem trước trực quan trên lưới lịch, hoặc tự kéo-thả chỉnh thủ công nhé!"
+    )
+
+    proposal_bundle = {
+        "bundle_id": f"PROP_{uuid.uuid4().hex[:8].upper()}",
+        "status": "PENDING",
+        "options": options,
+        "shown_signatures": [opt["slot_signature"] for opt in options],
+        "baseline_commitments": baseline_comm,
+        "baseline_tasks": baseline_tasks,
+        "baseline_pinned_blocks": baseline_pinned,
+        "baseline_blocks": baseline_blocks,
+        "candidate_commitments": cand_comm,
+        "candidate_tasks": cand_tasks,
+        "candidate_pinned_blocks": cand_pinned,
+        "mutated_task_id": res.get("mutated_task_id"),
+        "workbench_tray_cells": seed_tray,
+        "algorithm": algo,
+    }
+
+    if smart_triage:
+        can_auto, gate_metrics = compute_proposal_perturbation_gate(options, baseline_blocks)
+        if can_auto:
+            top_opt = options[0]
+            chosen_sched = top_opt.get("schedule") if isinstance(top_opt.get("schedule"), dict) else res.get("schedule")
+            if orig_auto_save:
+                next_state = dict(saved_state)
+                next_state.update(
+                    {
+                        "commitments": cand_comm,
+                        "tasks": cand_tasks,
+                        "pinnedBlocks": cand_pinned,
+                        "currentSchedule": chosen_sched,
+                    }
+                )
+                save_workspace_state(next_state, workspace_id=ws_id)
+            out_res = dict(res)
+            out_res.update(
+                {
+                    "status": "AUTO_APPLIED",
+                    "finalized": True,
+                    "finalized_message_vi": f"Đã tự động áp dụng {top_opt.get('label_vi') or 'Phương án tối ưu'} (thay đổi ít, 0 công việc bị đẩy).",
+                    "auto_applied_option_id": top_opt.get("option_id"),
+                    "triage_metrics": gate_metrics,
+                    "alt_proposal_bundle": proposal_bundle if len(options) > 1 else None,
+                    "baseline_snapshot": {
+                        "commitments": baseline_comm,
+                        "tasks": baseline_tasks,
+                        "pinnedBlocks": baseline_pinned,
+                        "currentSchedule": baseline_sched,
+                    },
+                    "updated_commitments": cand_comm,
+                    "updated_tasks": cand_tasks,
+                    "updated_pinned_blocks": cand_pinned,
+                    "schedule": chosen_sched,
+                }
+            )
+            return out_res
+
+    out_res = dict(res)
+    out_res.update(
+        {
+            "status": "PROPOSED_OPTIONS",
+            "finalized": False,
+            "finalized_message_vi": "",
+            "reply_vi": proposal_reply,
+            "original_ai_reply_vi": res.get("reply_vi") or "",
+            "proposal_bundle": proposal_bundle,
+            # Keep live workspace untouched until user clicks Accept!
+            "updated_commitments": baseline_comm,
+            "updated_tasks": baseline_tasks,
+            "updated_pinned_blocks": baseline_pinned,
+            "schedule": None,
+            "quick_chips": [],
+            "post_actions": [],
+        }
+    )
+    return out_res
+
+
+# ===========================================================================
+# Manual 2/3 + 1/3 Workbench Collision, Solver Re-Pack & Mini-Chat Tool Engine
+# ===========================================================================
+
+def _check_hard_slot_collision(
+    profile: CommitmentsProfile,
+    scheduled_blocks: List[Dict[str, Any]],
+    highlighted_ids: Set[str],
+    day_label: str,
+    start_hhmm: str,
+    duration_min: int,
+    moving_block_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Q3 Rule: Check if `[start_slot, start_slot + dur_slots)` hits:
+      1) Biological Sleep (`SLEEP`)
+      2) Hard FixedEvents (`ACADEMIC_CLASS`, `MEAL`, `WORK`, `MEETING`, `DISRUPTION`)
+      3) Another task block on the calendar that is HIGHLIGHTED (`block_id in highlighted_ids`)!
+    Unhighlighted task blocks are NOT hard collisions — they will be relocated by the solver!
+    """
+    horizon_days = max(7, min(14, int(getattr(profile, "horizon_days", 7) or 7)))
+    total_slots = horizon_days * SLOTS_PER_DAY
+    d_idx = parse_day_to_index(day_label)
+    s_off = parse_time_to_slot_offset(start_hhmm, is_end_or_deadline=False)
+    dur_slots = max(1, _snap_15(duration_min) // MINUTES_PER_SLOT)
+    start_slot = d_idx * SLOTS_PER_DAY + s_off
+    end_slot = start_slot + dur_slots
+
+    if d_idx < 0 or d_idx >= horizon_days or end_slot > (d_idx + 1) * SLOTS_PER_DAY or end_slot > total_slots:
+        return {
+            "blocked": True,
+            "target_type": "OUT_OF_BOUNDS",
+            "target_id": "DAY_BOUNDARY",
+            "day_index": d_idx,
+            "reason_vi": "Khung giờ vượt quá giới hạn ngày (24:00).",
+        }
+
+    gm = TimeGridManager(total_slots=total_slots)
+    gm.initialize_from_profile(profile)
+
+    for s in range(start_slot, end_slot):
+        cell_state = gm.grid[s]
+        if cell_state == gm.STATE_SLEEP:
+            return {
+                "blocked": True,
+                "target_type": "SLEEP",
+                "target_id": f"SLEEP_DAY_{d_idx}",
+                "day_index": d_idx,
+                "reason_vi": f"Không thể đè lên khung Giờ ngủ cố định ({profile.sleep_schedule.daily_start_time}–{profile.sleep_schedule.daily_end_time}).",
+            }
+        if cell_state.startswith(f"{gm.STATE_OCCUPIED}:"):
+            ev_id = cell_state.split(":", 1)[1]
+            return {
+                "blocked": True,
+                "target_type": "FIXED_EVENT",
+                "target_id": ev_id,
+                "day_index": d_idx,
+                "reason_vi": f"Không thể đè lên lịch cố định ({gm.labels[s] or ev_id}).",
+            }
+
+    for blk in scheduled_blocks or []:
+        bid = str(blk.get("block_id") or "")
+        if not bid or bid == moving_block_id:
+            continue
+        if bid not in highlighted_ids:
+            continue
+        b_start = int(blk.get("start_slot", 0))
+        b_end = int(blk.get("end_slot", b_start + 1))
+        if start_slot < b_end and end_slot > b_start:
+            return {
+                "blocked": True,
+                "target_type": "HIGHLIGHTED_BLOCK",
+                "target_id": bid,
+                "day_index": d_idx,
+                "reason_vi": f"Ô \"{blk.get('title') or bid}\" đang được khóa cố định (viền Highlight) nên không thể xếp đè lên.",
+            }
+    return None
+
+
+def _repack_workbench_calendar(
+    profile: CommitmentsProfile,
+    placed_cells_raw: List[Dict[str, Any]],
+    highlighted_ids: Set[str],
+    algorithm: str = "SCORED_GREEDY",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Re-solve all blocks currently on the Left 2/3 Workbench Calendar:
+      - Every block in `highlighted_ids` is passed as an immovable `PINNED` block!
+      - Every unhighlighted block is treated as a movable task unit so the solver automatically
+        relocates any overlapped unhighlighted block to a valid free slot (Q3)!
+    """
+    week_start_iso = profile.planning_week_start
+    synth_tasks: List[Task] = []
+    pinned_models: List[ScheduleBlock] = []
+    meta_by_synth_tid: Dict[str, Dict[str, Any]] = {}
+
+    for idx, blk in enumerate(placed_cells_raw or []):
+        orig_bid = str(blk.get("block_id") or f"WB_BLK_{idx + 1}")
+        synth_tid = f"WBUNIT_{idx + 1}_{re.sub(r'[^A-Za-z0-9_]', '', orig_bid)[:18]}"
+        dur_min = _snap_15(blk.get("duration_min") or ((int(blk.get("end_slot", 4)) - int(blk.get("start_slot", 0))) * 15))
+        meta_by_synth_tid[synth_tid] = dict(blk, block_id=orig_bid, duration_min=dur_min)
+
+        synth_tasks.append(
+            Task(
+                task_id=synth_tid,
+                title=str(blk.get("title") or orig_bid),
+                duration_min=dur_min,
+                category=str(blk.get("category") or "ASSIGNMENT"),
+                priority=int(blk.get("priority") or 3),
+                cognitive_load=int(blk.get("cognitive_load") or 2),
+                deadline_day=blk.get("deadline_day"),
+                deadline_time=blk.get("deadline_time") or "23:59",
+                due=blk.get("due"),
+                is_splittable=False,
+                buffer_mode="NONE",
+                buffer_multiplier=1.0,
+            )
+        )
+
+        if orig_bid in highlighted_ids:
+            s_slot = int(blk["start_slot"])
+            e_slot = s_slot + max(1, dur_min // MINUTES_PER_SLOT)
+            d_lbl, s_str = slot_to_day_time(s_slot, is_end_time=False)
+            _, e_str = slot_to_day_time(e_slot, is_end_time=True)
+            pinned_models.append(
+                ScheduleBlock(
+                    block_id=f"{synth_tid}_P1",
+                    task_id=synth_tid,
+                    title=str(blk.get("title") or orig_bid),
+                    day=d_lbl,
+                    start_time=s_str,
+                    end_time=e_str,
+                    start_slot=s_slot,
+                    end_slot=e_slot,
+                    start_iso=slot_to_iso(s_slot, week_start_iso=week_start_iso),
+                    end_iso=slot_to_iso(e_slot, week_start_iso=week_start_iso),
+                    duration_min=dur_min,
+                    priority=int(blk.get("priority") or 3),
+                    category=str(blk.get("category") or "ASSIGNMENT"),
+                    cognitive_load=int(blk.get("cognitive_load") or 2),
+                    state="PINNED",
+                )
+            )
+
+    clean_prof = profile.model_copy(
+        update={"personal_habits": [], "buffer_mode": "HABIT", "estimate_habit": None},
+        deep=True,
+    )
+    out, _, _ = ScheduleController.solve_adaptive(
+        profile=clean_prof,
+        tasks=synth_tasks,
+        algorithm=algorithm,
+        pinned_blocks=pinned_models,
+    )
+
+    new_blocks: List[Dict[str, Any]] = []
+    placed_synth_ids: Set[str] = set()
+    for b in out.blocks:
+        placed_synth_ids.add(b.task_id)
+        orig_meta = meta_by_synth_tid.get(b.task_id, {})
+        orig_bid = str(orig_meta.get("block_id") or b.block_id)
+        orig_tid = str(orig_meta.get("task_id") or b.task_id)
+        is_hi = orig_bid in highlighted_ids
+        b_dict = b.model_dump(mode="json")
+        b_dict.update(
+            {
+                "block_id": orig_bid,
+                "task_id": orig_tid,
+                "title": orig_meta.get("title") or b.title,
+                "category": orig_meta.get("category") or b.category,
+                "priority": orig_meta.get("priority") or b.priority,
+                "cognitive_load": orig_meta.get("cognitive_load") or b.cognitive_load,
+                "deadline_day": orig_meta.get("deadline_day"),
+                "deadline_time": orig_meta.get("deadline_time") or "23:59",
+                "due": orig_meta.get("due"),
+                "state": "PINNED" if is_hi else "ACCEPTED",
+            }
+        )
+        new_blocks.append(b_dict)
+
+    overflow_tray: List[Dict[str, Any]] = []
+    for synth_tid, orig_meta in meta_by_synth_tid.items():
+        if synth_tid not in placed_synth_ids:
+            overflow_tray.append(
+                {
+                    "cell_id": str(orig_meta.get("cell_id") or orig_meta.get("block_id") or f"CELL_{uuid.uuid4().hex[:5]}"),
+                    "task_id": str(orig_meta.get("task_id") or f"TASK_{uuid.uuid4().hex[:5]}"),
+                    "title": str(orig_meta.get("title") or "Công việc"),
+                    "duration_min": _snap_15(orig_meta.get("duration_min") or 60),
+                    "category": str(orig_meta.get("category") or "ASSIGNMENT"),
+                    "priority": int(orig_meta.get("priority") or 3),
+                    "cognitive_load": int(orig_meta.get("cognitive_load") or 2),
+                    "deadline_day": orig_meta.get("deadline_day"),
+                    "deadline_time": orig_meta.get("deadline_time") or "23:59",
+                    "due": orig_meta.get("due"),
+                }
+            )
+    return new_blocks, overflow_tray
+
+
+def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Handle dropping a Right-Tray cell or existing Left-Calendar block onto `(day, start_time)`.
+    Enforces Q2 (dragged tray cells default to Highlighted) & Q3 (hard collision red flash vs
+    automatic solver relocation of unhighlighted blocks).
+    """
+    profile = CommitmentsProfile.model_validate(payload.get("commitments") or {})
+    scheduled_blocks = [dict(b) for b in (payload.get("scheduled_blocks") or []) if isinstance(b, dict)]
+    tray_cells = [dict(c) for c in (payload.get("tray_cells") or []) if isinstance(c, dict)]
+    raw_hi = payload.get("highlighted_ids") if payload.get("highlighted_ids") is not None else payload.get("highlighted_block_ids")
+    highlighted_ids = {str(x) for x in (raw_hi or []) if x}
+    algorithm = str(payload.get("algorithm") or "SCORED_GREEDY")
+
+    source_type = str(payload.get("source_type") or payload.get("source") or "TRAY").upper()  # TRAY | CALENDAR
+    item_id = str(payload.get("item_id") or "").strip()
+
+    if payload.get("target_start_slot") is not None and not payload.get("day") and not payload.get("start_time"):
+        day_label, start_hhmm = slot_to_day_time(int(payload["target_start_slot"]), is_end_time=False)
+    else:
+        day_label = str(payload.get("day") or "Monday").strip()
+        start_hhmm = str(payload.get("start_time") or "08:00").strip()
+
+    if parse_day_to_index(day_label) >= 7 and int(getattr(profile, "horizon_days", 7) or 7) < 14:
+        profile = profile.model_copy(update={"horizon_days": 14}, deep=True)
+
+    if source_type == "TRAY":
+        cell = next((c for c in tray_cells if str(c.get("cell_id")) == item_id), None)
+        if cell is None:
+            raise ValueError(f"Tray cell '{item_id}' not found.")
+        dur_min = _snap_15(cell.get("duration_min") or 60)
+        collision = _check_hard_slot_collision(
+            profile, scheduled_blocks, highlighted_ids, day_label, start_hhmm, dur_min, moving_block_id=None
+        )
+        if collision is not None:
+            hi_list = sorted(highlighted_ids)
+            return {
+                "ok": False,
+                "collision": collision,
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": hi_list,
+                "highlighted_block_ids": hi_list,
+            }
+
+        s_slot = day_time_to_slot(day_label, start_hhmm, is_end_or_deadline=False)
+        dur_slots = max(1, dur_min // MINUTES_PER_SLOT)
+        e_slot = s_slot + dur_slots
+        _, e_hhmm = slot_to_day_time(e_slot, is_end_time=True)
+        new_bid = f"{cell.get('task_id') or 'WB'}_{uuid.uuid4().hex[:5].upper()}"
+
+        placed_entry = {
+            "block_id": new_bid,
+            "task_id": str(cell.get("task_id") or new_bid),
+            "title": str(cell.get("title") or "Công việc mới"),
+            "day": day_label,
+            "start_time": start_hhmm,
+            "end_time": e_hhmm,
+            "start_slot": s_slot,
+            "end_slot": e_slot,
+            "duration_min": dur_min,
+            "category": str(cell.get("category") or "ASSIGNMENT"),
+            "priority": int(cell.get("priority") or 3),
+            "cognitive_load": int(cell.get("cognitive_load") or 2),
+            "deadline_day": cell.get("deadline_day"),
+            "deadline_time": cell.get("deadline_time") or "23:59",
+            "due": cell.get("due"),
+            "state": "PINNED",
+        }
+        remaining_tray = [c for c in tray_cells if str(c.get("cell_id")) != item_id]
+        # Default rule (M5_more01 line 8 & Q2): cell dragged from Right Tab is HIGHLIGHTED by default!
+        highlighted_ids.add(new_bid)
+        repacked_blocks, overflow = _repack_workbench_calendar(
+            profile, scheduled_blocks + [placed_entry], highlighted_ids, algorithm=algorithm
+        )
+        hi_list = sorted(highlighted_ids)
+        return {
+            "ok": True,
+            "collision": None,
+            "placed_block_id": new_bid,
+            "scheduled_blocks": repacked_blocks,
+            "tray_cells": remaining_tray + overflow,
+            "highlighted_ids": hi_list,
+            "highlighted_block_ids": hi_list,
+        }
+
+    # Moving an existing block on Left Calendar
+    blk = next((b for b in scheduled_blocks if str(b.get("block_id")) == item_id), None)
+    if blk is None:
+        raise ValueError(f"Calendar block '{item_id}' not found.")
+    dur_min = _snap_15(blk.get("duration_min") or ((int(blk.get("end_slot", 4)) - int(blk.get("start_slot", 0))) * 15))
+    collision = _check_hard_slot_collision(
+        profile, scheduled_blocks, highlighted_ids, day_label, start_hhmm, dur_min, moving_block_id=item_id
+    )
+    if collision is not None:
+        hi_list = sorted(highlighted_ids)
+        return {
+            "ok": False,
+            "collision": collision,
+            "scheduled_blocks": scheduled_blocks,
+            "tray_cells": tray_cells,
+            "highlighted_ids": hi_list,
+            "highlighted_block_ids": hi_list,
+        }
+
+    s_slot = day_time_to_slot(day_label, start_hhmm, is_end_or_deadline=False)
+    e_slot = s_slot + max(1, dur_min // MINUTES_PER_SLOT)
+    _, e_hhmm = slot_to_day_time(e_slot, is_end_time=True)
+    updated_list: List[Dict[str, Any]] = []
+    for b in scheduled_blocks:
+        if str(b.get("block_id")) == item_id:
+            b_upd = dict(
+                b,
+                day=day_label,
+                start_time=start_hhmm,
+                end_time=e_hhmm,
+                start_slot=s_slot,
+                end_slot=e_slot,
+                duration_min=dur_min,
+            )
+            updated_list.append(b_upd)
+        else:
+            updated_list.append(b)
+
+    # Pin at user-dropped slot so solver relocates any overlapped unhighlighted block around it
+    was_highlighted = item_id in highlighted_ids
+    temp_hi = set(highlighted_ids) | {item_id}
+    repacked_blocks, overflow = _repack_workbench_calendar(
+        profile, updated_list, temp_hi, algorithm=algorithm
+    )
+    if was_highlighted:
+        highlighted_ids.add(item_id)
+    else:
+        highlighted_ids.add(item_id)
+
+    hi_list = sorted(highlighted_ids)
+    return {
+        "ok": True,
+        "collision": None,
+        "placed_block_id": item_id,
+        "scheduled_blocks": repacked_blocks,
+        "tray_cells": tray_cells + overflow,
+        "highlighted_ids": hi_list,
+        "highlighted_block_ids": hi_list,
+    }
+
+
+def _match_item_by_text(prompt_norm: str, items: List[Dict[str, Any]], id_key: str) -> Optional[Dict[str, Any]]:
+    best_item = None
+    best_score = 0
+    for it in items:
+        title_norm = _strip_accents(str(it.get("title") or "")).lower()
+        tokens = [w for w in re.findall(r"[a-z0-9]+", title_norm) if len(w) >= 2]
+        if not tokens:
+            continue
+        hits = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", prompt_norm))
+        if hits > best_score:
+            best_score = hits
+            best_item = it
+    if best_item is not None and best_score > 0:
+        return best_item
+    return items[0] if len(items) == 1 else None
+
+
+def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Direct Action Mini-Chat for Manual Workbench Right Tab (`M5_more01.md` Line 14):
+    Executes cell tools (`SPLIT`, `MERGE`, `RESIZE`, `HIGHLIGHT/UNHIGHLIGHT`, `RETURN_TO_TRAY`,
+    `PLACE_AT_SLOT`, `AUTO_PLACE_TRAY`) directly on draft state — NEVER emits suggestion cards!
+    """
+    t0 = time.perf_counter()
+    action_override = str(payload.get("action") or "").strip().upper()
+    prompt = str(payload.get("prompt") or "").strip()
+    if action_override == "SPLIT" and not prompt:
+        prompt = f"tách thành {int(payload.get('parts') or 2)} phần"
+    elif action_override == "RESIZE" and not prompt:
+        prompt = f"đổi thời lượng thành {int(payload.get('duration_min') or 60)} phút"
+    elif action_override == "MERGE" and not prompt:
+        prompt = f"gộp tất cả thành {payload.get('new_title') or 'Công việc gộp'}"
+    norm = _strip_accents(prompt).lower()
+    profile = CommitmentsProfile.model_validate(payload.get("commitments") or {})
+    scheduled_blocks = [dict(b) for b in (payload.get("scheduled_blocks") or []) if isinstance(b, dict)]
+    tray_cells = [dict(c) for c in (payload.get("tray_cells") or []) if isinstance(c, dict)]
+    raw_hi = payload.get("highlighted_ids") if payload.get("highlighted_ids") is not None else payload.get("highlighted_block_ids")
+    highlighted_ids = {str(x) for x in (raw_hi or []) if x}
+    raw_sel = payload.get("selected_tray_ids") if payload.get("selected_tray_ids") is not None else payload.get("target_ids")
+    selected_tray_ids = {str(x) for x in (raw_sel or []) if x}
+    algorithm = str(payload.get("algorithm") or "SCORED_GREEDY")
+
+    # 1. SPLIT tool: "tách / chia [ô] thành N phần" or "mỗi phần 30 phút"
+    if re.search(r"\b(?:tach|chia(?:\s*nho)?|split)\b", norm):
+        target = (
+            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
+            or _match_item_by_text(norm, tray_cells, "cell_id")
+        )
+        if target is None:
+            return {
+                "ok": False,
+                "tool_used": "SPLIT",
+                "reply_vi": "Mình chưa rõ bạn muốn tách ô nào ở khay bên phải. Hãy nêu tên công việc hoặc tích chọn ô cần tách nhé!",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+        total_dur = _snap_15(target.get("duration_min") or 60)
+        if total_dur < 30:
+            return {
+                "ok": False,
+                "tool_used": "SPLIT",
+                "reply_vi": f"Ô \"{target['title']}\" chỉ dài {total_dur} phút (tối thiểu 15 phút/ô) nên không thể tách nhỏ hơn.",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+        m_parts = re.search(r"\b(?:thanh\s*)?(\d+)\s*(?:phan|o|cell|buoi|chang|khuc)\b", norm)
+        dur_hint, dur_inferred = _extract_flexible_duration_min(norm)
+        if m_parts:
+            n_parts = max(2, min(total_dur // 15, int(m_parts.group(1))))
+        elif not dur_inferred and dur_hint and dur_hint >= 15:
+            chunk_sz = _snap_15(dur_hint)
+            n_parts = max(2, min(total_dur // 15, int(round(total_dur / float(chunk_sz)))))
+        else:
+            n_parts = 2
+
+        total_slots = total_dur // 15
+        base_s, rem_s = divmod(total_slots, n_parts)
+        part_durs = [(base_s + (1 if i < rem_s else 0)) * 15 for i in range(n_parts)]
+
+        new_tray: List[Dict[str, Any]] = []
+        base_title = re.sub(r"\s*\(Phần\s*\d+/\d+\)\s*$", "", str(target.get("title") or "Công việc")).strip()
+        for c in tray_cells:
+            if str(c.get("cell_id")) != str(target.get("cell_id")):
+                new_tray.append(c)
+                continue
+            for idx, pd in enumerate(part_durs, start=1):
+                new_tray.append(
+                    dict(
+                        target,
+                        cell_id=f"CELL_{uuid.uuid4().hex[:6].upper()}",
+                        task_id=f"{target.get('task_id') or 'T'}_S{idx}_{uuid.uuid4().hex[:3].upper()}",
+                        title=f"{base_title} (Phần {idx}/{n_parts})",
+                        duration_min=pd,
+                    )
+                )
+        return {
+            "ok": True,
+            "tool_used": "SPLIT",
+            "reply_vi": f"✂️ Đã tách **\"{base_title}\"** ({total_dur}p) thành **{n_parts} ô** ({' + '.join(f'{d}p' for d in part_durs)}) trong khay chờ.",
+            "scheduled_blocks": scheduled_blocks,
+            "tray_cells": new_tray,
+            "highlighted_ids": sorted(highlighted_ids),
+            "collision": None,
+            "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    # 2. MERGE tool: "gộp ... thành <Tên mới>"
+    if re.search(r"\b(?:gop|hop\s*nhat|merge|gom)\b", norm):
+        chosen = [c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids]
+        if len(chosen) < 2:
+            matched_all = [
+                c
+                for c in tray_cells
+                if any(
+                    len(tok) >= 3 and re.search(rf"\b{re.escape(tok)}\b", norm)
+                    for tok in re.findall(r"[a-z0-9]+", _strip_accents(str(c.get("title") or "")).lower())
+                )
+            ]
+            chosen = matched_all if len(matched_all) >= 2 else (tray_cells if len(tray_cells) >= 2 and "tat ca" in norm else chosen)
+        if len(chosen) < 2:
+            return {
+                "ok": False,
+                "tool_used": "MERGE",
+                "reply_vi": "Hãy tích chọn ít nhất 2 ô ở khay bên phải (hoặc nêu rõ tên các ô) để mình gộp lại nhé!",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+        m_title = re.search(
+            r"(?:thành|thanh|tên\s*là|ten\s*la|với\s*tên|voi\s*ten|\bas\b)\s+[\"']?([^\"'\n]+?)[\"']?\s*$",
+            prompt,
+            flags=re.IGNORECASE,
+        )
+        merged_title = (
+            m_title.group(1).strip(" .,:;-")
+            if m_title and m_title.group(1).strip()
+            else " + ".join(str(c.get("title") or "") for c in chosen[:2])
+        )
+        merged_dur = _snap_15(sum(int(c.get("duration_min") or 30) for c in chosen))
+        chosen_ids = {str(c.get("cell_id")) for c in chosen}
+        merged_cell = {
+            "cell_id": f"CELL_{uuid.uuid4().hex[:6].upper()}",
+            "task_id": f"TASK_MRG_{uuid.uuid4().hex[:5].upper()}",
+            "title": merged_title,
+            "duration_min": merged_dur,
+            "category": str(chosen[0].get("category") or "ASSIGNMENT"),
+            "priority": max(int(c.get("priority") or 3) for c in chosen),
+            "cognitive_load": max(int(c.get("cognitive_load") or 2) for c in chosen),
+            "deadline_day": next((c.get("deadline_day") for c in chosen if c.get("deadline_day")), None),
+            "deadline_time": next((c.get("deadline_time") for c in chosen if c.get("deadline_time")), "23:59"),
+            "due": min([str(c["due"]) for c in chosen if c.get("due")], default=None),
+        }
+        kept_tray = [c for c in tray_cells if str(c.get("cell_id")) not in chosen_ids] + [merged_cell]
+        return {
+            "ok": True,
+            "tool_used": "MERGE",
+            "reply_vi": f"🔗 Đã gộp {len(chosen)} ô thành **\"{merged_title}\"** (tổng thời lượng `{merged_dur}p`).",
+            "scheduled_blocks": scheduled_blocks,
+            "tray_cells": kept_tray,
+            "highlighted_ids": sorted(highlighted_ids),
+            "collision": None,
+            "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    # 3. RESIZE duration tool: "đổi thời lượng ... thành 90 phút"
+    if re.search(r"\b(?:thoi\s*luong|doi\s*gio\s*lam|tang\s*them|giam\s*xuong|set\s*duration|keo\s*dai)\b", norm):
+        dur_val, dur_inferred = _extract_flexible_duration_min(norm)
+        target_tray = (
+            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
+            or _match_item_by_text(norm, tray_cells, "cell_id")
+        )
+        if target_tray and not dur_inferred and dur_val:
+            snapped = _snap_15(dur_val)
+            target_tray["duration_min"] = snapped
+            return {
+                "ok": True,
+                "tool_used": "RESIZE",
+                "reply_vi": f"⏱️ Đã cập nhật thời lượng của **\"{target_tray['title']}\"** thành `{snapped} phút`.",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+
+    # 4. HIGHLIGHT / UNHIGHLIGHT lock toggle via chat
+    if re.search(r"\b(?:bo\s*khoa|mo\s*khoa|tat\s*highlight|bo\s*ghim|unpin)\b", norm):
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        if blk:
+            highlighted_ids.discard(str(blk["block_id"]))
+            return {
+                "ok": True,
+                "tool_used": "UNHIGHLIGHT",
+                "reply_vi": f"🔓 Đã tắt viền Highlight (mở khóa di chuyển) cho **\"{blk['title']}\"**.",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+    if re.search(r"\b(?:khoa\s*co\s*dinh|bat\s*highlight|ghim\s*o|ghim\s*bai|khoa\s*o)\b", norm):
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        if blk:
+            highlighted_ids.add(str(blk["block_id"]))
+            return {
+                "ok": True,
+                "tool_used": "HIGHLIGHT",
+                "reply_vi": f"📌 Đã bật viền Highlight (khóa cố định) cho **\"{blk['title']}\"**.",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+
+    # 5. Move block back from Left Calendar -> Right Tray
+    if re.search(r"\b(?:dua\s*ve|keo\s*ve|tra\s*ve|bo\s*ra\s*khay|sang\s*tab\s*phai|sang\s*ben\s*phai)\b", norm):
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        if blk:
+            bid = str(blk["block_id"])
+            scheduled_blocks = [b for b in scheduled_blocks if str(b.get("block_id")) != bid]
+            highlighted_ids.discard(bid)
+            tray_cells.append(
+                {
+                    "cell_id": f"CELL_{uuid.uuid4().hex[:6].upper()}",
+                    "task_id": str(blk.get("task_id") or bid),
+                    "title": str(blk.get("title") or "Công việc"),
+                    "duration_min": _snap_15(blk.get("duration_min") or 60),
+                    "category": str(blk.get("category") or "ASSIGNMENT"),
+                    "priority": int(blk.get("priority") or 3),
+                    "cognitive_load": int(blk.get("cognitive_load") or 2),
+                    "deadline_day": blk.get("deadline_day"),
+                    "deadline_time": blk.get("deadline_time") or "23:59",
+                    "due": blk.get("due"),
+                }
+            )
+            return {
+                "ok": True,
+                "tool_used": "RETURN_TO_TRAY",
+                "reply_vi": f"↩️ Đã chuyển **\"{blk['title']}\"** từ lịch về lại khay chờ bên phải.",
+                "scheduled_blocks": scheduled_blocks,
+                "tray_cells": tray_cells,
+                "highlighted_ids": sorted(highlighted_ids),
+                "collision": None,
+            }
+
+    # 6. Place cell at specific day + time ("xếp/đặt ... vào 8h sáng thứ 4")
+    now_day = _resolve_now_weekday(profile)
+    day_tok = _resolve_day_token(prompt, now_day)
+    s_range, _ = _extract_time_range(norm)
+    single_m = re.search(
+        r"\b(?:luc|vao|tu)?\s*(\d{1,2})\s*(?::|h|gio)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
+        norm,
+    )
+    start_hhmm = s_range
+    if not start_hhmm and single_m:
+        start_hhmm = _parse_clock_token(
+            single_m.group(1), single_m.group(2), single_m.group(3), single_m.group(4)
+        )
+        if start_hhmm:
+            hh, mm = map(int, start_hhmm.split(":"))
+            if 1 <= hh <= 11 and re.search(r"\b(?:chieu|toi|dem)\b", norm) and not re.search(r"\b(?:sang|am)\b", norm):
+                start_hhmm = f"{hh + 12:02d}:{mm:02d}"
+
+    if day_tok and start_hhmm:
+        tray_item = (
+            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
+            or _match_item_by_text(norm, tray_cells, "cell_id")
+        )
+        if tray_item is not None:
+            drop_res = execute_workbench_drop_place(
+                {
+                    "commitments": profile.model_dump(mode="json"),
+                    "scheduled_blocks": scheduled_blocks,
+                    "tray_cells": tray_cells,
+                    "highlighted_ids": list(highlighted_ids),
+                    "source_type": "TRAY",
+                    "item_id": tray_item["cell_id"],
+                    "day": day_tok,
+                    "start_time": start_hhmm,
+                    "algorithm": algorithm,
+                }
+            )
+            if not drop_res["ok"]:
+                return {
+                    "ok": False,
+                    "tool_used": "PLACE_AT_SLOT",
+                    "reply_vi": f"🚫 {drop_res['collision']['reason_vi']}",
+                    "scheduled_blocks": drop_res["scheduled_blocks"],
+                    "tray_cells": drop_res["tray_cells"],
+                    "highlighted_ids": drop_res["highlighted_ids"],
+                    "collision": drop_res["collision"],
+                }
+            day_vi = _WEEKDAY_VI_MAP.get(day_tok, day_tok)
+            return {
+                "ok": True,
+                "tool_used": "PLACE_AT_SLOT",
+                "reply_vi": f"📌 Đã đặt **\"{tray_item['title']}\"** vào **{day_vi} lúc {start_hhmm}** (mặc định bật khóa Highlight) và tự động sắp lại các ô không khóa.",
+                "scheduled_blocks": drop_res["scheduled_blocks"],
+                "tray_cells": drop_res["tray_cells"],
+                "highlighted_ids": drop_res["highlighted_ids"],
+                "collision": None,
+            }
+
+        cal_item = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        if cal_item is not None:
+            drop_res = execute_workbench_drop_place(
+                {
+                    "commitments": profile.model_dump(mode="json"),
+                    "scheduled_blocks": scheduled_blocks,
+                    "tray_cells": tray_cells,
+                    "highlighted_ids": list(highlighted_ids),
+                    "source_type": "CALENDAR",
+                    "item_id": cal_item["block_id"],
+                    "day": day_tok,
+                    "start_time": start_hhmm,
+                    "algorithm": algorithm,
+                }
+            )
+            if not drop_res["ok"]:
+                return {
+                    "ok": False,
+                    "tool_used": "PLACE_AT_SLOT",
+                    "reply_vi": f"🚫 {drop_res['collision']['reason_vi']}",
+                    "scheduled_blocks": drop_res["scheduled_blocks"],
+                    "tray_cells": drop_res["tray_cells"],
+                    "highlighted_ids": drop_res["highlighted_ids"],
+                    "collision": drop_res["collision"],
+                }
+            day_vi = _WEEKDAY_VI_MAP.get(day_tok, day_tok)
+            return {
+                "ok": True,
+                "tool_used": "PLACE_AT_SLOT",
+                "reply_vi": f"📌 Đã chuyển **\"{cal_item['title']}\"** sang **{day_vi} lúc {start_hhmm}** và khóa Highlight.",
+                "scheduled_blocks": drop_res["scheduled_blocks"],
+                "tray_cells": drop_res["tray_cells"],
+                "highlighted_ids": drop_res["highlighted_ids"],
+                "collision": None,
+            }
+
+    # 7. Auto-place all remaining tray cells respecting highlighted locks!
+    if tray_cells and re.search(r"\b(?:xep\s*tu\s*dong|tu\s*dong\s*xep|xep\s*het|sap\s*xep\s*het|xep\s*vao\s*lich|auto)\b", norm):
+        combined_units = list(scheduled_blocks)
+        for tc in tray_cells:
+            combined_units.append(
+                {
+                    "block_id": f"{tc.get('task_id') or 'WB'}_{uuid.uuid4().hex[:5].upper()}",
+                    "task_id": str(tc.get("task_id") or f"TASK_{uuid.uuid4().hex[:5]}"),
+                    "title": str(tc.get("title") or "Công việc"),
+                    "duration_min": _snap_15(tc.get("duration_min") or 60),
+                    "category": str(tc.get("category") or "ASSIGNMENT"),
+                    "priority": int(tc.get("priority") or 3),
+                    "cognitive_load": int(tc.get("cognitive_load") or 2),
+                    "deadline_day": tc.get("deadline_day"),
+                    "deadline_time": tc.get("deadline_time") or "23:59",
+                    "due": tc.get("due"),
+                    "start_slot": 0,
+                    "end_slot": 4,
+                }
+            )
+        repacked, overflow = _repack_workbench_calendar(
+            profile, combined_units, highlighted_ids, algorithm=algorithm
+        )
+        placed_cnt = len(tray_cells) - len(overflow)
+        return {
+            "ok": True,
+            "tool_used": "AUTO_PLACE_TRAY",
+            "reply_vi": f"✨ Đã xếp tự động **{placed_cnt}/{len(tray_cells)} ô** từ khay phải vào chỗ trống hợp lệ (giữ cố định toàn bộ các ô đang Highlight).",
+            "scheduled_blocks": repacked,
+            "tray_cells": overflow,
+            "highlighted_ids": sorted(highlighted_ids),
+            "collision": None,
+        }
+
+    return {
+        "ok": False,
+        "tool_used": "HELP",
+        "reply_vi": (
+            "Ở chế độ chỉnh thủ công, mình hỗ trợ thực thi công cụ trực tiếp thay bạn:\n"
+            "• **Tách ô:** *\"Tách bài Giải tích thành 2 phần\"*\n"
+            "• **Gộp ô:** *\"Gộp các ô đang chọn thành Ôn tập tổng hợp\"*\n"
+            "• **Đổi thời lượng:** *\"Đổi thời lượng bài Giải tích thành 90 phút\"*\n"
+            "• **Đặt thẳng vào lịch:** *\"Đặt bài Giải tích vào 8h sáng Thứ 4\"* hoặc *\"Xếp tự động hết các ô bên phải\"*"
+        ),
+        "scheduled_blocks": scheduled_blocks,
+        "tray_cells": tray_cells,
+        "highlighted_ids": sorted(highlighted_ids),
+        "collision": None,
+    }

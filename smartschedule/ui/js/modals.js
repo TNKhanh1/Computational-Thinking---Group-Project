@@ -375,11 +375,13 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
       ${isPinned ? `<span class="badge badge-dark">📌 Đã ghim</span>` : ""}
     </div>
 
-    <!-- 4 nút hành động chính -->
+    <!-- Các nút hành động chính -->
     <div class="block-primary-actions">
       <button type="button" class="btn btn-primary" id="btnQuickCompleteBlock">✅ Đã hoàn thành</button>
+      <button type="button" class="btn btn-tonal" id="btnStartLiveFocusSession">⏱️ Bắt đầu tập trung</button>
       <button type="button" class="btn" id="btnToggleIncompletePanel" aria-expanded="false">⏳ Chưa hoàn thành</button>
       <button type="button" class="btn" id="btnModalTogglePin">${isPinned ? "Bỏ ghim" : isDev ? "📌 Ghim (PINNED)" : "📌 Ghim"}</button>
+      ${srcTask ? `<button type="button" class="btn" id="btnModalEditTask">✏️ Sửa task</button>` : ""}
       ${srcTask ? `<button type="button" class="btn btn-danger" id="btnModalDeleteTask">🗑️ Xóa task</button>` : ""}
     </div>
 
@@ -590,7 +592,15 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     });
   });
 
+  body.querySelector("#btnStartLiveFocusSession")?.addEventListener("click", () => {
+    callbacks.onStartLiveFocus?.(block);
+    callbacks.onClose?.();
+  });
   body.querySelector("#btnModalTogglePin").addEventListener("click", () => callbacks.onTogglePin(block.block_id));
+  body.querySelector("#btnModalEditTask")?.addEventListener("click", () => {
+    callbacks.onClose?.();
+    callbacks.onEditTask?.(block.task_id);
+  });
   body.querySelector("#btnModalDeleteTask")?.addEventListener("click", () => callbacks.onDeleteTask?.(block.task_id));
   body.querySelector("#btnSubmitCheckin").addEventListener("click", () => {
     const actualMin = Number(body.querySelector("#inpActualMin").value) || block.duration_min;

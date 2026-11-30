@@ -24,7 +24,12 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
-from smartschedule.api.chat.brain_executor import execute_brain_plan
+from smartschedule.api.chat.scope_guard import build_out_of_scope_response, is_out_of_scope_request
+from smartschedule.api.chat.brain_executor import (
+    apply_avoid_windows_safely,
+    execute_brain_plan,
+    validate_fixed_interval_against_definition,
+)
 from smartschedule.api.chat.edge_cases import (
     analyze_schedule_edge_cases,
     compute_remaining_and_habit_buffer,
@@ -46,6 +51,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     handle_link_dependency,
     handle_query_schedule,
     is_doc_underestimate,
+    try_handle_task_progress_query,
 )
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
@@ -57,7 +63,12 @@ from smartschedule.core.task_tracer import (
     resolve_target_task_from_prompt,
 )
 from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
-from smartschedule.nlp.chat_brain import plan_chat_turn_with_llm
+from smartschedule.nlp.chat_brain import (
+    BrainTaskSpec,
+    ChatBrainPlan,
+    get_chat_brain_status,
+    plan_chat_turn_with_llm,
+)
 from smartschedule.nlp.clause_condenser import (
     _OFFLINE_NL,
     _WEEKDAY_VI_MAP,
@@ -333,7 +344,56 @@ def _finalize_solve_and_package(
             f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
             for b in placed_for_task
         )
-        reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
+        # DEF-3: Strip LLM-hallucinated clock timestamps not matching solver output blocks
+        is_llm_reply = bool(
+            parser_engine_used
+            and str(parser_engine_used)
+            not in ("regex", "free_deterministic_rules", "spacy_lazy", "deterministic_draft")
+        )
+        if is_llm_reply and reply_vi:
+            actual_clock_tokens = {str(b.start_time) for b in placed_for_task} | {
+                str(b.end_time) for b in placed_for_task
+            }
+            mutated_task_obj = next((t for t in tasks_raw if t.get("task_id") == mutated_task_id), {})
+            mutated_dl_time = str(mutated_task_obj.get("deadline_time") or "")
+            mentioned_times = set()
+            for m in re.finditer(
+                r"\b([01]?\d|2[0-3]):([0-5]\d)\b"
+                r"|\b([01]?\d|2[0-3])h([0-5]\d)\b"
+                r"|\b(?:lúc|vào|từ|đến|tới|luc|vao|tu|den|toi)\s*([01]?\d|2[0-3])h\b"
+                r"|\b([01]?\d|2[0-3])h(?=\s*(?:-|–|—|đến|tới|den|toi|sáng|trưa|chiều|tối|đêm|sang|trua|chieu|toi|dem)\b)",
+                reply_vi,
+                flags=re.IGNORECASE,
+            ):
+                if m.group(1) is not None:
+                    hh, mm = int(m.group(1)), int(m.group(2))
+                elif m.group(3) is not None:
+                    hh, mm = int(m.group(3)), int(m.group(4))
+                elif m.group(5) is not None:
+                    hh, mm = int(m.group(5)), 0
+                else:
+                    hh, mm = int(m.group(6)), 0
+                mentioned_times.add(f"{hh:02d}:{mm:02d}")
+            hallucinated = [
+                tok
+                for tok in mentioned_times
+                if tok not in actual_clock_tokens and tok != mutated_dl_time
+            ]
+            if hallucinated:
+                reply_vi = f"Đã ghi nhận và lên lịch cho **{mutated_title or 'công việc của bạn'}**."
+        if slots_txt not in reply_vi:
+            reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
+    elif (
+        mutated_task_id
+        and str(mutated_task_id) in unplaced_by_id
+        and not (edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"))
+    ):
+        u_info = unplaced_by_id[str(mutated_task_id)]
+        reason_show = str(u_info.get("reason") or "chưa tìm thấy khung giờ hợp lệ").strip()
+        reply_vi = f"⚠️ Chưa thể xếp **{mutated_title or 'công việc này'}** lên lịch ({reason_show})."
+
+    if out.summary.hard_constraint_violations > 0 and "vi phạm" not in reply_vi.lower():
+        reply_vi = f"⚠️ Phát hiện {out.summary.hard_constraint_violations} ràng buộc cứng cần kiểm tra. {reply_vi}"
 
     comm_dict = profile.model_dump(mode="json")
 
@@ -562,6 +622,131 @@ def _maybe_offline_smalltalk_reply(
     }
 
 
+_FAST_PATH_PURE_DURATION_RE = re.compile(
+    r"^\s*(?:⏱\s*)?(?:khoang\s*|tam\s*|chung\s*|mat\s*)?\d+(?:[.,]\d+)?\s*"
+    r"(?:phut|p|mins?|minutes?|m|tieng|gio|hours?|h)(?:\s*ruoi|\s*\d+\s*(?:phut|p)?)?\s*$",
+    re.IGNORECASE,
+)
+_FAST_PATH_PURE_RANGE_RE = re.compile(
+    r"^\s*(?:tu\s*|from\s*)?\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)?"
+    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*(?:-|–|—|\bden\b|\btoi\b|\bto\b)\s*"
+    r"\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)"
+    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _try_fast_path_draft_completion(
+    *,
+    prompt: str,
+    norm_prompt: str,
+    pending_draft: Optional[Dict[str, Any]],
+    profile: CommitmentsProfile,
+    tasks_raw: List[Dict[str, Any]],
+    pinned_raw: List[Dict[str, Any]],
+    completed_blocks: Dict[str, Any],
+    algorithm: str,
+    workspace_id: str,
+    auto_save: bool,
+    now_day: str,
+    t0: float,
+    last_task_id: Optional[str],
+    finalize: Callable[..., Dict[str, Any]],
+    payload: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    Chốt 7 / Lỗi 5: Complete an `LLM_FOLLOWUP` clarification draft with 0 LLM calls
+    ONLY when the user enters a pure duration (`'1 tiếng'`) or pure clock range (`'19:00-20:30'`).
+    """
+    if not isinstance(pending_draft, dict) or pending_draft.get("intent") != "LLM_FOLLOWUP":
+        return None
+    partial = pending_draft.get("partial_task")
+    if not isinstance(partial, dict) or not partial.get("title"):
+        return None
+
+    clean_norm = re.sub(r"^[^\w\d]+", "", norm_prompt).strip()
+    is_pure_dur = bool(_FAST_PATH_PURE_DURATION_RE.match(norm_prompt) or _FAST_PATH_PURE_DURATION_RE.match(clean_norm))
+    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
+    if not (is_pure_dur or is_pure_range):
+        return None
+
+    task_data = dict(partial)
+    exec_payload = dict(payload)
+    if is_pure_range:
+        s_t, e_t = _extract_time_range(clean_norm)
+        if not (s_t and e_t):
+            return None
+        task_data["start_time"] = s_t
+        task_data["end_time"] = e_t
+        task_data["deadline_time"] = e_t
+        sh, sm = map(int, s_t.split(":"))
+        eh, em = map(int, e_t.split(":"))
+        if (eh * 60 + em) <= (sh * 60 + sm):
+            return None
+        task_data["duration_min"] = max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
+        # Ensure executor sees explicit range so DEF-1 preserves chip selection
+        exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
+    else:
+        dur_min, dur_inf = _extract_flexible_duration_min(clean_norm)
+        if dur_inf or not dur_min or dur_min <= 0:
+            return None
+        rounded_dur = max(15, round_up_to_15(int(dur_min)))
+        task_data["duration_min"] = rounded_dur
+        existing_start = str(partial.get("start_time") or "").strip()
+        if re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", existing_start):
+            sh, sm = map(int, existing_start.split(":"))
+            start_min = sh * 60 + sm
+            end_min = min(23 * 60 + 59, start_min + rounded_dur)
+            if end_min > start_min:
+                end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
+                task_data["start_time"] = f"{sh:02d}:{sm:02d}"
+                task_data["end_time"] = end_hhmm
+                task_data["deadline_time"] = end_hhmm
+                exec_payload["prompt"] = f"{partial['title']} từ {task_data['start_time']} đến {end_hhmm}"
+            else:
+                task_data["start_time"] = None
+                task_data["end_time"] = None
+        else:
+            task_data["start_time"] = None
+            task_data["end_time"] = None
+
+    try:
+        spec = BrainTaskSpec.model_validate(task_data)
+    except Exception:
+        return None
+
+    plan = ChatBrainPlan(
+        action="ADD_TASKS",
+        reply_vi=f"Đã lên lịch **{spec.title}** ({spec.duration_min} phút).",
+        tasks_to_add=[spec],
+        thinking_summary_vi="Hoàn tất bản nháp từ câu trả lời ngắn (0 API call).",
+    )
+    dis_fn = (
+        (lambda d: _normalize_delegated_response(_m5_disruption_turn(d), algorithm))
+        if _m5_disruption_turn is not None
+        else None
+    )
+    return execute_brain_plan(
+        plan=plan,
+        meta={"engine_mode": "fast_path", "model_used": "deterministic_draft", "parse_ms": 0.0},
+        profile=profile,
+        tasks_raw=tasks_raw,
+        pinned_raw=pinned_raw,
+        completed_blocks=completed_blocks,
+        algorithm=algorithm,
+        workspace_id=workspace_id,
+        auto_save=auto_save,
+        now_day=now_day,
+        t0=t0,
+        last_task_id=last_task_id,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=dis_fn,
+        payload=exec_payload,
+        adapt_handler=(lambda prof, tks, logs: _m5_adapt(prof, tks, logs)) if _m5_adapt else None,
+    )
+
+
 def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a single conversational scheduling turn cleanly in < 10s SLA."""
     llm_error: Dict[str, Any] = {}
@@ -573,6 +758,7 @@ def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
             "model": "regex",
             "error_code": llm_error.get("code"),
             "error_vi": llm_error.get("message_vi"),
+            "next_model": llm_error.get("next_model"),
         },
     )
     return resp
@@ -647,8 +833,127 @@ def _process_chat_turn_impl(
         t0=t0,
     )
 
+    # Scope guard: scheduling assistant only — off-topic prompts never reach an LLM (0 API calls)
+    if is_out_of_scope_request(prompt, mode_hint=mode_hint, has_attachments=bool(payload.get("attachments"))):
+        oos = build_out_of_scope_response(
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            t0=t0,
+            pending_draft=pending_draft,
+            post_actions=build_post_actions(),
+        )
+        oos["chat_engine"] = {"mode": "offline", "provider": "scope_guard", "model": "scope_guard", "error_code": None, "error_vi": None}
+        return oos
+
+    # (P14a) Attachment check BEFORE ChatBrain (Chốt 5 — preserves USER_VS_DOC_UNDERESTIMATE)
+    attachment_digest_for_llm: Optional[Dict[str, Any]] = None
+    if payload.get("attachments") and not (pending_draft and (pending_draft.get("doc_checked") or pending_draft.get("doc_conflict"))):
+        dg = digest_attachments(payload.get("attachments"), _m7_parse_doc)
+        if dg:
+            dur_att, dur_att_inf = _extract_flexible_duration_min(norm_prompt)
+            if not dur_att_inf and dur_att and is_doc_underestimate(int(dur_att), dg):
+                dl_day_att, day_inf_att = _OFFLINE_NL.extract_deadline_day(norm_prompt, now_day)
+                title_att = _clean_conversational_title(prompt) or dg["filename"]
+                draft_att: Dict[str, Any] = {
+                    "intent": "ADD_TASK",
+                    "title": title_att,
+                    "duration_min": round_up_to_15(int(dur_att)),
+                    "deadline_day": dl_day_att if (not day_inf_att and dl_day_att) else now_day,
+                    "has_time_bounds": True,
+                }
+                ctx_att = ChatTurnContext(
+                    prompt=prompt,
+                    profile=profile,
+                    tasks_raw=tasks_raw,
+                    pinned_raw=pinned_raw,
+                    completed_blocks=completed_blocks,
+                    algorithm=algorithm,
+                    workspace_id=workspace_id,
+                    auto_save=auto_save,
+                    now_day=now_day,
+                    t0=t0,
+                    last_task_id=last_task_id,
+                    pending_draft=pending_draft,
+                    payload=payload,
+                    saved_state=saved_state,
+                )
+                return doc_conflict_response(ctx_att, draft_att, dg, int(draft_att["duration_min"]))
+            attachment_digest_for_llm = dg
+
+    # Fast-path 0-API completion for pure duration/range clarification answers (Chốt 7)
+    fast_res = _try_fast_path_draft_completion(
+        prompt=prompt,
+        norm_prompt=norm_prompt,
+        pending_draft=pending_draft,
+        profile=profile,
+        tasks_raw=tasks_raw,
+        pinned_raw=pinned_raw,
+        completed_blocks=completed_blocks,
+        algorithm=algorithm,
+        workspace_id=workspace_id,
+        auto_save=auto_save,
+        now_day=now_day,
+        t0=t0,
+        last_task_id=last_task_id,
+        finalize=finalize,
+        payload=payload,
+    )
+    if fast_res is not None:
+        return fast_res
+
+    # Deterministic fast-paths before LLM:
+    #   1) Standalone undo/rollback requests
+    #   2) Finished / unfinished user task tracker queries
+    if not pending_draft and not payload.get("attachments") and re.match(
+        r"^\s*(?:(?:cho\s+)?(?:minh|toi|em)\s+)?(?:muon\s+|hay\s+)?(?:hoan\s*tac|undo|rollback|quay\s*lai(?:\s+lich(?:\s+cu|\s+truoc|\s+vua\s+roi)?)?|khoi\s*phuc(?:\s+lich(?:\s+cu|\s+truoc)?)?)\s*[.!?]*\s*$",
+        norm_prompt,
+    ):
+        return {
+            "status": "INFO_ONLY",
+            "intent": "UNDO_NOTICE",
+            "reply_vi": "↩ Để hoàn tác phương án vừa áp dụng, bạn bấm nút **Hoàn tác** ngay trên thông báo hoặc nhắn trực tiếp *\"hoàn tác\"* trên giao diện nhé.",
+            "pending_draft": None,
+            "missing_fields": [],
+            "quick_chips": [],
+            "post_actions": build_post_actions(),
+            "updated_commitments": profile.model_dump(mode="json"),
+            "updated_tasks": tasks_raw,
+            "updated_pinned_blocks": pinned_raw,
+            "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    pre_llm_ctx = ChatTurnContext(
+        prompt=prompt,
+        profile=profile,
+        tasks_raw=tasks_raw,
+        pinned_raw=pinned_raw,
+        completed_blocks=completed_blocks,
+        algorithm=algorithm,
+        workspace_id=workspace_id,
+        auto_save=auto_save,
+        now_day=now_day,
+        t0=t0,
+        last_task_id=last_task_id,
+        pending_draft=pending_draft,
+        payload=payload,
+        saved_state=saved_state,
+    )
+    progress_fast = try_handle_task_progress_query(pre_llm_ctx)
+    if progress_fast is not None:
+        return progress_fast
+
     # LLM-First Structured Action Planner (Gemini Flash + full chat memory & live schedule)
-    if not payload.get("attachments") and mode_hint in ("", "AUTO"):
+    llm_attempted = False
+    api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    allow_chat_brain = (
+        mode_hint in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
+        and not (pending_draft and pending_draft.get("doc_conflict"))
+        and not (pending_draft and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP"))
+    )
+    if allow_chat_brain:
+        if get_chat_brain_status(api_key_override=api_key_ov).get("llm_active"):
+            llm_attempted = True
         brain_res = plan_chat_turn_with_llm(
             prompt=prompt,
             profile=profile,
@@ -656,8 +961,12 @@ def _process_chat_turn_impl(
             current_schedule=payload.get("current_schedule"),
             chat_history=payload.get("chat_history"),
             pending_draft=pending_draft,
-            api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+            api_key_override=api_key_ov,
             error_out=llm_error,
+            mode_hint=mode_hint,
+            attachment_digest=attachment_digest_for_llm,
+            workspace_id=workspace_id,
+            pinned_raw=pinned_raw,
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
@@ -683,6 +992,7 @@ def _process_chat_turn_impl(
                 past_time_checker=_build_past_time_clarification,
                 disruption_handler=dis_fn,
                 payload=payload,
+                adapt_handler=(lambda prof, tks, logs: _m5_adapt(prof, tks, logs)) if _m5_adapt else None,
             )
             if executed is not None:
                 return executed
@@ -1054,6 +1364,33 @@ def _process_chat_turn_impl(
             }
 
         day_val = draft.get("day_of_week") or "ALL"
+        days_to_check = (
+            list(WEEKDAYS)
+            if day_val == "ALL"
+            else (list(day_val) if isinstance(day_val, list) else [str(day_val)])
+        )
+        sh_r, sm_r = map(int, str(draft["start_time"]).split(":"))
+        eh_r, em_r = map(int, str(draft["end_time"]).split(":"))
+        dur_r = max(15, round_up_to_15(((eh_r * 60 + em_r) - (sh_r * 60 + sm_r)) % 1440 or 60))
+        overlap_rec = validate_fixed_interval_against_definition(
+            title=str(draft["title"]),
+            days_to_check=days_to_check,
+            start_time=str(draft["start_time"]),
+            end_time=str(draft["end_time"]),
+            duration_min=dur_r,
+            profile=profile,
+            pinned_raw=pinned_raw,
+            now_day=now_day,
+            intent="ADD_RECURRING",
+            t0=t0,
+            meta=None,
+            pending_draft={k: v for k, v in draft.items() if k not in ("start_time", "end_time")},
+            prompt_prefix=f"Lịch lặp {draft['title']} hằng tuần ",
+        )
+        if overlap_rec is not None:
+            overlap_rec["updated_tasks"] = tasks_raw
+            return overlap_rec
+
         new_event = FixedEvent(
             event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
             title=str(draft["title"]),
@@ -1157,6 +1494,7 @@ def _process_chat_turn_impl(
             parse_prompt,
             now_day,
             api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+            allow_online_llm=not llm_attempted,
         )
         if not pending_draft and parse_prompt
         else None
@@ -1370,10 +1708,31 @@ def _process_chat_turn_impl(
         day_iso = _date_iso_for_weekday(profile, str(target_day))
         start_after_iso = f"{day_iso}T{draft['start_time']}:00+07:00"
         buf_mode = "NONE"
-    elif draft.get("start_after_day"):
-        sa_iso = _date_iso_for_weekday(profile, str(draft["start_after_day"]))
-        sa_time = str(draft.get("start_after_time") or "08:00")
-        start_after_iso = f"{sa_iso}T{sa_time}:00+07:00"
+    else:
+        if draft.get("avoid_windows"):
+            pw_av, sa_d_av, dl_av, sa_t_av = apply_avoid_windows_safely(
+                avoid_wins=list(draft.get("avoid_windows") or []),
+                pref_win=draft.get("preferred_window"),
+                target_day=str(target_day),
+                sa_day_norm=draft.get("start_after_day"),
+                sa_time=draft.get("start_after_time"),
+                dl_time=str(draft.get("deadline_time") or "23:59"),
+                duration_min=final_dur,
+                cognitive_load=int(draft.get("cognitive_load") or 2),
+                profile=profile,
+                pinned_raw=pinned_raw,
+                now_day=now_day,
+            )
+            draft["preferred_window"] = pw_av
+            draft["deadline_time"] = dl_av
+            if sa_d_av:
+                draft["start_after_day"] = sa_d_av
+            if sa_t_av:
+                draft["start_after_time"] = sa_t_av
+        if draft.get("start_after_day"):
+            sa_iso = _date_iso_for_weekday(profile, str(draft["start_after_day"]))
+            sa_time = str(draft.get("start_after_time") or "08:00")
+            start_after_iso = f"{sa_iso}T{sa_time}:00+07:00"
 
     past_add = _build_past_time_clarification(
         intent="ADD_TASK",
@@ -1392,6 +1751,31 @@ def _process_chat_turn_impl(
     )
     if past_add is not None:
         return past_add
+
+    if has_explicit_window and draft.get("start_time") and draft.get("end_time"):
+        overlap_add = validate_fixed_interval_against_definition(
+            title=str(draft["title"]),
+            days_to_check=[str(target_day)],
+            start_time=str(draft["start_time"]),
+            end_time=str(draft["end_time"]),
+            duration_min=final_dur,
+            profile=profile,
+            pinned_raw=pinned_raw,
+            now_day=now_day,
+            intent="ADD_TASK",
+            t0=t0,
+            meta=None,
+            pending_draft={
+                "intent": "ADD_TASK",
+                "title": str(draft["title"]),
+                "duration_min": final_dur,
+                "category": str(draft.get("category") or "ASSIGNMENT"),
+            },
+            prompt_prefix=f"{draft['title']} ",
+        )
+        if overlap_add is not None:
+            overlap_add["updated_tasks"] = tasks_raw
+            return overlap_add
 
     explicit_split_req = "is_splittable" in hidden["updates"]
     if explicit_split_req:
@@ -1417,6 +1801,7 @@ def _process_chat_turn_impl(
         min_chunk_min=min_c,
         max_chunk_min=max_c,
         preferred_window=draft.get("preferred_window"),
+        avoid_windows=list(draft.get("avoid_windows") or []),
         start_after=start_after_iso,
         buffer_mode=buf_mode,
         buffer_multiplier=float(draft.get("buffer_multiplier") or 1.0),

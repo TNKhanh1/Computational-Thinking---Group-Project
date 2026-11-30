@@ -11,17 +11,24 @@
 [data-theme="light"] {
   --p-bg: #f8fafd;
   --p-surface: #eef2f8;
+  --p-surface-2: #e7edf6;
   --p-surface-hover: #e5ebf4;
   --p-card: #ffffff;
   --p-card-glass: #ffffff;
   --p-card-subtle: #f5f7fb;
-  --p-topbar-bg: rgba(248, 250, 253, 0.94);
+  --p-topbar-bg: rgba(248, 250, 253, 0.96);
   --p-ink: #1f2430;
+  --p-text: #1f2430;
   --p-ink-soft: #434b5c;
   --p-muted: #687387;
   --p-faint: #95a0b3;
   --p-line: #e4e9f1;
+  --p-border: #e4e9f1;
   --p-line-strong: #cfd8e6;
+  --p-ok-bg: #eaf6ef;
+  --p-danger: #c43c44;
+  --p-accent-bg: rgba(46, 111, 64, 0.12);
+  --progress-strip-h: 32px;
 
   --p-accent: #1a73e8;
   --p-accent-hover: #155ec0;
@@ -101,17 +108,23 @@
 [data-theme="botanical"] {
   --p-bg: #eef4ec;
   --p-surface: #e2ece0;
+  --p-surface-2: #d8e7d6;
   --p-surface-hover: #d5e4d2;
   --p-card: #fbfdf9;
-  --p-card-glass: rgba(251, 253, 249, 0.91);
+  --p-card-glass: rgba(251, 253, 249, 0.94);
   --p-card-subtle: #f1f6ef;
-  --p-topbar-bg: rgba(244, 249, 242, 0.84);
+  --p-topbar-bg: rgba(244, 249, 242, 0.94);
   --p-ink: #1b2a21;
+  --p-text: #1b2a21;
   --p-ink-soft: #384f40;
   --p-muted: #5a7262;
   --p-faint: #849a8b;
   --p-line: rgba(38, 72, 48, 0.12);
+  --p-border: rgba(38, 72, 48, 0.14);
   --p-line-strong: rgba(38, 72, 48, 0.22);
+  --p-ok-bg: #e5f3e8;
+  --p-danger: #a84739;
+  --p-accent-bg: rgba(46, 111, 64, 0.12);
 
   --p-accent: #2e6f40;
   --p-accent-hover: #245a33;
@@ -175,17 +188,23 @@
 [data-theme="dark"] {
   --p-bg: #111815;
   --p-surface: #1b2621;
+  --p-surface-2: #223029;
   --p-surface-hover: #23312b;
   --p-card: #16201c;
-  --p-card-glass: rgba(20, 29, 25, 0.89);
+  --p-card-glass: rgba(22, 32, 28, 0.94);
   --p-card-subtle: #1b2722;
-  --p-topbar-bg: rgba(17, 24, 21, 0.84);
+  --p-topbar-bg: rgba(17, 24, 21, 0.94);
   --p-ink: #e8f0eb;
+  --p-text: #e8f0eb;
   --p-ink-soft: #bfd0c5;
   --p-muted: #8ea396;
   --p-faint: #677c70;
   --p-line: rgba(215, 238, 224, 0.10);
+  --p-border: rgba(215, 238, 224, 0.13);
   --p-line-strong: rgba(215, 238, 224, 0.18);
+  --p-ok-bg: rgba(82, 183, 120, 0.16);
+  --p-danger: #e47165;
+  --p-accent-bg: rgba(82, 183, 120, 0.16);
 
   --p-accent: #52b778;
   --p-accent-hover: #64c889;
@@ -273,7 +292,6 @@ body::before {
   background-size: cover;
   background-position: center;
   opacity: var(--ambient-opacity);
-  filter: saturate(1.06);
   transition: opacity 320ms var(--ease-out);
 }
 body::after {
@@ -483,8 +501,7 @@ code {
 .textarea { min-height: 76px; resize: vertical; }
 
 .card {
-  background: var(--p-card-glass);
-  backdrop-filter: blur(14px);
+  background: var(--p-card);
   border: 1px solid var(--p-line);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-sm);

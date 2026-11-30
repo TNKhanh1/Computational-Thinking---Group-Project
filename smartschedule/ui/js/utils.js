@@ -227,13 +227,27 @@ export function resolveNowSlot(commitments) {
   return 0;
 }
 
-export function getEnergyForHour(focusPref, hour) {
-  const key = String(focusPref || "BALANCED").toUpperCase();
+export function getEnergyForHour(focusPrefOrCommitments, hour) {
+  const h = (((Number(hour) || 0) % 24) + 24) % 24;
+  if (focusPrefOrCommitments && typeof focusPrefOrCommitments === "object") {
+    const ep = focusPrefOrCommitments.energy_profile;
+    if (ep && typeof ep === "object") {
+      if (ep.hourly_levels && ep.hourly_levels[h] != null) {
+        return Math.max(1, Math.min(3, Number(ep.hourly_levels[h]) || 2));
+      }
+      if (h >= 6 && h < 12 && ep.morning_level != null) return Math.max(1, Math.min(3, Number(ep.morning_level)));
+      if (h >= 12 && h < 18 && ep.afternoon_level != null) return Math.max(1, Math.min(3, Number(ep.afternoon_level)));
+      if (h >= 18 && h < 24 && ep.evening_level != null) return Math.max(1, Math.min(3, Number(ep.evening_level)));
+      if (h < 6 && ep.night_level != null) return Math.max(1, Math.min(3, Number(ep.night_level)));
+    }
+    return getEnergyForHour(focusPrefOrCommitments.focus_preference, h);
+  }
+  const key = String(focusPrefOrCommitments || "BALANCED").toUpperCase();
   const profile = FOCUS_PROFILES[key] || FOCUS_PROFILES.BALANCED;
   const [m, a, e, n] = profile.curve;
-  if (hour >= 6 && hour < 12) return m;
-  if (hour >= 12 && hour < 18) return a;
-  if (hour >= 18 && hour < 24) return e;
+  if (h >= 6 && h < 12) return m;
+  if (h >= 12 && h < 18) return a;
+  if (h >= 18 && h < 24) return e;
   return n;
 }
 

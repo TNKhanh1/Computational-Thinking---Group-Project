@@ -1,0 +1,612 @@
+/*
+ * SmartSchedule UI — Biorhythm & Daily Routine Tab ("Nhịp Sinh Học")
+ * Single-column centered layout: 24h Circadian SVG Wave + 4 Horizontal Sub-Tabs.
+ * Theme-token driven across Botanical, Light, and Dark themes.
+ */
+
+.bio-page {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 18px 24px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bio-ico {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+/* Slim top bar */
+.bio-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bio-topbar-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bio-topbar-title h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--p-ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bio-topbar-title p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--p-muted);
+}
+
+/* 24h Circadian Wave Card */
+.bio-wave-card {
+  background: var(--p-card-glass);
+  border: 1px solid var(--p-line-strong);
+  border-radius: var(--r-xl);
+  padding: 16px 20px 14px;
+  box-shadow: var(--sh-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bio-wave-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bio-wave-head strong {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--p-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bio-wave-hint {
+  font-size: 12px;
+  color: var(--p-muted);
+}
+
+.bio-wave-svg {
+  width: 100%;
+  height: 158px;
+  display: block;
+  overflow: visible;
+  user-select: none;
+}
+
+.bio-wave-gridline {
+  stroke: var(--p-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.bio-wave-axis {
+  stroke: var(--p-line-strong);
+  stroke-width: 1;
+}
+
+.bio-wave-tick {
+  fill: var(--p-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-wave-zone-label {
+  fill: var(--p-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.bio-wave-period-hit {
+  fill: transparent;
+  cursor: pointer;
+  transition: fill 140ms ease;
+}
+
+.bio-wave-period-hit:hover {
+  fill: var(--p-accent-soft);
+  fill-opacity: 0.45;
+}
+
+.bio-wave-sleep-band {
+  fill: var(--st-info-bg);
+  fill-opacity: 0.72;
+  stroke: var(--st-info-border);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.bio-wave-sleep-label {
+  fill: var(--st-info);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.bio-wave-line {
+  fill: none;
+  stroke: var(--p-accent);
+  stroke-width: 2.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.bio-wave-area {
+  pointer-events: none;
+}
+
+.bio-wave-meal-dot {
+  fill: var(--st-warn);
+  stroke: var(--p-card);
+  stroke-width: 2;
+}
+
+.bio-wave-meal-tag {
+  fill: var(--st-warn);
+  font-size: 10px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.bio-wave-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--p-line);
+  font-size: 12px;
+  color: var(--p-muted);
+}
+
+.bio-wave-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: var(--p-ink-soft);
+}
+
+.bio-wave-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.bio-wave-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.bio-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+  margin-right: 4px;
+}
+
+/* 4 Horizontal Sub-Tabs */
+.bio-subtabs {
+  background: var(--p-surface);
+  border: 1px solid var(--p-line);
+  border-radius: var(--r-pill);
+  padding: 4px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.bio-subtab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  border-radius: var(--r-pill);
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--p-muted);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  white-space: nowrap;
+}
+
+.bio-subtab:hover {
+  color: var(--p-ink);
+}
+
+.bio-subtab.active {
+  background: var(--p-card);
+  color: var(--p-ink);
+  box-shadow: var(--sh-sm);
+}
+
+.bio-subtab-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--p-surface);
+  color: var(--p-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-subtab.active .bio-subtab-count {
+  background: var(--p-accent-soft);
+  color: var(--p-accent);
+}
+
+/* Unified Content Card */
+.bio-panel-card {
+  background: var(--p-card);
+  border: 1px solid var(--p-line-strong);
+  border-radius: var(--r-xl);
+  padding: 20px 22px;
+  box-shadow: var(--sh-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.bio-block {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bio-block + .bio-block {
+  padding-top: 18px;
+  border-top: 1px solid var(--p-line);
+}
+
+.bio-block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bio-block-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--p-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bio-block-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--p-muted);
+  line-height: 1.45;
+}
+
+.bio-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Sleep Inline Controls */
+.bio-sleep-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-line);
+}
+
+.bio-sleep-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bio-sleep-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--p-ink-soft);
+}
+
+.bio-sleep-field .input {
+  width: 126px;
+  min-height: 34px;
+  padding: 4px 10px;
+}
+
+/* Chronotype 4-card row */
+.bio-chrono-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bio-choice-card {
+  text-align: left;
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-line);
+  border-radius: var(--r-md);
+  padding: 11px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.bio-choice-card:hover {
+  border-color: var(--p-accent-border);
+  background: var(--p-surface);
+}
+
+.bio-choice-card.active {
+  background: var(--p-accent-soft);
+  border-color: var(--p-accent);
+  box-shadow: 0 0 0 1px var(--p-accent-border);
+}
+
+.bio-choice-card strong {
+  font-size: 13px;
+  color: var(--p-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bio-choice-card span {
+  font-size: 11.5px;
+  color: var(--p-muted);
+  line-height: 1.35;
+}
+
+/* 2x2 Period Energy Grid with Intensity Scale */
+.bio-period-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bio-period-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-line);
+}
+
+.bio-period-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 13px;
+  color: var(--p-ink);
+}
+
+.bio-period-label small {
+  font-size: 11.5px;
+  color: var(--p-muted);
+}
+
+.bio-level-seg {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.bio-lvl-btn {
+  border: 1px solid var(--p-line-strong);
+  background: var(--p-card);
+  color: var(--p-muted);
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.bio-lvl-btn:hover {
+  color: var(--p-ink);
+}
+
+.bio-lvl-btn[data-lvl="1"].active {
+  background: var(--p-surface-hover);
+  border-color: var(--p-line-strong);
+  color: var(--p-ink);
+}
+
+.bio-lvl-btn[data-lvl="2"].active {
+  background: var(--p-accent-pill);
+  border-color: var(--p-accent-border);
+  color: var(--p-accent);
+}
+
+.bio-lvl-btn[data-lvl="3"].active {
+  background: var(--p-accent);
+  border-color: var(--p-accent);
+  color: var(--p-accent-ink);
+}
+
+/* Flat Settings Rows (Meals, Habits, Fixed) */
+.bio-flat-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.bio-flat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 4px;
+  border-bottom: 1px solid var(--p-line);
+  flex-wrap: wrap;
+}
+
+.bio-flat-row:last-child {
+  border-bottom: none;
+}
+
+.bio-flat-main {
+  min-width: 0;
+  flex: 1 1 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bio-flat-main strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--p-ink);
+}
+
+.bio-flat-meta {
+  font-size: 12px;
+  color: var(--p-muted);
+}
+
+.bio-flat-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bio-flat-controls .input,
+.bio-flat-controls .select {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.bio-empty-note {
+  padding: 16px 12px;
+  border-radius: var(--r-md);
+  background: var(--p-card-subtle);
+  border: 1px dashed var(--p-line-strong);
+  font-size: 13px;
+  color: var(--p-muted);
+  text-align: center;
+}
+
+/* Collapsible Add / Edit Drawer Form */
+.bio-drawer-form {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-accent-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bio-preset-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bio-preset-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-muted);
+}
+
+/* Buffer & Adaptation */
+.bio-buffer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bio-adapt-strip {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.bio-dev-note {
+  font-size: 11px;
+  color: var(--p-faint);
+}
+
+@media (max-width: 820px) {
+  .bio-chrono-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bio-period-grid,
+  .bio-buffer-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .bio-page {
+    padding: 14px 12px 44px;
+  }
+  .bio-panel-card {
+    padding: 16px;
+  }
+  .bio-subtabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--r-lg);
+  }
+  .bio-chrono-row {
+    grid-template-columns: 1fr;
+  }
+}

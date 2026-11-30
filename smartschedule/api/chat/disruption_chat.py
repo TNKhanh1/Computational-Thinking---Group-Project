@@ -577,6 +577,9 @@ def handle_disruption_chat_turn(
     event_title = str(parsed["title"])
     day_vi = _WEEKDAY_VI_MAP.get(day_en, day_en)
 
+    if day_en.startswith("Next ") and int(getattr(eff_profile, "horizon_days", 7) or 7) < 14:
+        eff_profile = eff_profile.model_copy(update={"horizon_days": 14})
+
     # Resolve baseline schedule before disruption
     base_schedule: Optional[ScheduleOutput] = None
     if isinstance(raw_sched_in, ScheduleOutput):
@@ -588,6 +591,9 @@ def handle_disruption_chat_turn(
             base_schedule = None
 
     eff_algo = algorithm if algorithm in ("SCORED_GREEDY", "HYBRID_ALNS", "BACKTRACK") else "SCORED_GREEDY"
+    needed_slots = int(getattr(eff_profile, "horizon_days", 7) or 7) * 96
+    if base_schedule is not None and int(getattr(base_schedule.summary, "total_slots", 672) or 672) < needed_slots:
+        base_schedule = None
     if base_schedule is None:
         base_schedule, _, _ = ScheduleController.solve_adaptive(
             profile=eff_profile,

@@ -1,0 +1,1079 @@
+/* ==========================================================================
+   M5_more01 Styles: Top Daily Progress Strip, Right-Click Lock Highlight,
+   1.5s Red Collision Flash, 1-3 Option Cards, Preview Tab & 2/3+1/3 Workbench
+   ========================================================================== */
+
+/* 1. Always-Visible Top Daily Session Progress Bar */
+.daily-progress-strip {
+  position: sticky;
+  top: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 5px 18px;
+  background: var(--p-surface-2, var(--p-surface));
+  border-bottom: 1px solid var(--p-border);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.daily-progress-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  color: var(--p-text);
+  font-weight: 600;
+}
+
+.daily-progress-sub {
+  color: var(--p-muted);
+  font-weight: 500;
+  font-size: 11.5px;
+}
+
+.daily-progress-track {
+  flex: 1;
+  max-width: 460px;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--p-border) 65%, transparent);
+  overflow: hidden;
+  position: relative;
+}
+
+.daily-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--p-accent), color-mix(in srgb, var(--p-accent) 72%, #34d399));
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.daily-progress-pct {
+  min-width: 42px;
+  text-align: right;
+  font-weight: 700;
+  color: var(--p-accent);
+}
+
+/* 2. Right-Click Highlight Lock Border & 1.5s Collision Red Pulse */
+.cal-event.task-block {
+  border-width: 1px;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.cal-event.task-block.is-lock-highlighted,
+.cal-event.task-block.state-pinned,
+.wb-cal-block.is-lock-highlighted {
+  border: 2.5px solid var(--p-accent) !important;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--p-accent) 26%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.12) !important;
+}
+
+@keyframes collisionRedPulse {
+  0% {
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.78), inset 0 0 0 2px #ef4444;
+    transform: translateX(-3px);
+  }
+  20% {
+    transform: translateX(3px);
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.38), inset 0 0 0 2.5px #dc2626;
+  }
+  40% {
+    transform: translateX(-2px);
+  }
+  65% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.32), inset 0 0 0 2px #ef4444;
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+.flash-collision-red {
+  border: 2.5px solid #ef4444 !important;
+  background: color-mix(in srgb, #ef4444 22%, var(--p-surface)) !important;
+  animation: collisionRedPulse 1.55s ease-out forwards !important;
+  z-index: 30 !important;
+}
+
+/* 3. Chat 1-3 Option Cards & Action Bar */
+.chat-proposal-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-option-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.chat-option-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1.5px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-text);
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.chat-option-card:hover {
+  border-color: var(--p-accent);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.08);
+  transform: translateY(-1px);
+}
+
+.chat-option-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--p-text);
+}
+
+.chat-option-eye {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--p-accent);
+}
+
+.chat-option-diff {
+  font-size: 11.5px;
+  color: var(--p-muted);
+  line-height: 1.3;
+}
+
+.chat-option-card.is-accepted {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 10%, var(--p-surface));
+}
+
+.chat-option-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.chat-option-num {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--p-text);
+}
+
+.chat-option-slots {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-accent);
+}
+
+.chat-option-desc {
+  font-size: 11.5px;
+  color: var(--p-muted);
+  line-height: 1.35;
+}
+
+.chat-option-cta {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--p-accent);
+  opacity: 0.9;
+}
+
+.chat-options-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* 4. Floating Option Preview Tab Modal */
+.modal-dialog.modal-option-preview {
+  width: min(94vw, 1080px);
+  max-width: 1080px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-legend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--p-surface-2, var(--p-surface));
+  border: 1px solid var(--p-border);
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.preview-legend-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.preview-legend-dot.is-old {
+  background: color-mix(in srgb, var(--p-muted) 26%, var(--p-surface));
+  border: 1px solid var(--p-border);
+}
+
+.preview-legend-dot.is-new {
+  background: color-mix(in srgb, var(--p-accent) 28%, var(--p-surface));
+  border: 2px solid var(--p-accent);
+}
+
+.preview-mini-cal-scroll {
+  overflow: auto;
+  max-height: 58vh;
+  border: 1px solid var(--p-border);
+  border-radius: 12px;
+  background: var(--p-surface);
+}
+
+.wb-compact-grid {
+  display: grid;
+  grid-template-columns: 48px repeat(7, minmax(84px, 1fr));
+  min-width: 0;
+}
+
+.wb-grid-head {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: var(--p-surface-2, var(--p-surface));
+  border-bottom: 1px solid var(--p-border);
+  padding: 7px 6px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.wb-time-col {
+  border-right: 1px solid var(--p-border);
+  background: var(--p-surface-2, var(--p-surface));
+}
+
+.wb-time-label {
+  height: 44px;
+  padding: 2px 6px 0 0;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--p-muted);
+  border-bottom: 1px dashed color-mix(in srgb, var(--p-border) 55%, transparent);
+}
+
+.wb-day-col {
+  position: relative;
+  border-right: 1px solid color-mix(in srgb, var(--p-border) 65%, transparent);
+  background: var(--p-surface);
+}
+
+.wb-day-col.is-drag-target {
+  background: color-mix(in srgb, var(--p-accent) 6%, var(--p-surface));
+}
+
+.wb-hour-row {
+  height: 44px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--p-border) 45%, transparent);
+}
+
+.wb-cal-block {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 7px;
+  padding: 3px 6px;
+  font-size: 11px;
+  line-height: 1.25;
+  overflow: hidden;
+  user-select: none;
+  z-index: 5;
+}
+
+.wb-cal-block.prev-cell-existing {
+  background: color-mix(in srgb, var(--p-muted) 16%, var(--p-surface));
+  border: 1px solid color-mix(in srgb, var(--p-border) 90%, transparent);
+  color: var(--p-muted);
+  opacity: 0.76;
+}
+
+.wb-cal-block.prev-cell-fixed {
+  background: color-mix(in srgb, var(--p-muted) 11%, var(--p-surface));
+  border: 1px dashed var(--p-border);
+  color: var(--p-muted);
+  opacity: 0.72;
+}
+
+.wb-cal-block.prev-cell-sleep {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--p-muted) 10%, var(--p-surface)),
+    color-mix(in srgb, var(--p-muted) 10%, var(--p-surface)) 6px,
+    color-mix(in srgb, var(--p-muted) 17%, var(--p-surface)) 6px,
+    color-mix(in srgb, var(--p-muted) 17%, var(--p-surface)) 12px
+  );
+  border: 1px solid var(--p-border);
+  color: var(--p-muted);
+  opacity: 0.65;
+}
+
+.wb-cal-block.prev-cell-new {
+  background: color-mix(in srgb, var(--p-accent) 22%, var(--p-surface));
+  border: 2.5px solid var(--p-accent);
+  color: var(--p-text);
+  font-weight: 600;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-accent) 22%, transparent), 0 4px 12px rgba(0, 0, 0, 0.14);
+  z-index: 10;
+}
+
+.wb-cal-block.wb-interactive-task {
+  background: color-mix(in srgb, var(--p-accent) 13%, var(--p-surface));
+  border: 1px solid color-mix(in srgb, var(--p-accent) 42%, var(--p-border));
+  color: var(--p-text);
+  cursor: grab;
+  z-index: 8;
+}
+
+.wb-cal-block.wb-interactive-task:active {
+  cursor: grabbing;
+}
+
+/* 5. Manual 2/3 + 1/3 Split Workbench Modal */
+.modal-dialog.modal-manual-workbench {
+  width: min(97vw, 1380px);
+  max-width: 1380px;
+  height: min(91vh, 860px);
+  max-height: 91vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.wb-split-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  border-top: 1px solid var(--p-border);
+  border-bottom: 1px solid var(--p-border);
+}
+
+.wb-left-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--p-border);
+  background: var(--p-surface);
+}
+
+.wb-pane-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--p-surface-2, var(--p-surface));
+  border-bottom: 1px solid var(--p-border);
+  font-size: 12px;
+}
+
+.wb-cal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.wb-right-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--p-surface-2, var(--p-surface));
+}
+
+.wb-tray-section {
+  flex: 1.15;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--p-border);
+}
+
+.wb-tray-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-tray-list.is-drop-hover {
+  background: color-mix(in srgb, var(--p-accent) 9%, var(--p-surface));
+  outline: 2px dashed var(--p-accent);
+  outline-offset: -4px;
+}
+
+.wb-tray-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1.5px solid color-mix(in srgb, var(--p-accent) 32%, var(--p-border));
+  border-left: 4px solid var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 9%, var(--p-surface));
+  cursor: grab;
+  user-select: none;
+  box-sizing: border-box;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.wb-tray-cell.load-3 {
+  border-left-color: #d46256;
+  background: color-mix(in srgb, #d46256 10%, var(--p-surface));
+}
+
+.wb-tray-cell.load-2 {
+  border-left-color: #d4952a;
+  background: color-mix(in srgb, #d4952a 10%, var(--p-surface));
+}
+
+.wb-tray-cell.load-1 {
+  border-left-color: #359464;
+  background: color-mix(in srgb, #359464 10%, var(--p-surface));
+}
+
+.wb-tray-cell:hover {
+  border-color: var(--p-accent);
+  transform: translateY(-1px);
+}
+
+.wb-tray-cell.is-selected {
+  border-color: var(--p-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--p-accent) 26%, transparent);
+}
+
+.wb-minichat-section {
+  flex: 0.95;
+  min-height: 190px;
+  display: flex;
+  flex-direction: column;
+  background: var(--p-surface);
+}
+
+.wb-minichat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wb-mini-msg {
+  padding: 7px 10px;
+  border-radius: 9px;
+  line-height: 1.38;
+}
+
+.wb-mini-msg.user {
+  align-self: flex-end;
+  background: var(--p-accent);
+  color: #fff;
+  max-width: 88%;
+}
+
+.wb-mini-msg.ai {
+  align-self: flex-start;
+  background: var(--p-surface-2, var(--p-surface));
+  border: 1px solid var(--p-border);
+  color: var(--p-text);
+  max-width: 94%;
+}
+
+.wb-minichat-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--p-border);
+}
+
+/* 6. Right-Click Floating Context Menu & Inline Tool Dialog */
+.wb-context-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 220px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--p-surface);
+  border: 1px solid var(--p-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--p-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-context-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--p-accent) 12%, var(--p-surface));
+}
+
+.wb-context-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wb-inline-tool-bar {
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--p-accent) 9%, var(--p-surface));
+  border-bottom: 1px solid var(--p-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .wb-split-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1.25fr 1fr;
+  }
+  .wb-left-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--p-border);
+  }
+}
+
+/* ==========================================================================
+   M5_more02 Additions:
+     7. Unconfirmed Past Task Red Highlight & Non-clickable Dimmed Past Routines
+     8. Bottom-Left Collapsible Unconfirmed Past Tasks Bar (`^`)
+     9. Header Sunday `+1` Weekly Review Badge & Biorhythm 6-Question Quiz
+   ========================================================================== */
+
+.cal-event.past-routine-dim {
+  opacity: 0.36 !important;
+  pointer-events: none !important;
+  filter: saturate(0.55);
+}
+
+.cal-event.task-block.state-past-unconfirmed {
+  opacity: 1 !important;
+  border: 2px solid #ef4444 !important;
+  border-left: 5px solid #dc2626 !important;
+  background: color-mix(in srgb, #ef4444 18%, var(--p-surface)) !important;
+  box-shadow: 0 3px 12px rgba(220, 38, 38, 0.22);
+  cursor: pointer !important;
+  z-index: 8;
+}
+
+.cal-event.task-block.state-past-unconfirmed:hover {
+  box-shadow: 0 5px 16px rgba(220, 38, 38, 0.34);
+  transform: translateY(-1px);
+}
+
+/* Bottom-Left Collapsible Unconfirmed Past Bar (`^`) */
+.unconfirmed-past-drawer {
+  position: fixed;
+  left: 82px;
+  bottom: 14px;
+  z-index: 55;
+  width: min(410px, calc(100vw - 100px));
+  border-radius: 12px;
+  background: var(--p-surface);
+  border: 1.5px solid rgba(239, 68, 68, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+  transition: left 0.2s ease, transform 0.18s ease;
+}
+
+body.left-sidebar-open .unconfirmed-past-drawer {
+  left: 256px;
+}
+
+@media (max-width: 860px) {
+  .unconfirmed-past-drawer,
+  body.left-sidebar-open .unconfirmed-past-drawer {
+    left: 14px;
+    width: calc(100vw - 28px);
+  }
+}
+
+.unconfirmed-past-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: none;
+  background: color-mix(in srgb, #ef4444 12%, var(--p-surface));
+  color: var(--p-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.unconfirmed-past-bar:hover {
+  background: color-mix(in srgb, #ef4444 18%, var(--p-surface));
+}
+
+.unconfirmed-caret-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: var(--p-surface);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.unconfirmed-past-list {
+  max-height: 250px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-top: 1px solid var(--p-border);
+}
+
+.unconfirmed-past-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--p-surface-2, var(--p-surface));
+  border: 1px solid var(--p-border);
+}
+
+/* Header Weekly Notification Button (`+1` on Sunday) */
+body:not([data-active-view="chat"]):not([data-active-view="calendar"]) .chat-or-calendar-only {
+  display: none !important;
+}
+
+.weekly-review-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.weekly-review-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Biorhythm 6-Question Quiz & Human-Language Summary */
+.bio-quiz-card {
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in srgb, var(--p-accent) 32%, var(--p-border));
+  background: color-mix(in srgb, var(--p-accent) 5%, var(--p-surface));
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bio-quiz-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.bio-quiz-opt {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.bio-quiz-opt:hover {
+  border-color: var(--p-accent);
+}
+
+.bio-quiz-opt.is-chosen {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 14%, var(--p-surface));
+  font-weight: 600;
+}
+
+.bio-human-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.bio-human-item {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--p-surface);
+  border: 1px solid var(--p-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bio-mood-bar-row {
+  display: grid;
+  grid-template-columns: 155px 1fr 44px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.bio-mood-track {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--p-text) 11%, transparent);
+  overflow: hidden;
+}
+
+.bio-mood-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--p-accent), #34d399);
+}
+
+/* ==========================================================================
+   10. Elevated Spotlight Step-by-Step Quiz Modal (1 Question at a time)
+   ========================================================================== */
+
+.modal-backdrop.spotlight-quiz-backdrop {
+  backdrop-filter: blur(7px);
+  background: rgba(10, 18, 14, 0.56);
+}
+
+.modal-dialog.modal-quiz-spotlight {
+  width: min(92vw, 620px);
+  max-width: 620px;
+  border-radius: 18px;
+  border: 2px solid color-mix(in srgb, var(--p-accent) 48%, var(--p-border));
+  background: var(--p-surface);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34), 0 0 0 4px color-mix(in srgb, var(--p-accent) 14%, transparent);
+  overflow: hidden;
+}
+
+.spotlight-quiz-header {
+  background: color-mix(in srgb, var(--p-accent) 10%, var(--p-surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--p-accent) 24%, var(--p-border));
+  padding: 14px 20px;
+}
+
+.quiz-step-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quiz-step-dot {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--p-text) 12%, transparent);
+  transition: background 0.2s ease;
+}
+
+.quiz-step-dot.is-done {
+  background: color-mix(in srgb, var(--p-accent) 60%, transparent);
+}
+
+.quiz-step-dot.is-active {
+  background: var(--p-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--p-accent) 55%, transparent);
+}
+
+.quiz-question-box {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--p-accent) 7%, var(--p-surface));
+  border: 1.5px solid color-mix(in srgb, var(--p-accent) 26%, var(--p-border));
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--p-text);
+}
+
+.quiz-spotlight-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quiz-spotlight-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 13px 16px;
+  border-radius: 13px;
+  border: 2px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-text);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.05);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.quiz-spotlight-opt:hover {
+  border-color: var(--p-accent);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.1);
+}
+
+.quiz-spotlight-opt.is-chosen {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 15%, var(--p-surface));
+  font-weight: 700;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--p-accent) 24%, transparent);
+}
+
+.quiz-opt-radio {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid var(--p-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.quiz-spotlight-opt.is-chosen .quiz-opt-radio {
+  border-color: var(--p-accent);
+  background: var(--p-accent);
+  color: #fff;
+}
+
+/* List View Top Category Tabs (`Nhiệm vụ` | `Thói quen` | `Lịch cố định`) */
+.list-category-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.list-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-radius: 10px;
+  border: 1.5px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.list-cat-tab:hover {
+  border-color: var(--p-accent);
+  color: var(--p-text);
+}
+
+.list-cat-tab.active {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 13%, var(--p-surface));
+  color: var(--p-text);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--p-accent) 16%, transparent);
+}
+
+/* Workbench Snap Ghost & Inline Pin Control */
+.wb-snap-ghost {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 7px;
+  border: 2px dashed var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 16%, transparent);
+  color: var(--p-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 5px;
+  pointer-events: none;
+  z-index: 25;
+}
+.wb-snap-ghost.is-warn {
+  border-color: var(--st-warn);
+  background: rgba(201, 146, 44, 0.18);
+}
+.wb-snap-ghost.is-blocked {
+  border-color: var(--p-danger);
+  background: rgba(196, 60, 68, 0.22);
+}
+.wb-pin-toggle-btn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 3px;
+  opacity: 0.78;
+}
+.wb-pin-toggle-btn:hover,
+.wb-pin-toggle-btn.is-pinned {
+  opacity: 1;
+}
+.is-dragging-wb-block {
+  opacity: 0.55;
+}
+
+/* Minimal Progress Strip Pill & User Task Tracker Modal */
+.daily-tracker-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--p-border);
+  background: var(--p-card);
+  color: var(--p-text);
+  white-space: nowrap;
+}
+.daily-tracker-pill:hover {
+  border-color: var(--p-accent);
+  color: var(--p-accent);
+}
+.tracker-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tracker-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tracker-tab.active {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 12%, var(--p-card));
+  color: var(--p-text);
+}
+.tracker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+.tracker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p-border);
+  background: var(--p-card);
+}
+.tracker-row.is-done {
+  opacity: 0.85;
+}
+.tracker-row-main {
+  min-width: 0;
+  flex: 1;
+}
+.tracker-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.tracker-row-meta {
+  font-size: 11.5px;
+  color: var(--p-muted);
+  margin-top: 2px;
+}
+.tracker-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.tracker-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--p-muted);
+  border: 1px dashed var(--p-border);
+  border-radius: 10px;
+}

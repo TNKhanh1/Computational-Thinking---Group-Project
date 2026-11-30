@@ -132,6 +132,59 @@ function _renderEdgeCaseCard(edgeCase, msgId = "") {
     </div>`;
 }
 
+function _renderProposalBundle(msg) {
+  const bundle = msg.proposalBundle;
+  if (!bundle) return "";
+  if (bundle.status === "ACCEPTED") {
+    return `
+      <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>✅ Đã xác nhận cập nhật lịch: <strong>${esc(bundle.acceptedLabel || "Phương án đã chọn")}</strong></span>
+        <button type="button" class="btn btn-sm btn-ghost" data-undo-accepted-option title="Khôi phục lại lịch trước đó">↩ Hoàn tác</button>
+      </div>`;
+  }
+
+  const opts = Array.isArray(bundle.options) ? bundle.options : [];
+  const cardsHtml = opts
+    .map(
+      (opt, idx) => `
+      <div class="chat-option-card">
+        <div class="chat-option-card-top">
+          <span class="chat-option-title">Phương án ${opt.option_number || idx + 1}</span>
+          <span class="chat-option-eye">${esc(opt.badge_vi || "Gợi ý")}</span>
+        </div>
+        <div class="chat-option-diff">${esc(opt.diff_tag_vi || opt.placement_summary_vi || "Xem trước trên lưới lịch")}</div>
+        <div class="chat-option-card-actions">
+          <button type="button"
+                  class="btn btn-sm btn-ghost chat-option-direct-btn"
+                  data-preview-opt-id="${esc(opt.option_id)}"
+                  data-preview-msg-id="${esc(msg.id)}">👁️ Xem trước</button>
+          <button type="button"
+                  class="btn btn-sm btn-primary chat-option-direct-btn"
+                  data-accept-opt-id="${esc(opt.option_id)}"
+                  data-accept-msg-id="${esc(msg.id)}">✓ Chọn ngay</button>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  return `
+    <div class="chat-proposal-wrap">
+      ${cardsHtml ? `<div class="chat-option-cards-grid">${cardsHtml}</div>` : ""}
+      <div class="chat-options-footer">
+        ${
+          opts.length > 0
+            ? `<button type="button" class="btn btn-sm btn-tonal" data-regen-options-msg="${esc(msg.id)}">
+                 🔄 Đề xuất thêm 1–3 option khác
+               </button>`
+            : ""
+        }
+        <button type="button" class="btn btn-sm" data-open-workbench-msg="${esc(msg.id)}">
+          🛠️ Tự chỉnh thủ công
+        </button>
+      </div>
+    </div>`;
+}
+
 function _renderMessageBubble(msg) {
   if (msg.role === "user") {
     return `
@@ -221,6 +274,8 @@ function _renderMessageBubble(msg) {
        </div>`
     : "";
 
+  const hasPendingProposal = Boolean(msg.proposalBundle && msg.proposalBundle.status !== "ACCEPTED");
+
   return `
     <div class="chat-msg chat-msg-ai">
       <div class="chat-avatar" aria-hidden="true">AI</div>
@@ -230,10 +285,11 @@ function _renderMessageBubble(msg) {
         <div class="chat-ai-text">${esc(msg.text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>
         ${metaParts.join("")}
         ${remHtml}
+        ${_renderProposalBundle(msg)}
         ${_renderEdgeCaseCard(msg.edgeCase, msg.id)}
         ${_renderHiddenParamDebugCard(tracedTaskObj)}
         ${chipsHtml ? `<div class="chat-chip-row">${chipsHtml}</div>` : ""}
-        ${postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}
+        ${!hasPendingProposal && postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}
         ${engineTagHtml}
       </div>
     </div>`;
@@ -346,6 +402,24 @@ function _renderChatSurface(container, { compact = false } = {}) {
     )
     .join("");
 
+  const prevInput = container.querySelector("[data-chat-input]");
+  const preservedDraft = prevInput ? prevInput.value : "";
+  const hadFocus = Boolean(prevInput && document.activeElement === prevInput);
+  const selStart = prevInput?.selectionStart ?? preservedDraft.length;
+  const selEnd = prevInput?.selectionEnd ?? preservedDraft.length;
+
+  const prevScrollBox = container.querySelector("[data-chat-scroll]");
+  const hadPrevScroll = Boolean(prevScrollBox);
+  const prevScrollTop = prevScrollBox ? prevScrollBox.scrollTop : 0;
+  const wasNearBottom =
+    !prevScrollBox ||
+    prevScrollBox.scrollHeight - prevScrollBox.scrollTop - prevScrollBox.clientHeight <= 36;
+  const msgs = state.chatMessages || [];
+  const lastMsg = msgs[msgs.length - 1];
+  const nextSig = `${msgs.length}:${lastMsg?.id || ""}:${state.chatBusy ? 1 : 0}`;
+  const prevSig = container._chatScrollSig;
+  container._chatScrollSig = nextSig;
+
   container.innerHTML = `
     <div class="chat-surface ${compact ? "is-copilot" : "is-full"}">
       ${copilotHeaderHtml}
@@ -370,8 +444,26 @@ function _renderChatSurface(container, { compact = false } = {}) {
       </div>
     </div>`;
 
+  const nextInput = container.querySelector("[data-chat-input]");
+  if (nextInput && preservedDraft) {
+    nextInput.value = preservedDraft;
+  }
+  if (nextInput && hadFocus && !state.chatBusy) {
+    nextInput.focus();
+    try {
+      nextInput.setSelectionRange(selStart, selEnd);
+    } catch {}
+  }
+
   const scrollBox = container.querySelector("[data-chat-scroll]");
-  if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+  if (scrollBox) {
+    scrollBox.style.scrollBehavior = "auto";
+    if (!hadPrevScroll || nextSig !== prevSig) {
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    } else {
+      scrollBox.scrollTop = wasNearBottom ? scrollBox.scrollHeight : prevScrollTop;
+    }
+  }
 }
 
 function _wireChatContainer(container, callbacks) {
@@ -499,7 +591,49 @@ function _wireChatContainer(container, callbacks) {
       const act = btn.getAttribute("data-chat-post-action");
       if (act === "OPEN_CALENDAR") {
         callbacks.onOpenCalendarView?.();
+      } else if (act === "OPEN_TASK_TRACKER_FINISHED") {
+        callbacks.onOpenTaskTracker?.("finished");
+      } else if (act === "OPEN_TASK_TRACKER_UNFINISHED") {
+        callbacks.onOpenTaskTracker?.("unfinished");
       }
+    });
+  });
+
+  container.querySelectorAll("[data-undo-accepted-option]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.onUndo?.();
+    });
+  });
+
+  container.querySelectorAll("[data-preview-opt-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-preview-msg-id");
+      const oId = btn.getAttribute("data-preview-opt-id");
+      if (mId && oId) callbacks.onPreviewChatOption?.(mId, oId);
+    });
+  });
+
+  container.querySelectorAll("[data-accept-opt-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-accept-msg-id");
+      const oId = btn.getAttribute("data-accept-opt-id");
+      const targetMsg = (state.chatMessages || []).find((m) => m.id === mId);
+      const chosen = (targetMsg?.proposalBundle?.options || []).find((o) => o.option_id === oId);
+      if (mId && chosen) callbacks.onAcceptChatOption?.(mId, chosen);
+    });
+  });
+
+  container.querySelectorAll("[data-regen-options-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-regen-options-msg");
+      if (mId) callbacks.onRegenerateChatOptions?.(mId);
+    });
+  });
+
+  container.querySelectorAll("[data-open-workbench-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-open-workbench-msg");
+      if (mId) callbacks.onOpenManualWorkbench?.(mId);
     });
   });
 
