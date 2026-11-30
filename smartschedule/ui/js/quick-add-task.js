@@ -101,6 +101,14 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
 
   bodyEl.innerHTML = `
     <form id="frmQuickAddTask" class="quick-add-form" novalidate>
+      <div class="doc-upload-bar">
+        <span>📄 Có đề bài / đề cương (<code>.pdf</code>, <code>.md</code>, <code>.txt</code>)?</span>
+        <div>
+          <input type="file" id="inpQuickDocFile" accept=".pdf,.md,.txt" hidden />
+          <button type="button" class="btn btn-sm btn-tonal" id="btnQuickUploadDoc">📎 Tạo các bước từ file</button>
+        </div>
+      </div>
+
       <div class="field">
         <label for="inpQuickTaskTitle">1. Tên công việc</label>
         <input
@@ -191,6 +199,105 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
   const clearDlBtn = bodyEl.querySelector("#btnQuickClearDeadline");
   const aiPanelEl = bodyEl.querySelector("#quickTaskAiPanel");
   const suggestBtn = bodyEl.querySelector("#btnQuickTaskSuggest");
+  const uploadDocBtn = bodyEl.querySelector("#btnQuickUploadDoc");
+  const uploadDocInp = bodyEl.querySelector("#inpQuickDocFile");
+
+  const renderDocChecklistPanel = (plan) => {
+    if (!plan || !plan.ok || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
+      aiPanelEl.hidden = false;
+      aiPanelEl.innerHTML = `<div class="quick-add-ai-notice" style="color:var(--st-danger);">⚠️ ${esc(plan?.warning_vi || "Không tìm thấy các bước công việc rõ ràng trong tệp này.")}</div>`;
+      return;
+    }
+
+    if (plan.doc_title && !titleEl.value.trim()) {
+      titleEl.value = plan.doc_title;
+    }
+    if (plan.detected_deadline_date && !dueDateEl.value) {
+      dueDateEl.value = plan.detected_deadline_date;
+      dueTimeEl.value = plan.detected_deadline_time || "23:59";
+      explicitNoDeadline = false;
+    }
+
+    const stepsHtml = plan.subtasks
+      .map(
+        (st, idx) => `
+      <div class="doc-plan-row" data-quick-doc-row="${idx}">
+        <input type="checkbox" data-quick-doc-chk="${idx}" ${st.checked !== false ? "checked" : ""} />
+        <div class="doc-plan-row-title">
+          ${idx + 1}. ${esc(st.title)}
+          ${st.depends_on_prev ? `<span class="badge badge-info" style="font-size:10px;padding:1px 5px;margin-left:4px;">Sau #${idx}</span>` : ""}
+        </div>
+        <span class="badge badge-neutral" style="font-size:10px;">${st.cognitive_load === 3 ? "Sâu" : st.cognitive_load === 1 ? "Nhẹ" : "Vừa"}</span>
+        <input type="number" class="input mono doc-plan-dur" data-quick-doc-dur="${idx}" min="15" max="240" step="15" value="${Number(st.estimated_min || 60)}" aria-label="Phút" />
+        <span style="font-size:11px;color:var(--p-muted);">p</span>
+      </div>`
+      )
+      .join("");
+
+    aiPanelEl.hidden = false;
+    aiPanelEl.innerHTML = `
+      <div class="doc-plan-card" style="margin-top:0;">
+        <div class="doc-plan-head">
+          <strong>📑 ${esc(plan.filename)} (${plan.subtasks.length} bước)</strong>
+          <span style="color:var(--p-muted);font-size:11.5px;">${plan.engine === "gemini" ? "✨ AI phân tích" : plan.engine === "cache" ? "⚡ Cache 0ms" : "⚙️ Phân tích cục bộ"}</span>
+        </div>
+        <div class="doc-plan-list">${stepsHtml}</div>
+        <div class="doc-plan-footer">
+          <span style="font-size:11.5px;color:var(--p-muted);">Bỏ tick bước đã xong hoặc sửa số phút trước khi xếp lịch</span>
+          <button type="button" class="btn btn-sm btn-primary" id="btnQuickCommitDocSteps">✨ Thêm &amp; Xếp lịch các bước đã chọn</button>
+        </div>
+      </div>`;
+
+    aiPanelEl.querySelector("#btnQuickCommitDocSteps")?.addEventListener("click", async () => {
+      const selectedSubtasks = plan.subtasks
+        .map((st, idx) => {
+          const chk = aiPanelEl.querySelector(`[data-quick-doc-chk="${idx}"]`)?.checked;
+          const durVal = Number(aiPanelEl.querySelector(`[data-quick-doc-dur="${idx}"]`)?.value) || st.estimated_min || 60;
+          return { ...st, checked: Boolean(chk), estimated_min: Math.max(15, Math.ceil(durVal / 15) * 15) };
+        })
+        .filter((s) => s.checked);
+
+      if (selectedSubtasks.length === 0) {
+        callbacks.onToast?.("Bạn hãy chọn ít nhất 1 bước công việc để xếp lịch.", "warn");
+        return;
+      }
+      await callbacks.onCommitAttachmentSubtasks?.({
+        subtasks: selectedSubtasks,
+        doc_title: plan.doc_title || titleEl.value.trim(),
+        deadline_date: explicitNoDeadline ? null : dueDateEl.value || weekendIso,
+        deadline_time: explicitNoDeadline ? null : dueTimeEl.value || "23:59",
+        suggested_priority: plan.suggested_priority || 4,
+        source: "quick_add",
+      });
+    });
+  };
+
+  uploadDocBtn?.addEventListener("click", () => uploadDocInp?.click());
+  uploadDocInp?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const lowerName = String(file.name || "").toLowerCase();
+    const reader = new FileReader();
+    aiPanelEl.hidden = false;
+    aiPanelEl.innerHTML = `<div class="quick-add-ai-loading">📄 Đang đọc &amp; tách việc từ "${esc(file.name)}"...</div>`;
+    reader.onload = async () => {
+      try {
+        const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
+        const res = await api.decomposeAttachment({
+          filename: file.name,
+          content: String(reader.result || ""),
+          prompt_hint: titleEl.value.trim(),
+          gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
+        });
+        renderDocChecklistPanel(res);
+      } catch (err) {
+        aiPanelEl.innerHTML = `<div class="quick-add-ai-notice" style="color:var(--st-danger);">Lỗi đọc tệp: ${esc(err.message)}</div>`;
+      }
+    };
+    if (lowerName.endsWith(".pdf")) reader.readAsDataURL(file);
+    else reader.readAsText(file);
+    e.target.value = "";
+  });
 
   const syncDurationPills = () => {
     const val = Number(durEl.value);

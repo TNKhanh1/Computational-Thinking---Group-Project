@@ -103,10 +103,16 @@ try:  # M5 — cross-week preference adaptation (Pattern P13)
 except ImportError:  # pragma: no cover
     _m5_adapt = None
 
-try:  # M7 — DocumentConstraintDigest (Pattern P14a)
-    from smartschedule.nlp.doc_attachment_parser import parse_document_constraint_digest as _m7_parse_doc  # type: ignore
+try:  # M7 — DocumentConstraintDigest & Dual-Mode Decomposer (Pattern P14a)
+    from smartschedule.nlp.doc_attachment_parser import (  # type: ignore
+        decompose_attachment_to_tasks as _m7_decompose_doc,
+        extract_attachment_text_with_meta as _m7_extract_meta,
+        parse_document_constraint_digest as _m7_parse_doc,
+    )
 except ImportError:  # pragma: no cover
     _m7_parse_doc = None
+    _m7_decompose_doc = None
+    _m7_extract_meta = None
 
 try:  # M3 — sleep / chronotype / habit chat
     from smartschedule.api.chat.profile_habit_chat import (  # type: ignore
@@ -845,6 +851,81 @@ def _process_chat_turn_impl(
         )
         oos["chat_engine"] = {"mode": "offline", "provider": "scope_guard", "model": "scope_guard", "error_code": None, "error_vi": None}
         return oos
+
+    # Scanned PDF & Explicit Attachment Decomposition Card (Task 2 pipeline)
+    if payload.get("attachments") and not (pending_draft and (pending_draft.get("doc_checked") or pending_draft.get("doc_conflict"))):
+        if _m7_extract_meta is not None:
+            for att in payload.get("attachments") or []:
+                if not isinstance(att, dict) or att.get("content") is None:
+                    continue
+                att_name = str(att.get("filename") or att.get("name") or "attachment.txt")
+                try:
+                    att_meta = _m7_extract_meta(att_name, att.get("content"))
+                except Exception:
+                    att_meta = {}
+                if att_meta.get("is_scanned_pdf"):
+                    return {
+                        "status": "NEEDS_CLARIFICATION",
+                        "intent": "DECOMPOSE_ATTACHMENT",
+                        "conflict": "SCANNED_IMAGE_PDF",
+                        "reply_vi": att_meta.get("warning_vi")
+                        or "File PDF này ở dạng ảnh chụp/scan (không có chữ chọn được). Bạn hãy tải bản PDF có chữ hoặc dán nhanh yêu cầu vào chat nhé!",
+                        "pending_draft": None,
+                        "missing_fields": ["readable_text"],
+                        "quick_chips": [],
+                        "post_actions": build_post_actions(),
+                        "updated_commitments": profile.model_dump(mode="json"),
+                        "updated_tasks": tasks_raw,
+                        "updated_pinned_blocks": pinned_raw,
+                        "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+
+        explicit_decomp_cue = not norm_prompt.strip() or bool(
+            re.search(
+                r"\b(?:doc\s*(?:file|tai\s*lieu|de\s*bai)|tach\s*(?:viec|thanh|nho|cac\s*buoc)|"
+                r"chia\s*(?:nho|thanh)|phan\s*tich\s*(?:file|tep(?:\s*dinh\s*kem)?|de\s*bai|tai\s*lieu)|"
+                r"tao\s*(?:cac\s*)?buoc|len\s*(?:ke\s*hoach|lich)\s*tu\s*file|decompose|subtasks?|checklist)\b",
+                norm_prompt,
+            )
+        )
+        if explicit_decomp_cue and _m7_decompose_doc is not None:
+            first_att = next(
+                (a for a in (payload.get("attachments") or []) if isinstance(a, dict) and a.get("content") is not None),
+                None,
+            )
+            if first_att is not None:
+                plan = _m7_decompose_doc(
+                    str(first_att.get("filename") or first_att.get("name") or "attachment.txt"),
+                    first_att.get("content"),
+                    prompt_hint=prompt,
+                    api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+                )
+                if plan.get("ok") and plan.get("subtasks"):
+                    steps_vi = "\n".join(
+                        f"{i + 1}. **{st['title']}** — `{st['estimated_min']}p`"
+                        + (" _(làm sau bước trước)_" if st.get("depends_on_prev") else "")
+                        for i, st in enumerate(plan["subtasks"])
+                    )
+                    return {
+                        "status": "INFO_ONLY",
+                        "intent": "DECOMPOSE_ATTACHMENT",
+                        "finalized": False,
+                        "finalized_message_vi": "",
+                        "reply_vi": (
+                            f"📑 Đã đọc **{plan['filename']}** và tách thành **{len(plan['subtasks'])} bước** "
+                            f"(tổng ~**{plan['suggested_total_min']} phút**):\n{steps_vi}\n\n"
+                            "Bạn có thể bỏ tick các bước đã làm xong hoặc sửa số phút ngay bên dưới trước khi bấm xếp lịch!"
+                        ),
+                        "attachment_plan": plan,
+                        "pending_draft": None,
+                        "missing_fields": [],
+                        "quick_chips": [],
+                        "post_actions": build_post_actions(),
+                        "updated_commitments": profile.model_dump(mode="json"),
+                        "updated_tasks": tasks_raw,
+                        "updated_pinned_blocks": pinned_raw,
+                        "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
 
     # (P14a) Attachment check BEFORE ChatBrain (Chốt 5 — preserves USER_VS_DOC_UNDERESTIMATE)
     attachment_digest_for_llm: Optional[Dict[str, Any]] = None

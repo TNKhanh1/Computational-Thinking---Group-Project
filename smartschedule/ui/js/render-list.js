@@ -398,11 +398,29 @@ export function renderListView(container, callbacks) {
         temporal,
         hasWarning: warningBlockIds.has(b.block_id) || (load === 3 && energy === 1),
       });
+
+      const restEnd = endMin + 15;
+      const overlapsFixedOrNext =
+        fixedEvs.some((fe) => fe.startMin < restEnd && fe.endMin > endMin) ||
+        dayBlocks.some((nb) => nb.block_id !== b.block_id && slotToMinuteInDay(nb.start_slot) < restEnd && slotToMinuteInDay(nb.start_slot) >= endMin);
+      if ((load === 3 || dur >= 90) && restEnd <= 1440 && !overlapsFixedOrNext) {
+        items.push({
+          kind: "rest",
+          startMin: endMin,
+          endMin: restEnd,
+          durationMin: 15,
+          title: "Nghỉ giải lao ngắn",
+          category: "REST",
+          temporal: d * 96 + Math.floor(restEnd / 15) <= nowSlot ? "past" : d * 96 + Math.floor(endMin / 15) <= nowSlot ? "now" : "future",
+          hasWarning: false,
+        });
+      }
     }
 
     items.sort((a, b) => a.startMin - b.startMin);
 
     const filtered = items.filter((it) => {
+      if (it.kind === "rest" && (filter === "study" || filter === "warning" || search)) return false;
       if (filter === "study" && it.kind !== "study") return false;
       if (filter === "past" && it.temporal !== "past") return false;
       if (filter === "today" && !isToday) return false;
@@ -426,6 +444,16 @@ export function renderListView(container, callbacks) {
             : it.temporal === "past"
               ? `<span class="badge badge-neutral">Đã qua</span>`
               : `<span class="badge badge-ok">Sắp tới</span>`;
+
+        if (it.kind === "rest") {
+          return `
+            <div class="chrono-item is-rest ${it.temporal === "past" ? "is-past" : ""}" style="opacity:0.75;">
+              <div><span class="badge badge-teal">Nghỉ 15p</span></div>
+              <div class="mono" style="font-size:12px;">${minToHHMM(it.startMin)} – ${minToHHMM(it.endMin)}</div>
+              <div style="color:var(--p-muted);font-size:12.5px;">☕ ${esc(it.title)}</div>
+              <div></div>
+            </div>`;
+        }
 
         if (it.kind === "sleep") {
           return `

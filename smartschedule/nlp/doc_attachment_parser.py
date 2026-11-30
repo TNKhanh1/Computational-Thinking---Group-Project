@@ -14,6 +14,9 @@ Architectural compliance (`INV-5` Memory Budget):
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
+import copy
+import hashlib
 import io
 import math
 import os
@@ -28,6 +31,13 @@ from smartschedule.core.models import GRADE_WEIGHT_TO_PRIORITY
 from smartschedule.core.utils import round_up_to_15
 
 MAX_ATTACHMENT_BYTES: int = 20 * 1024 * 1024  # 20 MB hard cap
+_MAX_DECOMPOSE_CACHE: int = 32
+_DECOMPOSE_CACHE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+_SCANNED_PDF_WARNING_VI = (
+    "File PDF này ở dạng ảnh chụp/scan (không có chữ chọn được). "
+    "Bạn hãy tải bản PDF có chữ hoặc dán nhanh phần yêu cầu vào khung chat nhé!"
+)
 
 _MILESTONE_HEADING_RE = re.compile(
     r"^\s*(?:#{1,4}\s*)?(?:[-*•]\s*)?"
@@ -52,8 +62,25 @@ _NUMBERED_PREFIX_RE = re.compile(
 
 _SKIP_SECTION_RE = re.compile(
     r"^(?:overview|introduction|background|submission(?:\s+guidelines?)?|"
-    r"academic\s+integrity|references|grading\s+rubric|notes?|"
-    r"tong\s*quan|gioi\s*thieu|quy\s*dinh\s*nop\s*bai|tai\s*lieu\s*tham\s*khao)$",
+    r"academic\s+integrity|plagiarism|late\s+(?:submission|policy)|references|bibliography|grading\s+rubric|notes?|"
+    r"tong\s*quan|gioi\s*thieu|quy\s*dinh\s*(?:nop\s*bai|hoc\s*vu)|dao\s*duc\s*hoc\s*thuat|tai\s*lieu\s*tham\s*khao)$",
+    re.IGNORECASE,
+)
+
+_BOILERPLATE_HEADING_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:academic\s+integrity|plagiarism(?:\s+policy)?|late\s+(?:submission|penalty|policy)|"
+    r"submission\s+guidelines?|references|bibliography|marking\s+scale|"
+    r"quy\s*dinh\s*(?:nop\s*bai|hoc\s*vu|chong\s*dao\s*van)|dao\s*duc\s*hoc\s*thuat|tai\s*lieu\s*tham\s*khao)\b",
+    re.IGNORECASE,
+)
+
+_MD_HEADING_RE = re.compile(r"^\s*#{2,4}\s+(.+?)\s*$")
+_BULLET_CHECKBOX_RE = re.compile(r"^\s*[-*•+]\s*(?:\[(?P<chk>[ xX])\]\s*)?(?P<body>.+?)\s*$")
+_TIME_HHMM_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+_ISO_DATE_RE = re.compile(r"\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b")
+_DMY_DATE_RE = re.compile(r"\b(0?[1-9]|[12]\d|3[01])[/\-](0?[1-9]|1[0-2])(?:[/\-](20\d{2}))?\b")
+_DEADLINE_LINE_CUE_RE = re.compile(
+    r"\b(?:deadline|due(?:\s*date)?|han(?:\s*chot|\s*nop)?|hạn(?:\s*chót|\s*nộp)?|nop\s*bai|nộp\s*bài|truoc|trước)\b",
     re.IGNORECASE,
 )
 
@@ -274,7 +301,7 @@ def _extract_balanced_pdf_literals(inner: bytes) -> List[str]:
     return lines
 
 
-def _extract_pdf_text_stdlib_fallback(raw_bytes: bytes) -> str:
+def _extract_pdf_text_stdlib_fallback(raw_bytes: bytes, *, allow_raw_lines: bool = True) -> str:
     """
     Pure-Python stdlib PDF text stream fallback when `pypdf`/`docling` are absent.
     Decompresses FlateDecode streams and extracts text literals from `BT ... ET` blocks.
@@ -297,30 +324,36 @@ def _extract_pdf_text_stdlib_fallback(raw_bytes: bytes) -> str:
     if extracted_lines:
         return "\n".join(extracted_lines)
 
+    if not allow_raw_lines:
+        return ""
+
     # Final fallback for uncompressed plain-text embedded PDFs
     printable = [
         line.strip()
         for line in raw_bytes.decode("utf-8", errors="ignore").splitlines()
         if line.strip()
-        and not line.lstrip().startswith(("%PDF", "obj", "endobj", "xref", "trailer", "startxref", "<<", ">>"))
+        and not line.lstrip().startswith(("%PDF", "obj", "endobj", "xref", "trailer", "startxref", "<<", ">>", "/Type", "/Pages", "/Kids", "/Count", "/MediaBox", "/Resources", "stream", "endstream"))
+        and not re.match(r"^\d+\s+\d+\s+obj\b", line.lstrip())
     ]
     return "\n".join(printable)
 
 
-def _extract_pdf_text(raw_bytes: bytes) -> str:
+def _extract_pdf_text_with_meta(raw_bytes: bytes) -> Tuple[str, int]:
     """
     Extract text from PDF bytes using lazy-loaded `pypdf` -> `docling` -> pure stdlib fallback.
-    All optional third-party imports stay strictly inside function scope (`INV-5`).
+    Returns `(extracted_text, page_count)`. All optional third-party imports stay inside function scope (`INV-5`).
     """
+    page_count = 0
     # 1. Lazy pypdf
     try:
         import pypdf  # type: ignore
 
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
+        page_count = len(reader.pages)
         pages = [page.extract_text() or "" for page in reader.pages]
         joined = "\n".join(p for p in pages if p.strip()).strip()
         if joined:
-            return joined
+            return joined, page_count
     except Exception:
         pass
 
@@ -336,7 +369,7 @@ def _extract_pdf_text(raw_bytes: bytes) -> str:
             result = converter.convert(tmp_path)
             doc_text = result.document.export_to_markdown()
             if doc_text and doc_text.strip():
-                return doc_text.strip()
+                return doc_text.strip(), max(1, page_count)
         finally:
             try:
                 os.unlink(tmp_path)
@@ -345,34 +378,70 @@ def _extract_pdf_text(raw_bytes: bytes) -> str:
     except Exception:
         pass
 
-    # 3. Pure-Python stdlib fallback
-    return _extract_pdf_text_stdlib_fallback(raw_bytes)
+    # 3. Pure-Python stdlib fallback (skip raw object-header scraping if pypdf already parsed pages)
+    return _extract_pdf_text_stdlib_fallback(raw_bytes, allow_raw_lines=(page_count == 0)), page_count
 
 
-def _extract_text_payload(filename: str, raw_bytes_or_text: bytes | str) -> str:
+def _extract_pdf_text(raw_bytes: bytes) -> str:
+    text, _ = _extract_pdf_text_with_meta(raw_bytes)
+    return text
+
+
+def _decode_text_bytes(raw_bytes: bytes) -> str:
+    if b"\x00" in raw_bytes[:512]:
+        try:
+            return raw_bytes.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            return raw_bytes.decode("utf-16")
+        except UnicodeDecodeError:
+            return raw_bytes.decode("latin-1", errors="replace")
+
+
+def extract_attachment_text_with_meta(filename: str, raw_bytes_or_text: bytes | str) -> Dict[str, Any]:
+    """Extract clean text and metadata (`page_count`, `is_scanned_pdf`, `warning_vi`) from `.pdf`/`.md`/`.txt`."""
     raw_bytes, direct_text = _decode_raw_bytes_or_text(filename, raw_bytes_or_text)
     is_pdf = raw_bytes.lstrip().startswith(b"%PDF") or (
         direct_text is None and str(filename or "").lower().endswith(".pdf")
     )
+    page_count = 0
     if is_pdf:
-        text = _extract_pdf_text(raw_bytes)
+        text, page_count = _extract_pdf_text_with_meta(raw_bytes)
     elif direct_text is not None:
         text = direct_text
     else:
-        try:
-            text = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw_bytes.decode("latin-1", errors="replace")
+        text = _decode_text_bytes(raw_bytes)
 
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     normalized = re.sub(r"\n{3,}", "\n\n", normalized).strip()
-    if is_pdf and normalized:
-        words = re.findall(r"[A-Za-zÀ-ỹ]{2,}", normalized)
-        clean_chars = re.findall(r"[A-Za-zÀ-ỹ0-9\s.,:;!?()\-_/%+\n]", normalized)
-        ratio = len(clean_chars) / float(max(1, len(normalized)))
-        if len(words) < 3 or ratio < 0.55:
-            return ""
-    return normalized
+    is_scanned_pdf = False
+    warning_vi = ""
+
+    if is_pdf:
+        words = re.findall(r"[A-Za-zÀ-ỹ]{2,}", normalized) if normalized else []
+        clean_chars = re.findall(r"[A-Za-zÀ-ỹ0-9\s.,:;!?()\-_/%+\n]", normalized) if normalized else []
+        ratio = len(clean_chars) / float(max(1, len(normalized))) if normalized else 0.0
+        if not normalized or len(words) < 3 or ratio < 0.55:
+            normalized = ""
+            if page_count >= 1:
+                is_scanned_pdf = True
+                warning_vi = _SCANNED_PDF_WARNING_VI
+
+    return {
+        "text": normalized,
+        "is_pdf": is_pdf,
+        "page_count": page_count,
+        "is_scanned_pdf": is_scanned_pdf,
+        "warning_vi": warning_vi,
+    }
+
+
+def _extract_text_payload(filename: str, raw_bytes_or_text: bytes | str) -> str:
+    return str(extract_attachment_text_with_meta(filename, raw_bytes_or_text).get("text") or "")
 
 
 def _extract_weight_pct(text: str) -> Optional[int]:
@@ -494,6 +563,45 @@ def _segment_milestones(extracted_text: str, filename: str) -> List[Tuple[str, s
         if filtered:
             return filtered
         return sections
+
+    # Priority 2: Unnumbered Markdown headings (`## ...` / `### ...` / `#### ...`)
+    md_candidates: List[Tuple[int, str, str]] = []
+    for idx, line in enumerate(lines):
+        m_md = _MD_HEADING_RE.match(line.strip())
+        if not m_md:
+            continue
+        title = _clean_milestone_title(m_md.group(1))
+        if not title or _SKIP_SECTION_RE.match(_strip_accents(title).strip()) or _BOILERPLATE_HEADING_RE.match(_strip_accents(title)):
+            continue
+        md_candidates.append((idx, "", title))
+    if len(md_candidates) >= 2:
+        md_sections: List[Tuple[str, str, str]] = []
+        for pos, (start_idx, prefix, title) in enumerate(md_candidates):
+            end_idx = md_candidates[pos + 1][0] if pos + 1 < len(md_candidates) else len(lines)
+            body = "\n".join(lines[start_idx:end_idx]).strip()
+            md_sections.append((prefix, title, body))
+        return md_sections[:7]
+
+    # Priority 3: Actionable Markdown checklist / bullet items (`- [ ] ...` or `- ...`, skipping `[x]`)
+    bullet_items: List[Tuple[str, str, str]] = []
+    for line in lines:
+        m_b = _BULLET_CHECKBOX_RE.match(line)
+        if not m_b:
+            continue
+        chk = m_b.group("chk")
+        if chk and chk.lower() == "x":
+            continue
+        title = _clean_milestone_title(m_b.group("body"))
+        if len(title) >= 4:
+            bullet_items.append(("", title, line.strip()))
+    if len(bullet_items) >= 2:
+        while len(bullet_items) > 7:
+            merged_title = f"{bullet_items[-2][1]} + {bullet_items[-1][1]}"
+            if len(merged_title) > 105:
+                merged_title = merged_title[:102].rstrip() + "..."
+            merged_body = f"{bullet_items[-2][2]}\n{bullet_items[-1][2]}"
+            bullet_items[-2:] = [("", merged_title, merged_body)]
+        return bullet_items
 
     # Fallback: single milestone derived from first Markdown heading or filename stem
     first_heading = ""
@@ -617,3 +725,330 @@ def detect_user_underestimate(
         "suggested_total_min": suggested_total,
         "ratio": round(ratio, 3),
     }
+
+
+
+def compress_document_for_decomposition(text: str, max_chars: int = 6000) -> str:
+    """
+    Strip administrative syllabus boilerplate (Academic Integrity, Plagiarism, References, Late Policy)
+    while retaining headings, bullets, checklist items, percentages, points, and time/date hints.
+    """
+    if not text:
+        return ""
+    lines = str(text).splitlines()
+    kept: List[str] = []
+    skipping_section = False
+    lines_since_heading = 0
+
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            continue
+        is_heading = bool(s.startswith("#") or _MILESTONE_HEADING_RE.match(s))
+        folded_line = _strip_accents(s)
+        if _BOILERPLATE_HEADING_RE.match(folded_line):
+            skipping_section = True
+            lines_since_heading = 0
+            continue
+        if is_heading:
+            skipping_section = False
+            lines_since_heading = 0
+            kept.append(s)
+            continue
+        if skipping_section:
+            continue
+
+        is_bullet = bool(_BULLET_CHECKBOX_RE.match(raw))
+        is_quant = bool(
+            _PCT_RE.search(s)
+            or _PTS_RE.search(s)
+            or _EXPLICIT_HOURS_RE.search(s)
+            or _EXPLICIT_MINUTES_RE.search(s)
+            or _DEADLINE_LINE_CUE_RE.search(s)
+            or _ISO_DATE_RE.search(s)
+            or _DMY_DATE_RE.search(s)
+        )
+        if is_bullet or is_quant or lines_since_heading < 3:
+            kept.append(s)
+            lines_since_heading += 1
+
+    compressed = "\n".join(kept).strip()
+    if len(compressed) > max_chars:
+        compressed = compressed[:max_chars].rsplit("\n", 1)[0].strip() or compressed[:max_chars]
+    return compressed
+
+
+def extract_document_deadline_hint(text: str, default_year: int = 2026) -> Tuple[Optional[str], Optional[str]]:
+    """Extract `(YYYY-MM-DD, HH:MM)` deadline hint from explicit dates/deadlines in text."""
+    if not text:
+        return None, None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_iso = _ISO_DATE_RE.search(line)
+        has_cue = bool(_DEADLINE_LINE_CUE_RE.search(line))
+        if m_iso and (has_cue or len(line) < 120):
+            date_iso = f"{int(m_iso.group(1)):04d}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+            m_tm = _TIME_HHMM_RE.search(line)
+            hhmm = f"{int(m_tm.group(1)):02d}:{m_tm.group(2)}" if m_tm else "23:59"
+            return date_iso, hhmm
+        if has_cue:
+            m_dmy = _DMY_DATE_RE.search(line)
+            if m_dmy:
+                day_n = int(m_dmy.group(1))
+                mon_n = int(m_dmy.group(2))
+                yr_n = int(m_dmy.group(3)) if m_dmy.group(3) else int(default_year)
+                date_iso = f"{yr_n:04d}-{mon_n:02d}-{day_n:02d}"
+                m_tm = _TIME_HHMM_RE.search(line)
+                hhmm = f"{int(m_tm.group(1)):02d}:{m_tm.group(2)}" if m_tm else "23:59"
+                return date_iso, hhmm
+    return None, None
+
+
+def _derive_doc_title(filename: str, extracted_text: str) -> str:
+    for line in (extracted_text or "").splitlines():
+        cleaned = _clean_milestone_title(line)
+        if cleaned and len(cleaned) >= 4 and not _BOILERPLATE_HEADING_RE.match(_strip_accents(cleaned)):
+            return cleaned[:80]
+    stem = Path(str(filename or "Tài liệu")).stem.replace("_", " ").replace("-", " ").strip()
+    return stem or "Tài liệu đính kèm"
+
+
+def _try_gemini_doc_decomposition(
+    *,
+    filename: str,
+    compressed_text: str,
+    prompt_hint: str,
+    api_key_override: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
+        return None
+    from pydantic import BaseModel, Field
+    from smartschedule.nlp.task_suggester import _has_configured_gemini_key
+
+    if not _has_configured_gemini_key(api_key_override):
+        return None
+
+    from smartschedule.nlp.chat_brain import (
+        _build_genai_client,
+        _clean_api_key_input,
+        _generate_with_thinking_retry,
+        _get_model_candidates,
+        _is_vertex_express_key,
+        discover_available_models,
+    )
+    from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
+    from smartschedule.nlp.parser_controller import _load_local_env, genai, genai_types
+
+    _load_local_env()
+    api_key = _clean_api_key_input(str(api_key_override or "") or str(os.getenv("GEMINI_API_KEY") or ""))
+    if not api_key or genai is None or genai_types is None:
+        return None
+
+    class LLMSubtaskItem(BaseModel):
+        title: str
+        estimated_min: int = Field(default=60, ge=15, le=240)
+        cognitive_load: int = Field(default=2, ge=1, le=3)
+        depends_on_prev: bool = False
+        category: str = "ASSIGNMENT"
+
+    class LLMDocDecompositionPayload(BaseModel):
+        doc_title: str = ""
+        detected_deadline_date: Optional[str] = None
+        detected_deadline_time: Optional[str] = None
+        subtasks: List[LLMSubtaskItem] = Field(default_factory=list)
+
+    fp = key_fingerprint("vertex" if _is_vertex_express_key(api_key) else "gemini", api_key)
+    rate_guard = get_rate_guard()
+    if not rate_guard.get_cached_models(fp) and (
+        not os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TEST_LIVE_MODEL_DISCOVERY") == "1"
+    ):
+        discover_available_models(api_key, force_refresh=False, raise_on_error=False)
+
+    candidates = _get_model_candidates(api_key)
+    first_model = candidates[0] if candidates else "gemini-3.5-flash"
+    can_call, _, _ = rate_guard.check_can_call(fp, active_model=first_model, check_dedupe=False)
+    if not can_call:
+        return None
+
+    llm_prompt = (
+        "Bạn là trợ lý học tập SmartSchedule. Hãy đọc bản tóm tắt tài liệu sau và chia nhỏ thành 3 đến 7 "
+        "bước công việc thực tế, rõ ràng, ngắn gọn bằng tiếng Việt (hoặc giữ nguyên thuật ngữ chuyên ngành).\n"
+        f"- Tên tệp: {filename}\n"
+        + (f"- Ghi chú người dùng: {prompt_hint}\n" if prompt_hint else "")
+        + f"- Nội dung rút gọn:\n{compressed_text}\n\n"
+        "QUY TẮC:\n"
+        "1. Bỏ qua mục đã hoàn thành hoặc nội quy/tài liệu tham khảo.\n"
+        "2. estimated_min là bội số của 15 trong khoảng 15..240.\n"
+        "3. cognitive_load: 1=nhẹ (cài đặt/đọc lướt), 2=vừa (báo cáo/kiểm thử), 3=tập trung sâu (lập trình/chứng minh).\n"
+        "4. depends_on_prev=true nếu bước này cần làm sau bước ngay trước đó."
+    )
+
+    try:
+        client = _build_genai_client(api_key)
+        gen_config = genai_types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=LLMDocDecompositionPayload,
+            temperature=0.2,
+        )
+        for model_name in candidates[:2]:
+            try:
+                resp = _generate_with_thinking_retry(
+                    client, model=model_name, contents=llm_prompt, config=gen_config
+                )
+                rate_guard.record_call(fp, model_name, ok=True)
+                parsed = getattr(resp, "parsed", None)
+                if parsed is None and getattr(resp, "text", None):
+                    parsed = LLMDocDecompositionPayload.model_validate_json(resp.text)
+                if parsed and parsed.subtasks:
+                    return parsed.model_dump()
+            except Exception:
+                rate_guard.record_call(fp, model_name, ok=False)
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def decompose_attachment_to_tasks(
+    filename: str,
+    raw_bytes_or_text: bytes | str,
+    *,
+    prompt_hint: str = "",
+    api_key_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Dual-mode document decomposer for `.pdf`, `.md`, `.txt` attachments.
+    Returns a clean checklist structure (`ok`, `engine`, `subtasks`, `is_scanned_pdf`, `warning_vi`).
+    """
+    safe_name = str(filename or "attachment.txt")
+    meta = extract_attachment_text_with_meta(safe_name, raw_bytes_or_text)
+
+    if meta["is_scanned_pdf"]:
+        return {
+            "ok": False,
+            "error_code": "SCANNED_IMAGE_PDF",
+            "is_scanned_pdf": True,
+            "warning_vi": meta["warning_vi"] or _SCANNED_PDF_WARNING_VI,
+            "filename": safe_name,
+            "doc_title": _derive_doc_title(safe_name, ""),
+            "engine": "none",
+            "page_count": meta["page_count"],
+            "subtasks": [],
+            "suggested_total_min": 0,
+            "suggested_priority": 3,
+        }
+
+    extracted_text = str(meta.get("text") or "").strip()
+    if not extracted_text:
+        return {
+            "ok": False,
+            "error_code": "EMPTY_OR_UNREADABLE",
+            "is_scanned_pdf": False,
+            "warning_vi": "Không đọc được nội dung văn bản từ tệp đính kèm này.",
+            "filename": safe_name,
+            "doc_title": _derive_doc_title(safe_name, ""),
+            "engine": "none",
+            "page_count": meta["page_count"],
+            "subtasks": [],
+            "suggested_total_min": 0,
+            "suggested_priority": 3,
+        }
+
+    compressed = compress_document_for_decomposition(extracted_text, max_chars=6000)
+    digest = parse_document_constraint_digest(safe_name, extracted_text)
+    dl_date, dl_time = extract_document_deadline_hint(extracted_text)
+    doc_title = _derive_doc_title(safe_name, extracted_text)
+
+    has_key = False
+    try:
+        from smartschedule.nlp.task_suggester import _has_configured_gemini_key
+
+        has_key = bool(_has_configured_gemini_key(api_key_override))
+    except Exception:
+        has_key = False
+
+    cache_key = hashlib.sha256(
+        f"{safe_name}|{compressed}|{prompt_hint}|{int(has_key)}".encode("utf-8", errors="ignore")
+    ).hexdigest()
+
+    if cache_key in _DECOMPOSE_CACHE:
+        _DECOMPOSE_CACHE.move_to_end(cache_key)
+        cached = copy.deepcopy(_DECOMPOSE_CACHE[cache_key])
+        cached["engine"] = "cache"
+        cached["cache_hit"] = True
+        return cached
+
+    engine = "offline_heuristic"
+    subtasks: List[Dict[str, Any]] = []
+    llm_out = _try_gemini_doc_decomposition(
+        filename=safe_name,
+        compressed_text=compressed,
+        prompt_hint=prompt_hint,
+        api_key_override=api_key_override,
+    )
+
+    if llm_out and isinstance(llm_out.get("subtasks"), list) and llm_out["subtasks"]:
+        engine = "gemini"
+        if str(llm_out.get("doc_title") or "").strip():
+            doc_title = str(llm_out["doc_title"]).strip()[:80]
+        if llm_out.get("detected_deadline_date"):
+            dl_date = str(llm_out["detected_deadline_date"]).strip()
+        if llm_out.get("detected_deadline_time"):
+            dl_time = str(llm_out["detected_deadline_time"]).strip()
+        for idx, item in enumerate(llm_out["subtasks"][:7]):
+            est = max(15, min(240, round_up_to_15(int(item.get("estimated_min") or 60))))
+            load = max(1, min(3, int(item.get("cognitive_load") or 2)))
+            subtasks.append(
+                {
+                    "id": f"step_{idx + 1}",
+                    "title": str(item.get("title") or f"Bước {idx + 1}").strip()[:110],
+                    "estimated_min": est,
+                    "cognitive_load": load,
+                    "depends_on_prev": bool(item.get("depends_on_prev")) if idx > 0 else False,
+                    "weight_pct": None,
+                    "category": str(item.get("category") or "ASSIGNMENT"),
+                    "checked": True,
+                }
+            )
+    else:
+        for idx, ms in enumerate((digest.get("milestones") or [])[:7]):
+            est = max(15, min(240, round_up_to_15(int(ms.get("estimated_min") or 60))))
+            load = max(1, min(3, int(ms.get("cognitive_load") or 2)))
+            subtasks.append(
+                {
+                    "id": f"step_{idx + 1}",
+                    "title": str(ms.get("title") or f"Bước {idx + 1}").strip()[:110],
+                    "estimated_min": est,
+                    "cognitive_load": load,
+                    "depends_on_prev": bool(ms.get("depends_on_prev")) if idx > 0 else False,
+                    "weight_pct": ms.get("weight_pct"),
+                    "category": "CODING" if load == 3 else "ASSIGNMENT",
+                    "checked": True,
+                }
+            )
+
+    total_min = sum(int(s["estimated_min"]) for s in subtasks)
+    result: Dict[str, Any] = {
+        "ok": True,
+        "error_code": None,
+        "is_scanned_pdf": False,
+        "warning_vi": "",
+        "filename": safe_name,
+        "doc_title": doc_title,
+        "engine": engine,
+        "cache_hit": False,
+        "page_count": meta["page_count"],
+        "detected_deadline_date": dl_date,
+        "detected_deadline_time": dl_time or ("23:59" if dl_date else None),
+        "suggested_priority": int(digest.get("suggested_priority") or 3),
+        "suggested_total_min": total_min,
+        "subtasks": subtasks,
+    }
+
+    _DECOMPOSE_CACHE[cache_key] = copy.deepcopy(result)
+    if len(_DECOMPOSE_CACHE) > _MAX_DECOMPOSE_CACHE:
+        _DECOMPOSE_CACHE.popitem(last=False)
+
+    return result
