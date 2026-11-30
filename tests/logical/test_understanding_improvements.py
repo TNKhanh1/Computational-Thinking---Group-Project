@@ -1,0 +1,512 @@
+"""
+Comprehensive Offline Tests for Understanding & Reasoning Improvements
+(`tests/logical/test_understanding_improvements.py`).
+
+Tests:
+  - Reasoning-first `ChatBrainPlan` field & JSON schema ordering
+  - Rich 14-day lookup tags (`[HOM NAY]`, `[NGAY MAI]`, `[NGAY KIA / MOT]`, `[CUOI TUAN NAY]`, Sunday wrap)
+  - `last_task_id` prioritization & highlight in `build_chat_brain_user_context` + wiring from `process_chat_turn`
+  - Static system instruction preservation (`SCOPE (STRICT)`, `DEF-1..DEF-4`, Vietnamese idiom decoder, 10 few-shots)
+  - `assess_prompt_complexity` + adaptive `_resolve_thinking_level` + timeout scaling
+  - Soft JSON coercion (`_sanitize_plan_payload_dict` / `_parse_plan_from_text`) for non-schema LLM quirks
+  - Vietnamese anaphora resolution (`task_tracer.py`) without `"ăn no"` / `"trả nợ"` false matches
+  - `brain_executor` prompt fallback resolution & title-based `depends_on_task_id` resolution
+  - `scope_guard` expanded scheduling cues vs off-topic refusals
+  - `tools/scripts/llm_diagnose.py` 40+ case benchmark definitions & multi-action `_score`
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+
+from smartschedule.api.chat.brain_executor import execute_brain_plan
+from smartschedule.api.chat.handlers import (
+    _build_past_time_clarification,
+    _finalize_solve_and_package,
+    process_chat_turn,
+)
+from smartschedule.api.chat.scope_guard import is_out_of_scope_request
+from smartschedule.core.models import CommitmentsProfile, FixedEvent, SleepSchedule
+from smartschedule.core.task_tracer import resolve_target_task_from_prompt
+from smartschedule.nlp import chat_brain
+from smartschedule.nlp.chat_brain import (
+    BrainCompleteSpec,
+    BrainDeleteSpec,
+    BrainTaskSpec,
+    BrainTaskUpdateSpec,
+    ChatBrainPlan,
+    assess_prompt_complexity,
+    build_chat_brain_system_instruction,
+    build_chat_brain_user_context,
+    build_model_request_overrides,
+)
+from smartschedule.nlp.llm_providers import _json_contract_instruction
+from smartschedule.nlp.llm_rate_guard import get_rate_guard
+
+_ISOLATED_ENV = (
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "LLM_PROVIDER",
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_MODEL",
+    "DEEPSEEK_BASE_URL",
+    "LLM_FALLBACK_API_KEY",
+    "LLM_FALLBACK_BASE_URL",
+    "LLM_FALLBACK_MODEL",
+    "LLM_PROVIDER_ORDER",
+    "GEMINI_THINKING_LEVEL",
+    "GEMINI_TIMEOUT_SEC",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_offline(monkeypatch: pytest.MonkeyPatch):
+    for name in _ISOLATED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(chat_brain, "_load_local_env", lambda: None)
+    get_rate_guard().reset_all()
+    chat_brain._BRAIN_CLIENT_CACHE.clear()
+    chat_brain._UNAVAILABLE_BRAIN_MODELS.clear()
+    chat_brain._NO_THINKING_CONFIG_MODELS.clear()
+    yield
+    get_rate_guard().reset_all()
+    chat_brain._BRAIN_CLIENT_CACHE.clear()
+    chat_brain._UNAVAILABLE_BRAIN_MODELS.clear()
+    chat_brain._NO_THINKING_CONFIG_MODELS.clear()
+
+
+def _profile(now: str = "2026-11-02T08:00:00+07:00") -> CommitmentsProfile:
+    return CommitmentsProfile(
+        student_id="UNDERSTANDING_TEST",
+        planning_week_start="2026-11-02T00:00:00+07:00",
+        now=now,
+        sleep_schedule=SleepSchedule(daily_start_time="23:30", daily_end_time="06:30", is_hard_lock=True),
+        fixed_events=[
+            FixedEvent(event_id="MEAL_LUNCH", title="Ăn trưa", day_of_week="ALL", start_time="12:00", end_time="12:45", category="MEAL"),
+        ],
+        horizon_days=7,
+    )
+
+
+def _exec(plan: ChatBrainPlan, *, prompt: str, tasks_raw: List[Dict[str, Any]], last_task_id: str | None = None):
+    prof = _profile()
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="understanding_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    return execute_brain_plan(
+        plan=plan,
+        meta={"model_used": "gemini-3.5-flash", "parse_ms": 25.0},
+        profile=prof,
+        tasks_raw=list(tasks_raw),
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="understanding_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=last_task_id,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": prompt, "record_completion": False},
+    )
+
+
+def test_reasoning_first_schema_ordering_and_provider_contract():
+    field_names = list(ChatBrainPlan.model_fields.keys())
+    assert field_names[0] == "thinking_summary_vi"
+    assert field_names[1] == "action"
+
+    schema_props = list(ChatBrainPlan.model_json_schema()["properties"].keys())
+    assert schema_props[0] == "thinking_summary_vi"
+    assert schema_props[1] == "action"
+
+    contract = _json_contract_instruction()
+    assert "thinking_summary_vi" in contract and "FIRST" in contract
+
+
+def test_14day_lookup_markers_and_sunday_wrap():
+    mon_rows = "\n".join(chat_brain._build_14day_lookup(_profile("2026-11-02T08:00:00+07:00"), "Monday"))
+    assert "Monday (Thứ Hai)" in mon_rows and "[HOM NAY]" in mon_rows
+    assert "Tuesday (Thứ Ba)" in mon_rows and "[NGAY MAI]" in mon_rows
+    assert "Wednesday (Thứ Tư)" in mon_rows and "[NGAY KIA / MOT]" in mon_rows
+    assert "Saturday (Thứ Bảy)" in mon_rows and "[CUOI TUAN NAY]" in mon_rows
+    assert "Sunday (Chủ Nhật)" in mon_rows and "[CUOI TUAN NAY]" in mon_rows
+
+    sun_rows = chat_brain._build_14day_lookup(_profile("2026-11-08T10:00:00+07:00"), "Sunday")
+    sun_map = "\n".join(sun_rows)
+    assert "Sunday (Chủ Nhật) = 2026-11-08 [HOM NAY] [CUOI TUAN NAY]" in sun_map
+    assert "Next Monday (Thứ Hai tuần sau) = 2026-11-09 [NGAY MAI]" in sun_map
+    assert "Next Tuesday (Thứ Ba tuần sau) = 2026-11-10 [NGAY KIA / MOT]" in sun_map
+
+
+def test_context_builder_prioritizes_and_highlights_last_task_id():
+    many_tasks = [
+        {"task_id": f"T_{i}", "title": f"Công việc số {i}", "duration_min": 30, "deadline_day": "Monday"}
+        for i in range(40)
+    ]
+    many_tasks.append(
+        {"task_id": "T_TAIL", "title": "Ôn tập Triết học", "duration_min": 90, "deadline_day": "Next Sunday"}
+    )
+    ctx = build_chat_brain_user_context(
+        prompt="Dời nó sang tối mai",
+        profile=_profile(),
+        tasks_raw=many_tasks,
+        last_task_id="T_TAIL",
+    )
+    assert "T_TAIL" in ctx
+    assert "Ôn tập Triết học" in ctx
+    assert 'Last interacted task (pronouns "nó"/"cái đó"/"việc vừa tạo")' in ctx
+
+
+def test_system_instruction_contains_scope_rules_idioms_and_fewshots():
+    sys_inst = build_chat_brain_system_instruction()
+    assert "SCOPE (STRICT)" in sys_inst
+    assert "Never output LaTeX" in sys_inst
+    assert "DEF-1" in sys_inst and "DEF-4" in sys_inst
+    assert "REASONING FIRST" in sys_inst
+    assert "VIETNAMESE UNDERSTANDING & IDIOM DECODER" in sys_inst
+    assert "FEW-SHOT EXAMPLES" in sys_inst
+    for i in range(1, 11):
+        assert f"Ex{i}" in sys_inst
+
+
+def test_adaptive_thinking_level_and_timeout_scaling(monkeypatch):
+    # Backward-compatible 1-arg call stays LOW / 20s
+    base_full = build_model_request_overrides("gemini-3.5-flash")
+    assert str(base_full["thinking_config"].thinking_level).upper().endswith("LOW")
+    assert base_full["http_options"].timeout == 20000
+
+    # Simple prompt -> LOW / 20s
+    assert assess_prompt_complexity("Thêm việc đọc sách 30 phút trước thứ 5") == "SIMPLE"
+    simple_ov = build_model_request_overrides("gemini-3.5-flash", prompt="Thêm việc đọc sách 30 phút trước thứ 5")
+    assert str(simple_ov["thinking_config"].thinking_level).upper().endswith("LOW")
+    assert simple_ov["http_options"].timeout == 20000
+
+    # Complex compound / dependency / negation+anaphora -> MEDIUM / 25s
+    compound = "Xóa việc đọc sách đi rồi thêm việc ôn thi 2 tiếng trước thứ 6"
+    dep = "Làm bài tập Toán sau khi xong đọc tài liệu"
+    neg_ana = "Dời nó sang tối mai nhưng tránh buổi sáng và không xếp buổi tối nhé"
+    assert assess_prompt_complexity(compound) == "COMPLEX"
+    assert assess_prompt_complexity(dep) == "COMPLEX"
+    assert assess_prompt_complexity(neg_ana) == "COMPLEX"
+
+    complex_ov = build_model_request_overrides("gemini-3.5-flash", prompt=compound)
+    assert str(complex_ov["thinking_config"].thinking_level).upper().endswith("MEDIUM")
+    assert complex_ov["http_options"].timeout == 25000
+
+    # Lite never receives thinking_config
+    lite_ov = build_model_request_overrides("gemini-3.5-flash-lite", prompt=compound)
+    assert "thinking_config" not in lite_ov
+    assert lite_ov["http_options"].timeout == 12000
+
+    # Explicit env override wins
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "HIGH")
+    hi_ov = build_model_request_overrides("gemini-3.5-flash", prompt="Chào bạn")
+    assert str(hi_ov["thinking_config"].thinking_level).upper().endswith("HIGH")
+    assert hi_ov["http_options"].timeout == 25000
+
+
+@pytest.mark.parametrize(
+    "raw_payload,check_fn",
+    [
+        (
+            {
+                "action": "add_task",
+                "reply_vi": "Đã thêm.",
+                "tasks_to_add": {
+                    "title": "Viết báo cáo",
+                    "duration_min": "1 tiếng rưỡi",
+                    "deadline_day": "T6",
+                    "deadline_time": "24:00",
+                    "priority": "high",
+                    "cognitive_load": "nặng",
+                    "is_splittable": "false",
+                    "preferred_window": "sáng",
+                    "avoid_windows": "tối, chiều",
+                    "category": "homework",
+                },
+            },
+            lambda p: (
+                p.action == "ADD_TASKS"
+                and len(p.tasks_to_add) == 1
+                and p.tasks_to_add[0].duration_min == 90
+                and p.tasks_to_add[0].deadline_day == "Friday"
+                and p.tasks_to_add[0].deadline_time == "23:59"
+                and p.tasks_to_add[0].priority == 4
+                and p.tasks_to_add[0].cognitive_load == 3
+                and p.tasks_to_add[0].is_splittable is False
+                and p.tasks_to_add[0].preferred_window == "MORNING"
+                and p.tasks_to_add[0].avoid_windows == ["EVENING", "AFTERNOON"]
+                and p.tasks_to_add[0].category == "ASSIGNMENT"
+            ),
+        ),
+        (
+            {
+                "action": "ADD_RECURRING",
+                "reply_vi": "Đã thêm lịch.",
+                "fixed_event_to_add": {
+                    "title": "Tiếng Anh",
+                    "day_of_week": "T2, Thứ 4, CN",
+                    "start_time": "19h",
+                    "end_time": "20h30",
+                    "category": "class",
+                },
+            },
+            lambda p: (
+                p.action == "ADD_FIXED_EVENT"
+                and p.fixed_event_to_add.day_of_week == ["Monday", "Wednesday", "Sunday"]
+                and p.fixed_event_to_add.start_time == "19:00"
+                and p.fixed_event_to_add.end_time == "20:30"
+                and p.fixed_event_to_add.category == "ACADEMIC_CLASS"
+            ),
+        ),
+        (
+            {
+                "action": "modify_task",
+                "reply_vi": "Đã cập nhật.",
+                "task_update": {
+                    "target_title_hint": "Toán",
+                    "new_duration_min": "nửa tiếng",
+                    "new_deadline_day": "T5 tuần sau",
+                    "new_start_time": "9h5",
+                    "new_end_time": "10g",
+                    "clear_time_lock": "true",
+                    "new_avoid_windows": ["buổi tối"],
+                },
+            },
+            lambda p: (
+                p.action == "UPDATE_TASK"
+                and p.task_update.new_duration_min == 30
+                and p.task_update.new_deadline_day == "Next Thursday"
+                and p.task_update.new_start_time == "09:05"
+                and p.task_update.new_end_time == "10:00"
+                and p.task_update.clear_time_lock is True
+                and p.task_update.new_avoid_windows == ["EVENING"]
+            ),
+        ),
+        (
+            {
+                "action": "DELETE_TASK",
+                "reply_vi": "Đã xóa và thêm mới.",
+                "additional_actions": ["add_task", "DELETE_ITEM", "BOGUS_ACT"],
+                "delete_target": {"target_type": "event", "target_title_hint": "Gym"},
+                "tasks_to_add": [{"title": "Ôn Lý", "duration_min": "2 tiếng", "deadline_day": "thứ 7"}],
+                "quick_chips": [{"label": "OK", "prompt": "OK"}, {"label": "", "prompt": "bad"}, "not_a_dict"],
+            },
+            lambda p: (
+                p.action == "DELETE_ITEM"
+                and p.additional_actions == ["ADD_TASKS"]
+                and p.delete_target.target_type == "FIXED_EVENT"
+                and p.tasks_to_add[0].duration_min == 120
+                and p.tasks_to_add[0].deadline_day == "Saturday"
+                and len(p.quick_chips) == 1
+            ),
+        ),
+        (
+            {
+                "action": "done",
+                "reply_vi": "Tuyệt vời!",
+                "complete_target": {"target_title_hint": "Bài lab", "actual_min": "1h30"},
+            },
+            lambda p: p.action == "COMPLETE_TASK" and p.complete_target.actual_min == 90,
+        ),
+        (
+            {
+                "action": "profile_update",
+                "reply_vi": "Đã cập nhật hồ sơ.",
+                "profile_update": {
+                    "sleep_start": "23h",
+                    "sleep_end": "6h30",
+                    "focus_preference": "buổi sáng",
+                    "add_habit_name": "Chạy bộ",
+                    "add_habit_window": "chiều",
+                    "add_habit_freq": "3 lần",
+                    "add_habit_dur": "45 phút",
+                },
+            },
+            lambda p: (
+                p.action == "UPDATE_PROFILE"
+                and p.profile_update.sleep_start == "23:00"
+                and p.profile_update.sleep_end == "06:30"
+                and p.profile_update.focus_preference == "MORNING"
+                and p.profile_update.add_habit_window == "AFTERNOON"
+                and p.profile_update.add_habit_freq == 3
+                and p.profile_update.add_habit_dur == 45
+            ),
+        ),
+    ],
+)
+def test_soft_json_coercion_parses_non_schema_quirks(raw_payload, check_fn):
+    plan = chat_brain._parse_plan_from_text(json.dumps(raw_payload, ensure_ascii=False))
+    assert plan is not None
+    assert check_fn(plan)
+
+
+def test_task_tracer_vietnamese_anaphora_and_no_false_positive():
+    tasks = [{"task_id": "T_MATH", "title": "Bài tập Toán", "category": "ASSIGNMENT"}]
+    for phrase in (
+        "Dời nó sang tối mai",
+        "Xóa cái vừa tạo đi",
+        "Làm xong việc vừa thêm rồi",
+        "Cập nhật cái đó giúp mình",
+        "Sửa bài vừa rồi sang thứ 6",
+    ):
+        res = resolve_target_task_from_prompt(phrase, tasks, last_task_id="T_MATH")
+        assert res["matched"] is True and res["task_id"] == "T_MATH", phrase
+
+    for false_phrase in ("Hôm nay ăn no rồi", "Nhắc trả nợ cuối tuần", "Chơi cờ vây"):
+        res = resolve_target_task_from_prompt(false_phrase, tasks, last_task_id="T_MATH")
+        assert res["matched"] is False, false_phrase
+
+
+def test_handlers_forwards_last_task_id_and_executor_fallbacks(monkeypatch):
+    captured: Dict[str, Any] = {}
+
+    def fake_planner(**kwargs):
+        captured.update(kwargs)
+        return (
+            ChatBrainPlan(
+                thinking_summary_vi="Cập nhật bài tập Toán qua ngữ cảnh gần nhất.",
+                action="UPDATE_TASK",
+                reply_vi="Đã cập nhật **Bài tập Toán**.",
+                task_update=BrainTaskUpdateSpec(new_deadline_day="Friday"),
+            ),
+            {"model_used": "gemini-3.5-flash", "parse_ms": 15.0, "provider": "gemini"},
+        )
+
+    monkeypatch.setattr("smartschedule.api.chat.handlers.plan_chat_turn_with_llm", fake_planner)
+    monkeypatch.setattr("smartschedule.api.chat.handlers.get_chat_brain_status", lambda **kw: {"llm_active": True})
+
+    tasks = [{"task_id": "T_MATH", "title": "Bài tập Toán", "duration_min": 60, "deadline_day": "Thursday", "deadline_time": "23:59"}]
+    res = process_chat_turn(
+        {
+            "prompt": "Dời nó sang thứ 6",
+            "commitments": _profile().model_dump(mode="json"),
+            "tasks": tasks,
+            "last_task_id": "T_MATH",
+            "auto_save": False,
+        }
+    )
+    assert captured["last_task_id"] == "T_MATH"
+    assert res["status"] == "APPLIED"
+    assert res["updated_tasks"][0]["deadline_day"] == "Friday"
+
+    # Executor fallbacks for DELETE_ITEM, COMPLETE_TASK, and title-based depends_on_task_id
+    res_del = _exec(
+        ChatBrainPlan(
+            action="DELETE_ITEM",
+            reply_vi="Đã xóa.",
+            delete_target=BrainDeleteSpec(target_type="TASK"),
+        ),
+        prompt="Xóa nó đi",
+        tasks_raw=tasks,
+        last_task_id="T_MATH",
+    )
+    assert res_del["status"] == "APPLIED" and res_del["updated_tasks"] == []
+
+    res_comp = _exec(
+        ChatBrainPlan(
+            action="COMPLETE_TASK",
+            reply_vi="Xong!",
+            complete_target=BrainCompleteSpec(actual_min=50),
+        ),
+        prompt="Làm xong việc vừa tạo rồi",
+        tasks_raw=tasks,
+        last_task_id="T_MATH",
+    )
+    assert res_comp["status"] == "APPLIED" and res_comp["updated_tasks"] == []
+
+    res_dep = _exec(
+        ChatBrainPlan(
+            action="ADD_TASKS",
+            reply_vi="Đã thêm **Ôn Lý**.",
+            tasks_to_add=[
+                BrainTaskSpec(
+                    title="Ôn Lý",
+                    duration_min=60,
+                    deadline_day="Friday",
+                    depends_on_task_id="Bài tập Toán",
+                )
+            ],
+        ),
+        prompt="Thêm Ôn Lý 1 tiếng trước thứ 6 sau khi xong Bài tập Toán",
+        tasks_raw=tasks,
+    )
+    assert res_dep["status"] == "APPLIED"
+    added = next(t for t in res_dep["updated_tasks"] if t["title"] == "Ôn Lý")
+    assert added["depends_on"] == ["T_MATH"]
+
+
+def test_scope_guard_accepts_new_scheduling_cues_and_blocks_offtopic():
+    for in_scope in (
+        "Tối mai đi bơi",
+        "Chia nhỏ báo cáo giúp mình",
+        "Bỏ khóa giờ bài thuyết trình",
+        "Chiều mai chạy bộ 30 phút",
+        "Phát sinh việc đột xuất tối nay",
+    ):
+        assert not is_out_of_scope_request(in_scope), in_scope
+
+    for off_topic in (
+        "giải x^2-4=0",
+        "viết code python sắp xếp mảng",
+        "thời tiết Sài Gòn thế nào",
+        "dịch câu này sang tiếng Anh",
+    ):
+        assert is_out_of_scope_request(off_topic), off_topic
+
+
+def test_benchmark_suite_has_40_plus_cases_and_scorer_covers_all_actions():
+    root = Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from tools.scripts import llm_diagnose
+
+    assert len(llm_diagnose.CASES) >= 40
+    cats = {c.category for c in llm_diagnose.CASES}
+    assert len(cats) >= 10
+
+    # Verify _score handles ADD_TASKS, UPDATE_TASK, COMPLETE_TASK, DELETE_ITEM, COMPOUND
+    add_case = next(c for c in llm_diagnose.CASES if c.expected_action == "ADD_TASKS" and "task.avoid_windows_contains" in c.checks)
+    ok_add_plan = ChatBrainPlan(
+        thinking_summary_vi="ok",
+        action="ADD_TASKS",
+        reply_vi="Đã thêm.",
+        tasks_to_add=[BrainTaskSpec(title="Viết báo cáo", duration_min=90, deadline_day="Friday", avoid_windows=["MORNING"])],
+    )
+    assert llm_diagnose._score(ok_add_plan, add_case) == (True, True)
+
+    upd_case = next(c for c in llm_diagnose.CASES if c.expected_action == "UPDATE_TASK" and "update.clear_time_lock" in c.checks)
+    ok_upd_plan = ChatBrainPlan(
+        thinking_summary_vi="ok",
+        action="UPDATE_TASK",
+        reply_vi="Đã mở khóa.",
+        task_update=BrainTaskUpdateSpec(target_task_id="T_MATH", clear_time_lock=True),
+    )
+    assert llm_diagnose._score(ok_upd_plan, upd_case) == (True, True)
+
+    comp_case = next(c for c in llm_diagnose.CASES if c.expected_action == "DELETE_ITEM" and "additional_actions_contains" in c.checks)
+    ok_comp_plan = ChatBrainPlan(
+        thinking_summary_vi="ok",
+        action="DELETE_ITEM",
+        additional_actions=["ADD_TASKS"],
+        reply_vi="Xong.",
+        delete_target=BrainDeleteSpec(target_type="TASK", target_id="T_READ"),
+        tasks_to_add=[BrainTaskSpec(title="Ôn Lý", duration_min=60, deadline_day="Friday")],
+    )
+    assert llm_diagnose._score(ok_comp_plan, comp_case) == (True, True)

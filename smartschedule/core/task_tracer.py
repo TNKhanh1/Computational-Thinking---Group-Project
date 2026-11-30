@@ -45,8 +45,15 @@ _STOP_WORDS: frozenset[str] = frozenset(
 )
 
 _ANAPHORA_RE = re.compile(
-    r"\b(?:viec\s+do|viec\s+nay|viec\s+vua\s+roi|task\s+do|task\s+nay|"
-    r"task\s+vua\s+roi|bai\s+nay|bai\s+do|cong\s+viec\s+tren)\b"
+    r"\b(?:viec\s+(?:do|nay|vua\s+roi|vua\s+tao|vua\s+them|moi\s+tao|moi\s+them)|"
+    r"task\s+(?:do|nay|vua\s+roi|vua\s+tao|vua\s+them|moi\s+tao|moi\s+them)|"
+    r"bai\s+(?:nay|do|vua\s+roi|vua\s+tao|vua\s+them)|"
+    r"cai\s+(?:do|nay|vua\s+roi|vua\s+tao|vua\s+them|moi\s+tao|moi\s+them)|"
+    r"cong\s+viec\s+(?:tren|do|nay|vua\s+roi)|vua\s+nay)\b"
+)
+_PRONOUN_NO_RAW_RE = re.compile(r"(?<!\w)nó(?!\w)", re.IGNORECASE)
+_PRONOUN_NO_FOLDED_RE = re.compile(
+    r"\b(?:doi|chuyen|xoa|bo|sua|chinh|cap\s*nhat|chia\s*nho|tach|gop|hoan\s*thanh|xong|cho|de|giup|lam)\s+no\b"
 )
 
 
@@ -229,7 +236,12 @@ def resolve_target_task_from_prompt(
         }
 
     # 3. Anaphora fallback to last_task_id
-    if last_task_id and _ANAPHORA_RE.search(prompt_norm):
+    has_anaphora = bool(
+        _ANAPHORA_RE.search(prompt_norm)
+        or _PRONOUN_NO_RAW_RE.search(str(prompt or "").lower())
+        or _PRONOUN_NO_FOLDED_RE.search(prompt_norm)
+    )
+    if last_task_id and has_anaphora:
         for t in enriched_tasks:
             if t.get("task_id") == last_task_id:
                 return {

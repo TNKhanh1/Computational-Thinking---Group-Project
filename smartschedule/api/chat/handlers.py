@@ -303,48 +303,18 @@ def _finalize_solve_and_package(
     placed_for_task = [b for b in out.blocks if mutated_task_id and b.task_id == mutated_task_id]
     mutated_title = next((str(t.get("title") or "") for t in tasks_raw if t.get("task_id") == mutated_task_id), "")
 
-    if edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"):
-        if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
-            u_info = unplaced_by_id[str(mutated_task_id)]
-            title_show = mutated_title or str(u_info.get("title") or "công việc này")
-            reason_show = str(u_info.get("reason") or "không còn đủ khung giờ trống phù hợp").strip()
-            if edge_case.get("type") == "PAST_TIME":
-                reply_vi = (
-                    f"⏰ Chưa thể xếp **{title_show}** lên lịch vì thời gian hoặc hạn chót đã qua ({reason_show}). "
-                    "Bạn hãy dời giờ hoặc xóa bên dưới nhé."
-                )
-            else:
-                partial_txt = (
-                    f" (mới xếp được một phần vào {', '.join(f'{b.start_time}–{b.end_time}' for b in placed_for_task)})"
-                    if placed_for_task
-                    else ""
-                )
-                reply_vi = (
-                    f"⚠️ Chưa thể xếp đủ **{title_show}** lên lịch{partial_txt} vì đang bị kẹt ({reason_show}). "
-                    "Bạn hãy chọn hướng gỡ rối bên dưới nhé."
-                )
+    if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
+        u_info = unplaced_by_id[str(mutated_task_id)]
+        title_show = mutated_title or str(u_info.get("title") or "công việc này")
+        if edge_case and edge_case.get("type") == "PAST_TIME":
+            reply_vi = f"Chưa thể xếp **{title_show}** vì thời gian đã qua."
         else:
-            other_titles = [
-                str(u.get("title") or u.get("task_id") or "Công việc")
-                for u in unplaced_list
-                if str(u.get("task_id") or "") != str(mutated_task_id or "")
-            ]
-            if placed_for_task and other_titles:
-                slots_txt = ", ".join(
-                    f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
-                    for b in placed_for_task
-                )
-                bumped_txt = ", ".join(f"**{t}**" for t in other_titles[:3])
-                reply_vi = (
-                    f"⚠️ Lưu ý: Lịch đang bị kẹt — hiện có {len(other_titles)} việc chưa xếp được ({bumped_txt}). "
-                    f"Tạm thời **{mutated_title or 'công việc mới'}** đang nằm ở {slots_txt}; bạn chọn hướng gỡ rối bên dưới trước khi chốt nhé."
-                )
-            elif unplaced_list:
-                all_unp = ", ".join(f"**{str(u.get('title') or u.get('task_id'))}**" for u in unplaced_list[:3])
-                reply_vi = (
-                    f"⚠️ Lưu ý: Sau khi cập nhật, lịch đang bị kẹt với {len(unplaced_list)} việc chưa xếp được ({all_unp}). "
-                    "Bạn chọn hướng gỡ rối bên dưới nhé."
-                )
+            partial_txt = (
+                f" (mới xếp được một phần vào {', '.join(f'{b.start_time}–{b.end_time}' for b in placed_for_task)})"
+                if placed_for_task
+                else ""
+            )
+            reply_vi = f"Chưa thể xếp đủ **{title_show}**{partial_txt} do thiếu giờ trống."
     elif placed_for_task:
         slots_txt = ", ".join(
             f"**{b.start_time} – {b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
@@ -386,20 +356,12 @@ def _finalize_solve_and_package(
                 if tok not in actual_clock_tokens and tok != mutated_dl_time
             ]
             if hallucinated:
-                reply_vi = f"Đã ghi nhận và lên lịch cho **{mutated_title or 'công việc của bạn'}**."
+                reply_vi = f"Đã xếp **{mutated_title or 'công việc của bạn'}**."
         if slots_txt not in reply_vi:
-            reply_vi = f"{reply_vi} Mình đã xếp vào khung giờ: {slots_txt}."
-    elif (
-        mutated_task_id
-        and str(mutated_task_id) in unplaced_by_id
-        and not (edge_case and edge_case.get("type") in ("DEADLOCK", "PAST_TIME"))
-    ):
-        u_info = unplaced_by_id[str(mutated_task_id)]
-        reason_show = str(u_info.get("reason") or "chưa tìm thấy khung giờ hợp lệ").strip()
-        reply_vi = f"⚠️ Chưa thể xếp **{mutated_title or 'công việc này'}** lên lịch ({reason_show})."
+            reply_vi = f"{reply_vi} Khung giờ: {slots_txt}."
 
-    if out.summary.hard_constraint_violations > 0 and "vi phạm" not in reply_vi.lower():
-        reply_vi = f"⚠️ Phát hiện {out.summary.hard_constraint_violations} ràng buộc cứng cần kiểm tra. {reply_vi}"
+    if out.summary.hard_constraint_violations > 0 and "trùng" not in reply_vi.lower():
+        reply_vi = f"Có {out.summary.hard_constraint_violations} lịch bị trùng giờ cần kiểm tra. {reply_vi}"
 
     comm_dict = profile.model_dump(mode="json")
 
@@ -438,11 +400,11 @@ def _finalize_solve_and_package(
         "intent": intent,
         "finalized": edge_case is None or edge_case.get("type") not in ("DEADLOCK", "PAST_TIME"),
         "finalized_message_vi": (
-            "⚠️ Lịch trình đang bị kẹt — hãy chọn một hướng gỡ rối bên dưới."
+            "Lịch đang thiếu giờ trống."
             if edge_case and edge_case.get("type") == "DEADLOCK"
-            else "⏰ Một số công việc có thời gian đã qua nên chưa thể xếp."
+            else "Một số việc có thời gian đã qua."
             if edge_case and edge_case.get("type") == "PAST_TIME"
-            else "✅ Đã hoàn tất và chốt lịch trình mới!"
+            else "Đã cập nhật lịch trình."
         ),
         "reply_vi": reply_vi,
         "thinking_summary": thinking_summary,
@@ -525,13 +487,13 @@ def _build_past_time_clarification(
 
     if has_explicit_window and start_time and end_time:
         reply_vi = (
-            f"⏰ Không thể đặt lịch **{title}** vì khung giờ **{start_time} – {end_time} {day_vi}** "
-            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn muốn dời sang khung giờ khác không?"
+            f"Không thể đặt **{title}** vào **{start_time}–{end_time} {day_vi}** "
+            f"vì giờ này đã qua (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn giờ khác nhé:"
         )
     else:
         reply_vi = (
-            f"⏰ Không thể đặt lịch **{title}** vì hạn chót **{deadline_time or '23:59'} {day_vi}** "
-            f"đã qua rồi (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn thời điểm ở tương lai nhé:"
+            f"Không thể đặt **{title}** vì hạn chót **{deadline_time or '23:59'} {day_vi}** "
+            f"đã qua (hiện tại là **{now_hm} {now_day_vi}**). Bạn chọn thời điểm khác nhé:"
         )
 
     chips: List[Dict[str, Any]] = []
@@ -608,10 +570,8 @@ def _maybe_offline_smalltalk_reply(
         "status": "ANSWERED",
         "intent": "QUERY_SCHEDULE",
         "reply_vi": (
-            "Chào bạn! Mình là trợ lý xếp lịch **SmartSchedule**. "
-            "Bạn có thể nhắn tự nhiên việc cần làm kèm giờ hoặc hạn chót (VD: *\"Tập gym 1 tiếng tối nay\"*, "
-            "*\"Hôm nay có lịch gì?\"*), hoặc vào **⚙️ Cài đặt → AI Chatbot (Gemini)** dán `GEMINI_API_KEY` miễn phí "
-            "để mình hiểu câu tự do và ngữ cảnh hội thoại thông minh hơn nhiều nhé."
+            "Chào bạn! Nhắn việc cần làm kèm giờ hoặc hạn chót để mình xếp lịch nhé "
+            "(VD: *\"Tập gym 1 tiếng tối nay\"*, *\"Hôm nay có lịch gì?\"*)."
         ),
         "pending_draft": None,
         "missing_fields": [],
@@ -820,7 +780,7 @@ def _process_chat_turn_impl(
         return {
             "status": "CANCELLED",
             "intent": "CANCELLED",
-            "reply_vi": "Đã hủy thao tác đang dở. Bạn có thể nhập yêu cầu mới bất cứ lúc nào.",
+            "reply_vi": "Đã hủy.",
             "pending_draft": None,
             "missing_fields": [],
             "quick_chips": [],
@@ -1056,6 +1016,7 @@ def _process_chat_turn_impl(
             attachment_digest=attachment_digest_for_llm,
             workspace_id=workspace_id,
             pinned_raw=pinned_raw,
+            last_task_id=last_task_id,
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
@@ -1378,10 +1339,7 @@ def _process_chat_turn_impl(
             auto_save=auto_save,
             mutated_task_id=target_id,
             context_note_vi=context_note,
-            reply_vi=(
-                f"Đã cập nhật hạn chót mới cho **{mutated_task['title']}** sang **{dl_time_str} {dl_vi}**. "
-                f"{rem_info['explanation_vi']}"
-            ),
+            reply_vi=f"Đã đổi hạn chót **{mutated_task['title']}** sang **{dl_time_str} {dl_vi}**.",
             remaining_estimation=rem_info,
             traced_task={
                 "task_id": target_id,

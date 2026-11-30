@@ -47,6 +47,9 @@ from smartschedule.nlp.llm_rate_guard import (
 
 _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 _PROVIDER_ENV = (
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "LLM_PROVIDER",
     "DEEPSEEK_API_KEY",
     "DEEPSEEK_MODEL",
     "DEEPSEEK_BASE_URL",
@@ -63,6 +66,7 @@ _PROVIDER_ENV = (
 def _isolate(monkeypatch: pytest.MonkeyPatch):
     for name in _PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(chat_brain, "_load_local_env", lambda: None)
     get_rate_guard().reset_all()
     chat_brain._BRAIN_CLIENT_CACHE.clear()
     chat_brain._UNAVAILABLE_BRAIN_MODELS.clear()

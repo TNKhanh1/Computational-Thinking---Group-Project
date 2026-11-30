@@ -573,9 +573,8 @@ def validate_fixed_interval_against_definition(
     )
     day_vi = _WEEKDAY_VI_MAP.get(conflict_day_label or now_day, conflict_day_label or now_day)
     reply_vi = (
-        f"⚠️ Không thể xếp **{title}** vào **{start_time}–{end_time} ({day_vi})** vì trùng với **{conflict_reason}** "
-        "(quy tắc bảo vệ giờ ngủ H2 & lịch cố định H1/H3 — tuyệt đối không đè lên). "
-        "Bạn chọn một khung giờ trống hợp lệ bên dưới nhé:"
+        f"Không thể xếp **{title}** vào **{start_time}–{end_time} ({day_vi})** vì trùng với **{conflict_reason}**. "
+        "Bạn chọn khung giờ khác bên dưới nhé:"
     )
     out = _non_applied(
         status="NEEDS_CLARIFICATION",
@@ -1212,6 +1211,10 @@ def _execute_brain_plan_inner(
                 tr = resolve_target_task_from_prompt(dt.target_title_hint or "", work_tasks, last_task_id=last_task_id)
                 if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
                     target_tid = tr.get("task_id")
+            if not target_tid and raw_prompt:
+                tr = resolve_target_task_from_prompt(raw_prompt, work_tasks, last_task_id=last_task_id)
+                if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
+                    target_tid = tr.get("task_id")
             if not target_tid:
                 return _rollback(
                     _non_applied(
@@ -1238,7 +1241,7 @@ def _execute_brain_plan_inner(
             work_tasks = kept_tasks
             work_pins = [p for p in work_pins if p.get("task_id") != target_tid]
             notes_vi.append(f"Đã xóa **{removed_title}** và dọn phụ thuộc DAG.")
-            default_replies.append(f"Đã xóa **{removed_title}** khỏi lịch của bạn.")
+            default_replies.append(f"Đã xóa **{removed_title}**.")
 
         elif act == "COMPLETE_TASK":
             ct = plan.complete_target
@@ -1259,6 +1262,10 @@ def _execute_brain_plan_inner(
             target_task = next((t for t in work_tasks if ct.target_task_id and t.get("task_id") == ct.target_task_id), None)
             if target_task is None and ct.target_title_hint:
                 tr = resolve_target_task_from_prompt(ct.target_title_hint, work_tasks, last_task_id=last_task_id)
+                if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
+                    target_task = dict(tr.get("task") or {})
+            if target_task is None and raw_prompt:
+                tr = resolve_target_task_from_prompt(raw_prompt, work_tasks, last_task_id=last_task_id)
                 if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
                     target_task = dict(tr.get("task") or {})
             if target_task is None:
@@ -1299,7 +1306,7 @@ def _execute_brain_plan_inner(
             work_tasks = kept_tasks
             work_pins = [p for p in work_pins if p.get("task_id") != tid]
             notes_vi.append(f"Đánh dấu hoàn thành **{target_task.get('title')}** (`{act_min}p`).")
-            default_replies.append(f"🎉 Đã ghi nhận hoàn thành **{target_task.get('title')}**!")
+            default_replies.append(f"Đã đánh dấu hoàn thành **{target_task.get('title')}**.")
 
         elif act == "UPDATE_TASK":
             upd = plan.task_update
@@ -1311,6 +1318,11 @@ def _execute_brain_plan_inner(
             if target_idx is None:
                 hint = upd.target_title_hint or plan.reply_vi or ""
                 trace = resolve_target_task_from_prompt(hint, work_tasks, last_task_id=last_task_id)
+                if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.50:
+                    tid_match = trace["task_id"]
+                    target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
+            if target_idx is None and raw_prompt:
+                trace = resolve_target_task_from_prompt(raw_prompt, work_tasks, last_task_id=last_task_id)
                 if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.50:
                     tid_match = trace["task_id"]
                     target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
@@ -1546,7 +1558,7 @@ def _execute_brain_plan_inner(
             mutated_tid = tid
             traced_task = {"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")}
             notes_vi.append(f"Cập nhật công việc **{updated['title']}**.")
-            default_replies.append(f"Đã cập nhật **{updated['title']}** và sắp xếp lại lịch.")
+            default_replies.append(f"Đã cập nhật **{updated['title']}**.")
 
         elif act == "ADD_FIXED_EVENT":
             ev = plan.fixed_event_to_add
@@ -1847,9 +1859,16 @@ def _execute_brain_plan_inner(
                 avoided_all.extend(w for w in avoid_wins if w not in avoided_all)
 
                 deps: List[str] = []
-                if spec.depends_on_task_id and any(t.get("task_id") == spec.depends_on_task_id for t in work_tasks):
-                    deps = [str(spec.depends_on_task_id)]
-                    has_any_dag = True
+                if spec.depends_on_task_id:
+                    dep_raw = str(spec.depends_on_task_id).strip()
+                    if any(t.get("task_id") == dep_raw for t in work_tasks):
+                        deps = [dep_raw]
+                    else:
+                        tr_dep = resolve_target_task_from_prompt(dep_raw, work_tasks, last_task_id=last_task_id)
+                        if tr_dep.get("matched") and float(tr_dep.get("confidence") or 0.0) >= 0.50:
+                            deps = [str(tr_dep["task_id"])]
+                    if deps:
+                        has_any_dag = True
 
                 new_tid = f"T_CHAT_{base_ts}_{len(work_tasks) + 1}_{idx_s + 1}"
                 min_c = 45 if is_split else dur_min
@@ -1896,7 +1915,10 @@ def _execute_brain_plan_inner(
             if has_any_dag and P10_RULE not in pattern_rules:
                 pattern_rules.append(P10_RULE)
             notes_vi.append(f"[Gemini {model_used}] Thêm {len(created_ids)} công việc mới vào lịch.")
-            default_replies.append(f"Đã thêm {len(created_ids)} công việc vào lịch của bạn.")
+            if len(created_ids) == 1 and traced_task and traced_task.get("title"):
+                default_replies.append(f"Đã thêm **{traced_task['title']}**.")
+            else:
+                default_replies.append(f"Đã thêm {len(created_ids)} công việc.")
 
         elif act == "LINK_DEPENDENCY":
             dl = plan.dependency_link
@@ -1990,8 +2012,7 @@ def _execute_brain_plan_inner(
                         status="NEEDS_CLARIFICATION",
                         intent="UPDATE_PROFILE_HABIT",
                         reply_vi=(
-                            f"⚠️ Giờ ngủ {s_start}–{s_end} chỉ có {diff_min / 60:.1f} tiếng — "
-                            "hệ thống bảo vệ sức khỏe yêu cầu tối thiểu 6 tiếng (360 phút) mỗi đêm."
+                            f"Giờ ngủ {s_start}–{s_end} ({diff_min / 60:.1f} tiếng) ngắn hơn mức tối thiểu 6 tiếng/đêm."
                         ),
                         profile=profile,
                         tasks_raw=tasks_raw,
@@ -2031,8 +2052,22 @@ def _execute_brain_plan_inner(
                 habits_list.append(new_h)
             comm["personal_habits"] = habits_list
             work_profile = CommitmentsProfile.model_validate(comm)
-            notes_vi.append("Cập nhật giờ ngủ / nhịp sinh học / thói quen cá nhân.")
-            default_replies.append("Đã cập nhật hồ sơ cá nhân và sắp xếp lại lịch theo nhịp sinh học mới.")
+            profile_changes: List[str] = []
+            if pu.sleep_start or pu.sleep_end:
+                profile_changes.append(f"giờ ngủ **{s_start}–{s_end}**")
+            if pu.focus_preference and pu.focus_preference.upper() in _VALID_FOCUS:
+                profile_changes.append("khung giờ tập trung")
+            if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
+                profile_changes.append("thói quen ước lượng")
+            if pu.add_habit_name:
+                profile_changes.append(f"thêm thói quen **{pu.add_habit_name.strip()}**")
+            if pu.remove_habit_name:
+                profile_changes.append(f"xóa thói quen **{pu.remove_habit_name.strip()}**")
+            notes_vi.append("Cập nhật giờ ngủ / thói quen cá nhân.")
+            if profile_changes:
+                default_replies.append(f"Đã cập nhật {', '.join(profile_changes)}.")
+            else:
+                default_replies.append("Đã cập nhật cài đặt cá nhân.")
 
     # Flush SQLite completion logs ONLY after all compound steps succeeded (Fix A5 atomic rollback)
     if pending_completion_logs:
@@ -2058,7 +2093,7 @@ def _execute_brain_plan_inner(
         completed_blocks=work_completed,
         mutated_task_id=effective_mutated,
         context_note_vi=plan.thinking_summary_vi or " · ".join(notes_vi),
-        reply_vi=plan.reply_vi or " ".join(default_replies),
+        reply_vi=" ".join(default_replies) if default_replies else (plan.reply_vi or "Đã cập nhật lịch trình."),
         traced_task=traced_task,
         pattern_rules=pattern_rules or None,
         has_dag=has_any_dag,

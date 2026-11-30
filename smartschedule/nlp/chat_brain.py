@@ -42,6 +42,7 @@ from smartschedule.nlp.parser_controller import (
     WEEKDAYS,
     _REPO_ROOT,
     _load_local_env,
+    _strip_accents,
     genai,
     genai_types,
 )
@@ -106,10 +107,22 @@ class BrainTaskSpec(BaseModel):
     priority: int = Field(default=3, ge=1, le=5)
     category: str = Field(default="ASSIGNMENT")
     cognitive_load: int = Field(default=2, ge=1, le=3)
-    is_splittable: Optional[bool] = Field(default=None)
-    preferred_window: Optional[str] = Field(default=None)
-    avoid_windows: List[str] = Field(default_factory=list)
-    depends_on_task_id: Optional[str] = Field(default=None)
+    is_splittable: Optional[bool] = Field(
+        default=None,
+        description="False when user insists on doing it in one continuous block ('làm liền 1 mạch', 'không chia nhỏ'); True when asking to split ('chia nhỏ', 'tách buổi').",
+    )
+    preferred_window: Optional[str] = Field(
+        default=None,
+        description="One of MORNING, AFTERNOON, EVENING, ANYTIME. Must never be in avoid_windows.",
+    )
+    avoid_windows: List[str] = Field(
+        default_factory=list,
+        description="Windows explicitly excluded by user ('không học sáng' -> ['MORNING'], 'tránh tối' -> ['EVENING']).",
+    )
+    depends_on_task_id: Optional[str] = Field(
+        default=None,
+        description="Exact task_id of prerequisite task if user says to do this task after finishing an existing one.",
+    )
 
 
 class BrainFixedEventSpec(BaseModel):
@@ -138,7 +151,10 @@ class BrainTaskUpdateSpec(BaseModel):
     new_end_time: Optional[str] = None
     new_start_after_day: Optional[str] = None
     new_start_after_time: Optional[str] = None
-    clear_time_lock: bool = False
+    clear_time_lock: bool = Field(
+        default=False,
+        description="True when user asks to remove a fixed hour lock ('bỏ khóa giờ', 'để máy tự xếp').",
+    )
     new_priority: Optional[int] = None
     new_cognitive_load: Optional[int] = None
     new_is_splittable: Optional[bool] = None
@@ -202,8 +218,12 @@ class BrainQuickChip(BaseModel):
 
 
 class ChatBrainPlan(BaseModel):
-    """Structured action plan returned by the Gemini Chat Brain (strictly flat schema)."""
+    """Structured action plan returned by the Gemini Chat Brain (reasoning-first flat schema)."""
 
+    thinking_summary_vi: str = Field(
+        default="",
+        description="1-2 short Vietnamese sentences reasoning FIRST before picking action: (1) user intent, (2) target task/day vs now, (3) constraints or missing info.",
+    )
     action: Literal[
         "ADD_TASKS",
         "ADD_FIXED_EVENT",
@@ -216,7 +236,7 @@ class ChatBrainPlan(BaseModel):
         "ADAPT_NEXT_WEEK",
         "QUERY_OR_CHAT",
         "ASK_CLARIFICATION",
-    ]
+    ] = Field(description="Primary action inferred from thinking_summary_vi.")
     reply_vi: str
     tasks_to_add: List[BrainTaskSpec] = Field(default_factory=list)
     fixed_event_to_add: Optional[BrainFixedEventSpec] = None
@@ -226,7 +246,10 @@ class ChatBrainPlan(BaseModel):
     disruption: Optional[BrainDisruptionSpec] = None
     profile_update: Optional[BrainProfileSpec] = None
     dependency_link: Optional[BrainDependencySpec] = None
-    clarification_draft: Optional[BrainTaskSpec] = None
+    clarification_draft: Optional[BrainTaskSpec] = Field(
+        default=None,
+        description="When action is ASK_CLARIFICATION for an incomplete task, preserve all understood task fields here.",
+    )
     additional_actions: List[
         Literal[
             "DELETE_ITEM",
@@ -237,10 +260,15 @@ class ChatBrainPlan(BaseModel):
             "LINK_DEPENDENCY",
             "UPDATE_PROFILE",
         ]
-    ] = Field(default_factory=list)
+    ] = Field(
+        default_factory=list,
+        description="Up to 2 extra mutating actions for compound multi-intent turns.",
+    )
     quick_chips: List[BrainQuickChip] = Field(default_factory=list)
-    missing_fields: List[str] = Field(default_factory=list)
-    thinking_summary_vi: str = ""
+    missing_fields: List[str] = Field(
+        default_factory=list,
+        description="List of missing fields when action is ASK_CLARIFICATION (e.g. ['duration_min']).",
+    )
 
 
 def _is_vertex_express_key(api_key: str) -> bool:
@@ -285,43 +313,131 @@ def _is_lite_model(model_name: str) -> bool:
     return "lite" in str(model_name or "").lower()
 
 
-def _resolve_thinking_level(model_name: str) -> Optional[str]:
+_COMPLEX_COMPOUND_RE = re.compile(
+    r"(?:;|(?:\b(?:roi|xong\s*roi|sau\s*do|dong\s*thoi|tien\s*the|kem\s*theo|voi\s*lai)\b))",
+    re.IGNORECASE,
+)
+_COMPLEX_DEPENDENCY_RE = re.compile(
+    r"\b(?:sau\s+khi\s+xong|xong\s+.+\s+moi|truoc\s+khi\s+lam|phu\s*thuoc|tien\s*de)\b",
+    re.IGNORECASE,
+)
+_COMPLEX_NEGATION_RE = re.compile(
+    r"\b(?:tranh|ne|dung\s+(?:xep|hoc|lam)|khong\s+(?:xep|hoc|lam)|tru\s+(?:buoi|thu|ngay))\b",
+    re.IGNORECASE,
+)
+_COMPLEX_ANAPHORA_RE = re.compile(
+    r"(?:(?<!\w)nó(?!\w)|\b(?:cai\s*do|cai\s*nay|viec\s*do|viec\s*nay|task\s*do|task\s*nay|"
+    r"vua\s*(?:tao|them|roi|nay)|moi\s*(?:tao|them))\b)",
+    re.IGNORECASE,
+)
+_COMPLEX_MULTITASK_RE = re.compile(
+    r"(?:\b[2-9]\s*(?:bai|viec|task|mon|buoi)\b|\bmoi\s*(?:bai|viec|task|buoi)\b)",
+    re.IGNORECASE,
+)
+_ACTION_GROUP_RES = (
+    re.compile(r"\b(?:them|tao|xep|len\s*lich|add|create)\b", re.IGNORECASE),
+    re.compile(r"\b(?:doi|chuyen|sua|chinh|cap\s*nhat|lui|gia\s*han|bo\s*khoa|chia\s*nho)\b", re.IGNORECASE),
+    re.compile(r"\b(?:xoa|huy|bo\s+viec|delete|remove)\b", re.IGNORECASE),
+    re.compile(r"\b(?:xong|hoan\s*thanh|complete|done)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ngu|thoi\s*quen|nhip\s*sinh\s*hoc|tap\s*trung)\b", re.IGNORECASE),
+    re.compile(r"\b(?:dot\s*xuat|ket\s*viec|su\s*co|phat\s*sinh)\b", re.IGNORECASE),
+)
+
+
+def assess_prompt_complexity(
+    prompt: str,
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Literal["SIMPLE", "COMPLEX"]:
+    """Classify prompt complexity to scale Gemini thinking level (`LOW` vs `MEDIUM`)."""
+    raw = str(prompt or "").strip()
+    if not raw:
+        return "SIMPLE"
+    folded = _strip_accents(raw).lower()
+
+    if _COMPLEX_DEPENDENCY_RE.search(folded):
+        return "COMPLEX"
+
+    action_hits = sum(1 for rx in _ACTION_GROUP_RES if rx.search(folded))
+    if action_hits >= 2:
+        return "COMPLEX"
+    if _COMPLEX_COMPOUND_RE.search(folded) and (len(folded.split()) >= 8 or "," in folded or ";" in folded):
+        return "COMPLEX"
+
+    signals = 0
+    if len(raw) >= 110:
+        signals += 1
+    if _COMPLEX_NEGATION_RE.search(folded):
+        signals += 1
+    if _COMPLEX_ANAPHORA_RE.search(raw.lower()) or _COMPLEX_ANAPHORA_RE.search(folded):
+        signals += 1
+    if pending_draft:
+        signals += 1
+    if _COMPLEX_MULTITASK_RE.search(folded) or folded.count(",") >= 2:
+        signals += 1
+    if re.search(
+        r"\btu\b[^\n]{2,40}\b(?:den|toi)\b[^\n]*(?:thu|t[2-7]|chu\s*nhat|cn|mai|nay|mot|sang|chieu|toi)",
+        folded,
+    ):
+        signals += 1
+
+    return "COMPLEX" if signals >= 2 else "SIMPLE"
+
+
+def _resolve_thinking_level(
+    model_name: str,
+    *,
+    prompt: str = "",
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
     """
     Thinking level sent to full (non-lite) Flash models.
 
     Gemini 3.x Flash thinks at a high level by default when no `thinking_config` is sent; with the long
     ChatBrain system instruction + JSON schema this regularly exceeded the 12s HTTP timeout ->
     `ReadTimeout` -> MODEL_BUSY -> cooldown -> every later turn ran on `-lite`.
-    Intent extraction does not need deep reasoning (scheduling is done by the solver), so default `LOW`.
-    `GEMINI_THINKING_LEVEL=off` disables it; `-lite` models never receive it (A20: 400 INVALID_ARGUMENT).
+    Defaults to `LOW` for simple turns and scales to `MEDIUM` when prompt complexity is `COMPLEX`.
+    `GEMINI_THINKING_LEVEL` overrides (`OFF`/`NONE`/`DEFAULT` disables; `-lite` models never receive it).
     """
     if _is_lite_model(model_name) or model_name in _NO_THINKING_CONFIG_MODELS:
         return None
     if "2.5" in str(model_name or ""):
         return None  # 2.5 tiers use `thinking_budget`, keep SDK default
-    raw = str(os.getenv("GEMINI_THINKING_LEVEL") or "low").strip().upper()
-    if raw in ("", "OFF", "NONE", "DEFAULT"):
-        return None
-    return raw if raw in ("MINIMAL", "LOW", "MEDIUM", "HIGH") else "LOW"
+    raw = str(os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
+    if raw and raw != "AUTO":
+        if raw in ("OFF", "NONE", "DEFAULT"):
+            return None
+        return raw if raw in ("MINIMAL", "LOW", "MEDIUM", "HIGH") else "LOW"
+    if prompt and assess_prompt_complexity(prompt, pending_draft) == "COMPLEX":
+        return "MEDIUM"
+    return "LOW"
 
 
-def _resolve_request_timeout_ms(model_name: str) -> int:
-    """Per-request HTTP timeout: 12s for -lite, 20s for full Flash (override `GEMINI_TIMEOUT_SEC`)."""
+def _resolve_request_timeout_ms(model_name: str, *, thinking_level: Optional[str] = None) -> int:
+    """Per-request HTTP timeout: 12s for -lite, 20s for LOW Flash, 25s for MEDIUM/HIGH Flash."""
     raw = str(os.getenv("GEMINI_TIMEOUT_SEC") or "").strip()
     if raw:
         try:
             return int(max(5.0, min(60.0, float(raw))) * 1000)
         except ValueError:
             pass
-    return _DEFAULT_LITE_TIMEOUT_MS if _is_lite_model(model_name) else _DEFAULT_FULL_TIMEOUT_MS
+    if _is_lite_model(model_name):
+        return _DEFAULT_LITE_TIMEOUT_MS
+    if str(thinking_level or "").upper() in ("MEDIUM", "HIGH"):
+        return 25000
+    return _DEFAULT_FULL_TIMEOUT_MS
 
 
-def build_model_request_overrides(model_name: str) -> Dict[str, Any]:
+def build_model_request_overrides(
+    model_name: str,
+    *,
+    prompt: str = "",
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Return `GenerateContentConfig` kwargs (thinking level + per-request timeout) for `model_name`."""
     if genai_types is None:
         return {}
     out: Dict[str, Any] = {}
-    level = _resolve_thinking_level(model_name)
+    level = _resolve_thinking_level(model_name, prompt=prompt, pending_draft=pending_draft)
     if level and hasattr(genai_types, "ThinkingConfig"):
         try:
             out["thinking_config"] = genai_types.ThinkingConfig(thinking_level=level)
@@ -329,7 +445,9 @@ def build_model_request_overrides(model_name: str) -> Dict[str, Any]:
             pass
     if hasattr(genai_types, "HttpOptions"):
         try:
-            http_kwargs: Dict[str, Any] = {"timeout": _resolve_request_timeout_ms(model_name)}
+            http_kwargs: Dict[str, Any] = {
+                "timeout": _resolve_request_timeout_ms(model_name, thinking_level=level)
+            }
             if hasattr(genai_types, "HttpRetryOptions"):
                 http_kwargs["retry_options"] = genai_types.HttpRetryOptions(attempts=1)
             out["http_options"] = genai_types.HttpOptions(**http_kwargs)
@@ -338,9 +456,15 @@ def build_model_request_overrides(model_name: str) -> Dict[str, Any]:
     return out
 
 
-def config_for_model(base_config: Any, model_name: str) -> Any:
+def config_for_model(
+    base_config: Any,
+    model_name: str,
+    *,
+    prompt: str = "",
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Any:
     """Copy `base_config` with per-model overrides; returns `base_config` unchanged if copying fails."""
-    overrides = build_model_request_overrides(model_name)
+    overrides = build_model_request_overrides(model_name, prompt=prompt, pending_draft=pending_draft)
     if not overrides or not hasattr(base_config, "model_copy"):
         return base_config
     try:
@@ -724,12 +848,22 @@ def _build_14day_lookup(profile: CommitmentsProfile, now_day: str) -> List[str]:
         ws_dt = datetime.strptime(ws_str, "%Y-%m-%d")
     except ValueError:
         ws_dt = datetime(2026, 11, 2)
+    now_idx = WEEKDAYS.index(now_day) if now_day in WEEKDAYS else 0
     for offset in range(14):
         wd = WEEKDAYS[offset % 7]
         label = wd if offset < 7 else f"Next {wd}"
         vi = _WEEKDAY_VI_MAP.get(label, label)
         dt_str = (ws_dt + timedelta(days=offset)).strftime("%Y-%m-%d")
-        marker = " [HOM NAY]" if label == now_day else ""
+        tags: List[str] = []
+        if offset == now_idx:
+            tags.append("[HOM NAY]")
+        elif offset == now_idx + 1:
+            tags.append("[NGAY MAI]")
+        elif offset == now_idx + 2:
+            tags.append("[NGAY KIA / MOT]")
+        if offset in (5, 6) and offset >= now_idx:
+            tags.append("[CUOI TUAN NAY]")
+        marker = f" {' '.join(tags)}" if tags else ""
         rows.append(f"  - {label} ({vi}) = {dt_str}{marker}")
     return rows
 
@@ -817,12 +951,14 @@ def _compact_dict(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_chat_brain_system_instruction() -> str:
-    """Return static Gemini system instruction (cacheable via Implicit Prompt Caching & DEF-1..4)."""
+    """Return static Gemini system instruction (cacheable via Implicit Prompt Caching, reasoning-first & DEF-1..4)."""
     return (
         "You are SmartSchedule AI — a helpful, smart Vietnamese student scheduling assistant.\n"
         "You ONLY act as the Natural Language Planner & Intent Extractor. A deterministic Python solver & "
         "Definition Gatekeeper executes all scheduling constraints (`H1-H5`, `P1-P3`, Bio-Sync) after your output.\n"
-        "Output ONE valid flat `ChatBrainPlan` JSON object matching all rules below:\n\n"
+        "Output ONE valid flat `ChatBrainPlan` JSON object matching all rules below.\n"
+        "REASONING FIRST: ALWAYS populate `thinking_summary_vi` FIRST (1-2 concise Vietnamese sentences analysing: "
+        "(1) exact user intent, (2) which task/event/day vs `now`, (3) constraints, negations, or missing fields) BEFORE choosing `action`.\n\n"
         "=== SCOPE (STRICT) ===\n"
         "You ONLY help with the user's schedule: adding/moving/deleting/completing tasks, fixed events, habits, "
         "sleep/meal/biorhythm settings, and questions about THEIR schedule or free time. "
@@ -832,28 +968,63 @@ def build_chat_brain_system_instruction() -> str:
         "(e.g. 'Làm bài tập Toán 1 tiếng trước Thứ 5'). Never output LaTeX, formulas or code.\n\n"
         "=== MANDATORY DEFINITION & ANTI-HALLUCINATION RULES ===\n"
         "A. **DEF-1 (NEVER INVENT FIXED CLOCK TIMES)**: Do NOT populate `start_time`/`end_time` (or `new_start_time`/`new_end_time`) "
-        "unless the user EXPLICITLY wrote specific clock hours (e.g. '19h-21h', 'từ 14:00 đến 15:30'). "
+        "unless the user EXPLICITLY wrote specific clock hours (e.g. '19h-21h', 'từ 14:00 đến 15:30', or start+duration 'lúc 14h làm 2 tiếng' -> 14:00-16:00). "
         "When user gives only duration + day/session (e.g. 'học Giải tích 2 tiếng tối mai', 'ôn tập 60p trước T6'), "
         "KEEP `start_time=null` and `end_time=null`, set `preferred_window` ('MORNING'/'AFTERNOON'/'EVENING'/'ANYTIME') so the Python solver picks optimal slots with cognitive buffers and Bio-Sync! "
-        "For negative windows (e.g. 'không học buổi sáng', 'tránh buổi tối'), set `avoid_windows=['MORNING']` / `['EVENING']`.\n"
+        "For negative windows (e.g. 'không học buổi sáng', 'tránh buổi tối', 'né chiều'), set `avoid_windows=['MORNING']` / `['EVENING']` / `['AFTERNOON']`.\n"
         "B. **DEF-2 (PROTECT FIXED COMMITMENTS)**: NEVER propose fixed intervals or events overlapping `Sleep schedule` (`H2`), `Meal windows` (`H1`), `Fixed recurring events` (`H1`), or `pinned: true` blocks (`H3`).\n"
         "C. **DEF-3 (NEVER GUESS PLACEMENT HOURS IN `reply_vi`)**: For any schedule-mutating action (`ADD_TASKS`, `UPDATE_TASK`, `ADD_FIXED_EVENT`, `DELETE_ITEM`, `COMPLETE_TASK`, `LINK_DEPENDENCY`, `ADAPT_NEXT_WEEK`), "
         "DO NOT write speculative clock ranges like '19:00-20:00' inside `reply_vi` (Python appends exact solver-placed blocks after solving!). "
-        "Write only a short confirmation of what was recorded (e.g. 'Đã ghi nhận việc Ôn Giải tích (60 phút) trước Thứ Sáu.').\n"
+        "Write only a very short confirmation (e.g. 'Đã thêm **Ôn Giải tích**.'). "
+        "NEVER explain why a slot fits (do NOT say 'nằm gọn trong giờ tự do', 'kết thúc trước giờ ngủ', 'không đè lên lịch cố định nào', etc.).\n"
         "D. **DEF-4 (VERIFIED CHIPS ONLY)**: For `QUERY_OR_CHAT` / `ASK_CLARIFICATION`, every time range inside `quick_chips` MUST lie inside `Verified free windows (>=30m)` strictly after `now`, never inside sleep/meal/fixed/past slots.\n\n"
-        "=== ACTION DECISION RULES ===\n"
-        "1. **Natural Chat & Ground-Truth Schedule Q&A (`QUERY_OR_CHAT`)**: Treat `Scheduled blocks preview` and `Unplaced / stuck tasks` as ground truth over chat history! NEVER claim an unplaced task is scheduled — explain its `reason`. For greetings/casual Q&A, reply naturally in Vietnamese and do NOT create tasks.\n"
-        "2. **Adding Tasks (`ADD_TASKS`)**: Extract clean titles (strip dates/duration/filler). Categories: EXAM, QUIZ, PROJECT, LAB, ASSIGNMENT, READING, HABIT. Windows: MORNING, AFTERNOON, EVENING, ANYTIME.\n"
-        "   - Map relative days ('hôm nay', 'mai', 'thứ 2 tuần sau') strictly to labels in `Day mapping`. Earlier weekdays this week -> `Next ...`.\n"
-        "3. **PAST-TIME PROTECTION**: Compare requested time/deadline against `now`. If already in the past, NEVER emit `ADD_TASKS`/`UPDATE_TASK` — return `action='ASK_CLARIFICATION'` with future `quick_chips` inside `Verified free windows`.\n"
-        "4. **Recurring Schedule (`ADD_FIXED_EVENT`)**: Repeated weekly/daily classes/meals/shifts. Categories: ACADEMIC_CLASS, MEAL, WORK, MEETING.\n"
-        "5. **Modifying / Deleting / Completing (`UPDATE_TASK`, `DELETE_ITEM`, `COMPLETE_TASK`)**: NEVER invent `task_id`/`event_id`; use exact IDs from state or `target_title_hint`. "
-        "Set `new_start_after_day`/`new_start_after_time` when moving an earliest start bound, or `clear_time_lock=true` when unlocking a fixed-slot task back to flexible scheduling.\n"
-        "6. **DAG Dependency (`LINK_DEPENDENCY`) & Next-Week Adaptation (`ADAPT_NEXT_WEEK`)**: Use `dependency_link` when linking existing tasks ('làm B sau khi xong A'); use `ADAPT_NEXT_WEEK` when asking to calibrate next week / buffer habits from completed logs.\n"
-        "7. **Compound Commands (`additional_actions`)**: For multi-step turns (e.g. 'Xóa task Toán rồi thêm task Lý 60p trước T6'), put the first action in `action` and at most 2 extra action names in `additional_actions` alongside the corresponding fields.\n"
-        "8. **Disruption (`REPORT_DISRUPTION`)**: Emergency one-off interruption. Leave `start_time`/`end_time` null if the user did not state exact hours!\n"
-        "9. **Missing Duration / Info (`ASK_CLARIFICATION`)**: If clear scheduling intent lacks duration or start+end time (e.g. '7h tối nay đi bơi' or 'mai muốn tập gym'), do NOT guess duration — return `ASK_CLARIFICATION` with `clarification_draft` populated with all understood fields (`title`, `deadline_day`, `preferred_window`, `avoid_windows`, `category`) plus `quick_chips` (`⏱ 30 phút`, `⏱ 1 tiếng`, `⏱ 1 tiếng rưỡi`, `⏱ 2 tiếng`).\n"
-        "10. Always write warm, concise, accurate Vietnamese in `reply_vi`.\n"
+        "=== VIETNAMESE UNDERSTANDING & IDIOM DECODER ===\n"
+        "- **Relative days & slang**: Use `Day mapping` strictly. 'nay'/'hôm nay' -> `[HOM NAY]`; 'mai'/'ngày mai' -> `[NGAY MAI]`; "
+        "'mốt'/'ngày kia' -> `[NGAY KIA / MOT]`; 'cuối tuần' -> `[CUOI TUAN NAY]` (Saturday/Sunday); 't2..t7'/'cn' -> Monday..Sunday; "
+        "'tuần sau'/'tuần tới'/'sang tuần' -> `Next ...`; weekday earlier than `now` this week -> `Next ...`.\n"
+        "- **Sessions**: 'sáng' -> MORNING, 'chiều' -> AFTERNOON, 'tối'/'khuya' -> EVENING. Never put a window in both `preferred_window` and `avoid_windows`.\n"
+        "- **Duration**: 'nửa tiếng'/'30p' -> 30; '1 tiếng rưỡi'/'1h30'/'1.5h' -> 90; '2 tiếng' -> 120; 'một buổi' without hours -> ask duration unless explicit.\n"
+        "- **Cognitive load & priority**: 'nặng'/'khó'/'đau đầu'/'thi'/'đồ án'/'bảo vệ' -> `cognitive_load=3`, `priority=4..5`; "
+        "'gấp'/'khẩn'/'sát deadline' -> `priority=5`; 'nhẹ'/'dễ'/'đọc lướt' -> `cognitive_load=1`.\n"
+        "- **Splittability**: 'làm liền 1 mạch'/'không chia nhỏ'/'1 lèo' -> `is_splittable=false`; 'chia nhỏ'/'tách buổi'/'rải ra' -> `is_splittable=true`.\n"
+        "- **Cross-day span**: 'từ chiều mai đến tối thứ 6 làm xong X 3 tiếng' -> `start_after_day`, `start_after_time='13:00'`, `deadline_day='Friday'`, `deadline_time='22:00'`, `start_time=null`, `end_time=null`.\n"
+        "- **Anaphora & pronouns**: When user says 'nó', 'cái đó', 'việc đó', 'việc vừa tạo', 'task vừa thêm', check `Last interacted task` and `RECENT CONVERSATION HISTORY` to fill exact `target_task_id` / `target_id`.\n"
+        "- **Intent disambiguation**:\n"
+        "  * `QUERY_OR_CHAT`: Treat `Scheduled blocks preview` and `Unplaced / stuck tasks` as ground truth over chat history! NEVER claim an unplaced task is scheduled — only mention unplaced tasks if the user EXPLICITLY asks about their schedule or about that task. For greetings/casual Q&A, reply naturally in Vietnamese and do NOT create tasks.\n"
+        "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline.\n"
+        "  * `ADD_FIXED_EVENT`: repeated weekly/daily fixed clock hours (classes, meals, part-time shifts, recurring gym at fixed hours).\n"
+        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều').\n"
+        "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
+        "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
+        "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS.\n"
+        "  * `LINK_DEPENDENCY`: connect two existing tasks ('làm B sau khi xong A' -> A is prerequisite, B is dependent). If adding a new task B after existing A, use `ADD_TASKS` with `depends_on_task_id`.\n"
+        "  * `ADAPT_NEXT_WEEK`: calibrate next week's buffer/preferences from completed logs.\n"
+        "  * `ASK_CLARIFICATION`: when clear scheduling intent lacks duration or start+end time ('7h tối nay đi bơi', 'mai muốn tập gym'), OR when requested time/deadline is already in the past vs `now`. Preserve understood fields in `clarification_draft` + `quick_chips`.\n"
+        "  * `additional_actions`: for compound turns (max 2 extras), put first action in `action` and extra action names in `additional_actions` alongside their spec fields.\n"
+        "- **ULTRA-CONCISE, JARGON-FREE `reply_vi`**: Keep `reply_vi` strictly 1 short sentence (under 20 words when possible). "
+        "ONLY answer what the user just asked or changed — NEVER volunteer unrelated unplaced tasks, unrelated meals, or other schedule items. "
+        "NEVER mention technical terms, constraint codes, or internal concepts (`H1`, `H2`, `H3`, `P1-P14`, `DAG`, `buffer`, `nhịp sinh học`, `năng lượng`, `thuật toán`, `giờ tự do`, `không đè lên lịch cố định`).\n\n"
+        "=== FEW-SHOT EXAMPLES (INPUT -> COMPACT JSON) ===\n"
+        "Ex1 (Flexible + negation): 'Viết báo cáo 1 tiếng rưỡi trước t6, tránh buổi sáng'\n"
+        "-> {\"thinking_summary_vi\":\"Thêm việc viết báo cáo 90 phút trước Thứ Sáu, tránh buổi sáng, không có giờ cố định.\",\"action\":\"ADD_TASKS\",\"reply_vi\":\"Đã thêm **Viết báo cáo**.\",\"tasks_to_add\":[{\"title\":\"Viết báo cáo\",\"duration_min\":90,\"deadline_day\":\"Friday\",\"deadline_time\":\"23:59\",\"priority\":3,\"category\":\"ASSIGNMENT\",\"cognitive_load\":2,\"avoid_windows\":[\"MORNING\"]}]}\n"
+        "Ex2 (Cross-day + unsplittable): 'Làm bài lab 2 tiếng liền 1 mạch từ chiều mai đến tối T5'\n"
+        "-> {\"thinking_summary_vi\":\"Thêm bài lab 120 phút làm liền từ chiều mai đến tối Thứ Năm.\",\"action\":\"ADD_TASKS\",\"reply_vi\":\"Đã thêm **Làm bài lab**.\",\"tasks_to_add\":[{\"title\":\"Làm bài lab\",\"duration_min\":120,\"start_after_day\":\"Tuesday\",\"start_after_time\":\"13:00\",\"deadline_day\":\"Thursday\",\"deadline_time\":\"22:00\",\"category\":\"LAB\",\"cognitive_load\":3,\"is_splittable\":false}]}\n"
+        "Ex3 (Missing duration): '7h tối nay đi bơi'\n"
+        "-> {\"thinking_summary_vi\":\"Đi bơi lúc 19:00 tối nay nhưng thiếu thời lượng hoặc giờ kết thúc.\",\"action\":\"ASK_CLARIFICATION\",\"reply_vi\":\"Bạn định đi bơi lúc 19:00 trong bao lâu?\",\"missing_fields\":[\"duration_min\"],\"clarification_draft\":{\"title\":\"Đi bơi\",\"deadline_day\":\"Monday\",\"preferred_window\":\"EVENING\",\"start_after_day\":\"Monday\",\"start_after_time\":\"19:00\",\"category\":\"HABIT\",\"cognitive_load\":1},\"quick_chips\":[{\"label\":\"⏱ 30 phút\",\"prompt\":\"Đi bơi từ 19:00 đến 19:30 tối nay\"},{\"label\":\"⏱ 1 tiếng\",\"prompt\":\"Đi bơi từ 19:00 đến 20:00 tối nay\"},{\"label\":\"⏱ 1 tiếng rưỡi\",\"prompt\":\"Đi bơi từ 19:00 đến 20:30 tối nay\"}]}\n"
+        "Ex4 (Pronoun update using Last interacted task T_MATH): 'Việc đó nặng quá, chia nhỏ ra giúp mình'\n"
+        "-> {\"thinking_summary_vi\":\"'Việc đó' trỏ tới task gần nhất T_MATH; tăng độ khó và cho phép chia nhỏ.\",\"action\":\"UPDATE_TASK\",\"reply_vi\":\"Đã cập nhật **Bài tập Toán**.\",\"task_update\":{\"target_task_id\":\"T_MATH\",\"target_title_hint\":\"Bài tập Toán\",\"new_cognitive_load\":3,\"new_is_splittable\":true}}\n"
+        "Ex5 (Unlock time lock): 'Bỏ khóa giờ bài tập Toán để máy tự xếp'\n"
+        "-> {\"thinking_summary_vi\":\"Người dùng muốn bỏ giờ cố định của Bài tập Toán để xếp linh hoạt.\",\"action\":\"UPDATE_TASK\",\"reply_vi\":\"Đã bỏ khóa giờ cho **Bài tập Toán**.\",\"task_update\":{\"target_task_id\":\"T_MATH\",\"target_title_hint\":\"Bài tập Toán\",\"clear_time_lock\":true}}\n"
+        "Ex6 (Recurring fixed class): 'Mỗi T2, T4, T6 học tiếng Anh 19h đến 20h30'\n"
+        "-> {\"thinking_summary_vi\":\"Lịch học cố định lặp hàng tuần Thứ 2, 4, 6 từ 19:00 đến 20:30.\",\"action\":\"ADD_FIXED_EVENT\",\"reply_vi\":\"Đã thêm lịch cố định **Học tiếng Anh**.\",\"fixed_event_to_add\":{\"title\":\"Học tiếng Anh\",\"day_of_week\":[\"Monday\",\"Wednesday\",\"Friday\"],\"start_time\":\"19:00\",\"end_time\":\"20:30\",\"category\":\"ACADEMIC_CLASS\"}}\n"
+        "Ex7 (Profile & flexible habit): 'Mình ngủ 23h đến 6h30, thêm thói quen đọc sách 3 lần/tuần mỗi lần 30p buổi tối'\n"
+        "-> {\"thinking_summary_vi\":\"Cập nhật giờ ngủ 23:00-06:30 và thêm thói quen Đọc sách buổi tối 3 lần/tuần.\",\"action\":\"UPDATE_PROFILE\",\"reply_vi\":\"Đã cập nhật giờ ngủ và thói quen **Đọc sách**.\",\"profile_update\":{\"sleep_start\":\"23:00\",\"sleep_end\":\"06:30\",\"add_habit_name\":\"Đọc sách\",\"add_habit_window\":\"EVENING\",\"add_habit_freq\":3,\"add_habit_dur\":30}}\n"
+        "Ex8 (Sudden disruption): 'Chiều nay 15h đến 17h bị kẹt đi khám bệnh đột xuất'\n"
+        "-> {\"thinking_summary_vi\":\"Phát sinh việc bận đột xuất 15:00-17:00 hôm nay.\",\"action\":\"REPORT_DISRUPTION\",\"reply_vi\":\"Đã ghi nhận việc đột xuất **Đi khám bệnh**.\",\"disruption\":{\"title\":\"Đi khám bệnh\",\"day_of_week\":\"Monday\",\"start_time\":\"15:00\",\"end_time\":\"17:00\"}}\n"
+        "Ex9 (Compound delete + add with dependency): 'Xóa việc đọc sách đi rồi thêm việc ôn thi 2 tiếng trước T6, làm sau khi xong bài tập Toán'\n"
+        "-> {\"thinking_summary_vi\":\"Câu ghép: xóa Đọc sách (T_READ) và thêm Ôn thi 120 phút trước T6 làm sau Bài tập Toán (T_MATH).\",\"action\":\"DELETE_ITEM\",\"additional_actions\":[\"ADD_TASKS\"],\"reply_vi\":\"Đã xóa **Đọc sách** và thêm **Ôn thi**.\",\"delete_target\":{\"target_type\":\"TASK\",\"target_id\":\"T_READ\",\"target_title_hint\":\"Đọc sách\"},\"tasks_to_add\":[{\"title\":\"Ôn thi\",\"duration_min\":120,\"deadline_day\":\"Friday\",\"deadline_time\":\"23:59\",\"category\":\"EXAM\",\"cognitive_load\":3,\"depends_on_task_id\":\"T_MATH\"}]}\n"
+        "Ex10 (Complete + Past guard): 'Làm xong bài lab rồi, mất 75 phút' -> COMPLETE_TASK(target_task_id='T_LAB', actual_min=75); "
+        "'Xếp học Toán 6h30 sáng nay' (khi now=08:00) -> ASK_CLARIFICATION với quick_chips trong Verified free windows.\n"
     )
 
 
@@ -868,6 +1039,7 @@ def build_chat_brain_user_context(
     mode_hint: str = "AUTO",
     attachment_digest: Optional[Dict[str, Any]] = None,
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
+    last_task_id: Optional[str] = None,
 ) -> str:
     """Assemble live clock, 14-day calendar, verified free slots, prioritized workspace state & prompt."""
     now_day = _resolve_now_weekday(profile)
@@ -890,18 +1062,37 @@ def build_chat_brain_user_context(
     }
     pinned_tids = {str(p.get("task_id") or "") for p in merged_pinned_raw if isinstance(p, dict)}
     now_slot = BaseScheduler.resolve_now_slot(profile)
+    last_tid_str = str(last_task_id or "").strip()
 
-    def _task_sort_key(t: Dict[str, Any]) -> Tuple[int, int, int]:
+    def _task_sort_key(t: Dict[str, Any]) -> Tuple[int, int, int, int]:
         tid = str(t.get("task_id") or "")
+        is_last = 0 if (last_tid_str and tid == last_tid_str) else 1
         is_unp = 0 if tid in unplaced_ids else 1
         is_pin = 0 if tid in pinned_tids else 1
         try:
             d_idx = parse_day_to_index(str(t.get("deadline_day") or "Sunday"))
         except Exception:
             d_idx = 14
-        return (is_unp, is_pin, d_idx)
+        return (is_last, is_unp, is_pin, d_idx)
 
     sorted_tasks = sorted((tasks_raw or []), key=_task_sort_key)[:30]
+    last_task_obj = next(
+        (t for t in (tasks_raw or []) if last_tid_str and isinstance(t, dict) and str(t.get("task_id") or "") == last_tid_str),
+        None,
+    )
+    last_task_summary = (
+        _compact_dict(
+            {
+                "task_id": last_task_obj.get("task_id"),
+                "title": last_task_obj.get("title"),
+                "duration_min": last_task_obj.get("duration_min"),
+                "deadline_day": last_task_obj.get("deadline_day"),
+                "deadline_time": last_task_obj.get("deadline_time"),
+            }
+        )
+        if last_task_obj
+        else None
+    )
     tasks_summary = [
         _compact_dict(
             {
@@ -1016,6 +1207,8 @@ def build_chat_brain_user_context(
         f"Day mapping:\n{day_map_txt}\n\n"
         "=== CURRENT WORKSPACE STATE ===\n"
         f"Tasks ({len(tasks_raw or [])}): {json.dumps(tasks_summary, ensure_ascii=False)}\n"
+        f"Last interacted task (pronouns \"nó\"/\"cái đó\"/\"việc vừa tạo\"): "
+        f"{json.dumps(last_task_summary, ensure_ascii=False) if last_task_summary else 'None'}\n"
         f"Fixed recurring events ({len(profile.fixed_events or [])}): {json.dumps(fixed_summary, ensure_ascii=False)}\n"
         f"Personal habits ({len(profile.personal_habits or [])}): {json.dumps(habits_summary, ensure_ascii=False)}\n"
         f"Scheduled blocks preview: {json.dumps(blocks_summary, ensure_ascii=False)}\n"
@@ -1040,6 +1233,7 @@ def build_chat_brain_prompt(
     mode_hint: str = "AUTO",
     attachment_digest: Optional[Dict[str, Any]] = None,
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
+    last_task_id: Optional[str] = None,
 ) -> str:
     """Backward-compatible single-string prompt containing live workspace state + system rules."""
     user_ctx = build_chat_brain_user_context(
@@ -1052,6 +1246,7 @@ def build_chat_brain_prompt(
         mode_hint=mode_hint,
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
+        last_task_id=last_task_id,
     )
     return f"{user_ctx}\n{build_chat_brain_system_instruction()}"
 
@@ -1073,12 +1268,12 @@ def _classify_gemini_error(exc: Exception) -> Tuple[str, str]:
     ):
         return (
             "INVALID_API_KEY",
-            "🔑 GEMINI_API_KEY không hợp lệ hoặc đã bị thu hồi. Hãy kiểm tra lại key trong ⚙️ Cài đặt.",
+            "API key không hợp lệ.",
         )
     if any(tok in txt for tok in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
         return (
             "QUOTA_EXCEEDED",
-            "⏳ GEMINI_API_KEY đã hết hạn mức miễn phí (429/Quota). Đang tạm chạy chế độ Offline Regex.",
+            "Hệ thống quá tải.",
         )
     exc_cls = type(exc).__name__.lower()
     if exc_cls == "readtimeout" or any(
@@ -1098,16 +1293,16 @@ def _classify_gemini_error(exc: Exception) -> Tuple[str, str]:
     ):
         return (
             "MODEL_BUSY",
-            "⏳ Model Gemini đang quá tải hoặc phản hồi chậm (503/504). Đang tạm dùng Offline Regex và chuyển model nhanh hơn.",
+            "Hệ thống quá tải.",
         )
     if any(tok in txt for tok in ("404", "not_found", "not found", "no longer available")):
         return (
             "MODEL_NOT_FOUND",
-            "⚠️ Model Gemini cấu hình không khả dụng (404). Hệ thống sẽ tự chuyển model khả dụng.",
+            "Hệ thống quá tải.",
         )
     return (
         "API_ERROR",
-        "⚠️ Không gọi được Gemini API (lỗi mạng hoặc dịch vụ). Đang tạm chạy chế độ Offline Regex.",
+        "Hệ thống quá tải.",
     )
 
 
@@ -1129,34 +1324,388 @@ def _extract_response_text(resp: Any) -> str:
         return ""
 
 
+_ACTION_ALIASES = {
+    "ADD_TASK": "ADD_TASKS",
+    "CREATE_TASK": "ADD_TASKS",
+    "CREATE_TASKS": "ADD_TASKS",
+    "BATCH_ADD_TASKS": "ADD_TASKS",
+    "ADD_RECURRING": "ADD_FIXED_EVENT",
+    "ADD_EVENT": "ADD_FIXED_EVENT",
+    "ADD_FIXED": "ADD_FIXED_EVENT",
+    "MODIFY_TASK": "UPDATE_TASK",
+    "EDIT_TASK": "UPDATE_TASK",
+    "ADJUST_DEADLINE": "UPDATE_TASK",
+    "MODIFY_HIDDEN": "UPDATE_TASK",
+    "DELETE_TASK": "DELETE_ITEM",
+    "REMOVE_TASK": "DELETE_ITEM",
+    "DELETE": "DELETE_ITEM",
+    "MARK_COMPLETE": "COMPLETE_TASK",
+    "DONE": "COMPLETE_TASK",
+    "COMPLETE": "COMPLETE_TASK",
+    "DISRUPTION": "REPORT_DISRUPTION",
+    "DISRUPTION_REPAIR": "REPORT_DISRUPTION",
+    "PROFILE_UPDATE": "UPDATE_PROFILE",
+    "UPDATE_HABIT": "UPDATE_PROFILE",
+    "UPDATE_PROFILE_HABIT": "UPDATE_PROFILE",
+    "DEPENDENCY": "LINK_DEPENDENCY",
+    "LINK": "LINK_DEPENDENCY",
+    "ADAPT": "ADAPT_NEXT_WEEK",
+    "QUERY": "QUERY_OR_CHAT",
+    "CHAT": "QUERY_OR_CHAT",
+    "QUERY_SCHEDULE": "QUERY_OR_CHAT",
+    "CLARIFY": "ASK_CLARIFICATION",
+    "ASK": "ASK_CLARIFICATION",
+    "NEEDS_CLARIFICATION": "ASK_CLARIFICATION",
+}
+_VALID_PRIMARY_ACTIONS = {
+    "ADD_TASKS",
+    "ADD_FIXED_EVENT",
+    "UPDATE_TASK",
+    "DELETE_ITEM",
+    "COMPLETE_TASK",
+    "REPORT_DISRUPTION",
+    "UPDATE_PROFILE",
+    "LINK_DEPENDENCY",
+    "ADAPT_NEXT_WEEK",
+    "QUERY_OR_CHAT",
+    "ASK_CLARIFICATION",
+}
+_VALID_ADDITIONAL_ACTIONS = {
+    "DELETE_ITEM",
+    "COMPLETE_TASK",
+    "UPDATE_TASK",
+    "ADD_FIXED_EVENT",
+    "ADD_TASKS",
+    "LINK_DEPENDENCY",
+    "UPDATE_PROFILE",
+}
+_DAY_TOKEN_MAP = {
+    "mon": "Monday", "monday": "Monday", "t2": "Monday", "thu 2": "Monday", "thu hai": "Monday",
+    "tue": "Tuesday", "tuesday": "Tuesday", "t3": "Tuesday", "thu 3": "Tuesday", "thu ba": "Tuesday",
+    "wed": "Wednesday", "wednesday": "Wednesday", "t4": "Wednesday", "thu 4": "Wednesday", "thu tu": "Wednesday",
+    "thu": "Thursday", "thursday": "Thursday", "t5": "Thursday", "thu 5": "Thursday", "thu nam": "Thursday",
+    "fri": "Friday", "friday": "Friday", "t6": "Friday", "thu 6": "Friday", "thu sau": "Friday",
+    "sat": "Saturday", "saturday": "Saturday", "t7": "Saturday", "thu 7": "Saturday", "thu bay": "Saturday",
+    "sun": "Sunday", "sunday": "Sunday", "cn": "Sunday", "chu nhat": "Sunday",
+}
+_WINDOW_ALIASES = {
+    "MORNING": "MORNING", "SANG": "MORNING", "BUOI SANG": "MORNING",
+    "AFTERNOON": "AFTERNOON", "CHIEU": "AFTERNOON", "BUOI CHIEU": "AFTERNOON",
+    "EVENING": "EVENING", "TOI": "EVENING", "BUOI TOI": "EVENING", "DEM": "EVENING", "KHUYA": "EVENING", "NIGHT": "EVENING",
+    "ANYTIME": "ANYTIME", "ANY": "ANYTIME", "LINH HOAT": "ANYTIME", "BAT KY": "ANYTIME", "LUC NAO CUNG DUOC": "ANYTIME",
+}
+_CATEGORY_ALIASES = {
+    "EXAM": "EXAM", "TEST": "EXAM", "MIDTERM": "EXAM", "FINAL": "EXAM", "THI": "EXAM",
+    "QUIZ": "QUIZ", "KIEM TRA": "QUIZ",
+    "PROJECT": "PROJECT", "DO AN": "PROJECT", "DU AN": "PROJECT",
+    "LAB": "LAB", "THUC HANH": "LAB",
+    "ASSIGNMENT": "ASSIGNMENT", "STUDY": "ASSIGNMENT", "HOMEWORK": "ASSIGNMENT", "TASK": "ASSIGNMENT", "BAI TAP": "ASSIGNMENT",
+    "READING": "READING", "READ": "READING", "DOC SACH": "READING",
+    "HABIT": "HABIT", "THOI QUEN": "HABIT",
+}
+_FIXED_CATEGORY_ALIASES = {
+    "ACADEMIC_CLASS": "ACADEMIC_CLASS", "CLASS": "ACADEMIC_CLASS", "LECTURE": "ACADEMIC_CLASS", "HOC": "ACADEMIC_CLASS",
+    "MEAL": "MEAL", "AN": "MEAL",
+    "WORK": "WORK", "LAM THEM": "WORK", "JOB": "WORK",
+    "MEETING": "MEETING", "HOP": "MEETING",
+}
+
+
+def _coerce_action_name(val: Any) -> Any:
+    if not isinstance(val, str):
+        return val
+    norm = re.sub(r"[\s\-]+", "_", _strip_accents(val).strip().upper())
+    mapped = _ACTION_ALIASES.get(norm, norm)
+    return mapped if mapped in _VALID_PRIMARY_ACTIONS else val
+
+
+def _coerce_minutes(val: Any, *, lo: int = 15, hi: int = 720, default: Optional[int] = None) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return max(lo, min(hi, int(round(float(val)))))
+    txt = _strip_accents(str(val)).lower().strip()
+    if not txt:
+        return default
+    if "nua tieng" in txt or "nua gio" in txt:
+        return max(lo, min(hi, 30))
+    m_hr_half = re.search(r"(\d+)\s*(?:tieng|gio|h)\s*ruoi", txt)
+    if m_hr_half:
+        return max(lo, min(hi, int(m_hr_half.group(1)) * 60 + 30))
+    m_hm = re.search(r"(\d+)\s*(?:h|gio|g)\s*(\d{1,2})\b", txt)
+    if m_hm:
+        return max(lo, min(hi, int(m_hm.group(1)) * 60 + int(m_hm.group(2))))
+    m_h = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tieng|gio|h|hr|hrs|hour|hours)\b", txt)
+    if m_h:
+        mins = int(round(float(m_h.group(1).replace(",", ".")) * 60))
+        return max(lo, min(hi, mins))
+    m_num = re.search(r"(\d+(?:[.,]\d+)?)", txt)
+    if m_num:
+        mins = int(round(float(m_num.group(1).replace(",", "."))))
+        return max(lo, min(hi, mins))
+    return default
+
+
+def _coerce_clock_hhmm(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    txt = _strip_accents(str(val)).lower().strip()
+    if not txt:
+        return None
+    m = re.match(r"^(\d{1,2})\s*(?::|h|g)\s*(\d{1,2})?$", txt)
+    if not m:
+        return str(val).strip()
+    hh = int(m.group(1))
+    mm = int(m.group(2)) if m.group(2) is not None else 0
+    if hh == 24 and mm == 0:
+        return "23:59"
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return str(val).strip()
+
+
+def _coerce_day_token(val: Any) -> Any:
+    if not isinstance(val, str):
+        return val
+    txt = re.sub(r"\s+", " ", _strip_accents(val).lower().strip())
+    if not txt:
+        return None
+    if txt == "all":
+        return "ALL"
+    is_next = False
+    for prefix in ("next ", "tuan sau ", "tuan toi ", "sang tuan "):
+        if txt.startswith(prefix):
+            is_next = True
+            txt = txt[len(prefix) :].strip()
+    for suffix in (" tuan sau", " tuan toi", " next week"):
+        if txt.endswith(suffix):
+            is_next = True
+            txt = txt[: -len(suffix)].strip()
+    base = _DAY_TOKEN_MAP.get(txt)
+    if not base:
+        return val
+    return f"Next {base}" if is_next else base
+
+
+def _coerce_window(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    txt = re.sub(r"\s+", " ", _strip_accents(str(val)).upper().strip())
+    if not txt:
+        return None
+    return _WINDOW_ALIASES.get(txt, txt)
+
+
+def _coerce_window_list(val: Any) -> List[str]:
+    if val is None:
+        return []
+    items = [val] if isinstance(val, str) else (list(val) if isinstance(val, list) else [])
+    out: List[str] = []
+    for item in items:
+        for part in re.split(r"[,;/]+", str(item or "")):
+            w = _coerce_window(part)
+            if w in ("MORNING", "AFTERNOON", "EVENING", "ANYTIME") and w not in out:
+                out.append(w)
+    return out
+
+
+def _coerce_category(val: Any, default: str = "ASSIGNMENT") -> str:
+    if not isinstance(val, str) or not val.strip():
+        return default
+    norm = re.sub(r"[\s\-]+", " ", _strip_accents(val).upper().strip())
+    return _CATEGORY_ALIASES.get(norm, norm)
+
+
+def _coerce_fixed_category(val: Any, default: str = "ACADEMIC_CLASS") -> str:
+    if not isinstance(val, str) or not val.strip():
+        return default
+    norm = re.sub(r"[\s\-]+", "_", _strip_accents(val).upper().strip())
+    return _FIXED_CATEGORY_ALIASES.get(norm, norm)
+
+
+def _coerce_int_clamped(
+    val: Any,
+    lo: int,
+    hi: int,
+    *,
+    text_map: Optional[Dict[str, int]] = None,
+    default: Optional[int] = None,
+) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return max(lo, min(hi, int(round(float(val)))))
+    txt = _strip_accents(str(val)).lower().strip()
+    if text_map:
+        for k, mapped in text_map.items():
+            if k in txt:
+                return max(lo, min(hi, mapped))
+    m = re.search(r"-?\d+", txt)
+    if m:
+        return max(lo, min(hi, int(m.group(0))))
+    return default
+
+
+def _coerce_bool(val: Any) -> Optional[bool]:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = _strip_accents(val).lower().strip()
+        if low in ("true", "1", "yes", "co", "y"):
+            return True
+        if low in ("false", "0", "no", "khong", "n"):
+            return False
+    return None
+
+
+def _sanitize_task_spec_dict(raw_item: Dict[str, Any], *, is_clarification: bool = False) -> Dict[str, Any]:
+    t = dict(raw_item)
+    if t.get("duration_min") is not None or not is_clarification:
+        t["duration_min"] = _coerce_minutes(t.get("duration_min"), lo=15, hi=720, default=60)
+    t["priority"] = _coerce_int_clamped(
+        t.get("priority"), 1, 5, text_map={"gap": 5, "khan": 5, "high": 4, "cao": 4, "medium": 3, "low": 2, "thap": 2}, default=3
+    )
+    t["cognitive_load"] = _coerce_int_clamped(
+        t.get("cognitive_load"), 1, 3, text_map={"nang": 3, "kho": 3, "high": 3, "heavy": 3, "vua": 2, "medium": 2, "nhe": 1, "de": 1, "low": 1, "light": 1}, default=2
+    )
+    if t.get("is_splittable") is not None:
+        t["is_splittable"] = _coerce_bool(t.get("is_splittable"))
+    for k in ("deadline_time", "start_time", "end_time", "start_after_time"):
+        if t.get(k) is not None:
+            t[k] = _coerce_clock_hhmm(t[k])
+    for k in ("deadline_day", "start_after_day"):
+        if t.get(k) is not None:
+            t[k] = _coerce_day_token(t[k])
+    if t.get("preferred_window") is not None:
+        t["preferred_window"] = _coerce_window(t["preferred_window"])
+    t["avoid_windows"] = _coerce_window_list(t.get("avoid_windows"))
+    t["category"] = _coerce_category(t.get("category"), default="ASSIGNMENT")
+    return t
+
+
 def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize optional `None` list/string fields emitted by LLM JSON (`Chốt 9`)."""
+    """Normalize optional `None` fields and softly coerce common non-schema LLM JSON quirks."""
     out = dict(data)
+    out["action"] = _coerce_action_name(out.get("action"))
+
     for key in ("tasks_to_add", "quick_chips", "missing_fields", "additional_actions"):
         if out.get(key) is None:
             out[key] = []
     for key in ("reply_vi", "thinking_summary_vi"):
         if out.get(key) is None:
             out[key] = ""
+        elif not isinstance(out[key], str):
+            out[key] = str(out[key])
+
+    if isinstance(out.get("additional_actions"), list):
+        clean_extra: List[str] = []
+        for a in out["additional_actions"]:
+            ca = _coerce_action_name(a)
+            if isinstance(ca, str) and ca in _VALID_ADDITIONAL_ACTIONS and ca != out["action"] and ca not in clean_extra:
+                clean_extra.append(ca)
+        out["additional_actions"] = clean_extra[:2]
+
+    if isinstance(out.get("tasks_to_add"), dict):
+        out["tasks_to_add"] = [out["tasks_to_add"]]
     if isinstance(out.get("tasks_to_add"), list):
-        clean_tasks = []
-        for item in out["tasks_to_add"]:
-            if isinstance(item, dict):
-                t = dict(item)
-                if t.get("avoid_windows") is None:
-                    t["avoid_windows"] = []
-                clean_tasks.append(t)
-        out["tasks_to_add"] = clean_tasks
+        out["tasks_to_add"] = [
+            _sanitize_task_spec_dict(item)
+            for item in out["tasks_to_add"]
+            if isinstance(item, dict) and str(item.get("title") or "").strip()
+        ]
+
     if isinstance(out.get("fixed_event_to_add"), dict):
         fe = dict(out["fixed_event_to_add"])
-        if fe.get("day_of_week") is None:
+        dow = fe.get("day_of_week")
+        if dow is None:
             fe["day_of_week"] = ["ALL"]
+        elif isinstance(dow, str):
+            parts = [p.strip() for p in re.split(r"[,;/]+", dow) if p.strip()]
+            fe["day_of_week"] = [_coerce_day_token(p) for p in parts] if parts else ["ALL"]
+        elif isinstance(dow, list):
+            fe["day_of_week"] = [_coerce_day_token(p) for p in dow if str(p or "").strip()] or ["ALL"]
+        if fe.get("start_time") is not None:
+            fe["start_time"] = _coerce_clock_hhmm(fe["start_time"])
+        if fe.get("end_time") is not None:
+            fe["end_time"] = _coerce_clock_hhmm(fe["end_time"])
+        fe["category"] = _coerce_fixed_category(fe.get("category"), default="ACADEMIC_CLASS")
         out["fixed_event_to_add"] = fe
+
+    if isinstance(out.get("task_update"), dict):
+        tu = dict(out["task_update"])
+        if tu.get("new_duration_min") is not None:
+            tu["new_duration_min"] = _coerce_minutes(tu["new_duration_min"], lo=15, hi=720, default=None)
+        if tu.get("new_priority") is not None:
+            tu["new_priority"] = _coerce_int_clamped(tu["new_priority"], 1, 5, default=None)
+        if tu.get("new_cognitive_load") is not None:
+            tu["new_cognitive_load"] = _coerce_int_clamped(
+                tu["new_cognitive_load"], 1, 3, text_map={"nang": 3, "kho": 3, "nhe": 1, "de": 1}, default=None
+            )
+        if tu.get("new_is_splittable") is not None:
+            tu["new_is_splittable"] = _coerce_bool(tu["new_is_splittable"])
+        if tu.get("clear_time_lock") is not None:
+            cb = _coerce_bool(tu["clear_time_lock"])
+            tu["clear_time_lock"] = bool(cb) if cb is not None else False
+        for k in ("new_deadline_time", "new_start_time", "new_end_time", "new_start_after_time"):
+            if tu.get(k) is not None:
+                tu[k] = _coerce_clock_hhmm(tu[k])
+        for k in ("new_deadline_day", "new_start_after_day"):
+            if tu.get(k) is not None:
+                tu[k] = _coerce_day_token(tu[k])
+        if tu.get("new_preferred_window") is not None:
+            tu["new_preferred_window"] = _coerce_window(tu["new_preferred_window"])
+        if tu.get("new_avoid_windows") is not None:
+            tu["new_avoid_windows"] = _coerce_window_list(tu["new_avoid_windows"])
+        out["task_update"] = tu
+
+    if isinstance(out.get("delete_target"), dict):
+        dt = dict(out["delete_target"])
+        tt = re.sub(r"[\s\-]+", "_", _strip_accents(str(dt.get("target_type") or "TASK")).upper().strip())
+        dt["target_type"] = {"EVENT": "FIXED_EVENT", "CLASS": "FIXED_EVENT", "FIXED": "FIXED_EVENT", "ALL": "ALL_TASKS"}.get(tt, tt)
+        out["delete_target"] = dt
+
+    if isinstance(out.get("complete_target"), dict):
+        ct = dict(out["complete_target"])
+        if ct.get("actual_min") is not None:
+            ct["actual_min"] = _coerce_minutes(ct["actual_min"], lo=1, hi=720, default=None)
+        out["complete_target"] = ct
+
+    if isinstance(out.get("disruption"), dict):
+        dis = dict(out["disruption"])
+        if dis.get("day_of_week") is not None:
+            dis["day_of_week"] = _coerce_day_token(dis["day_of_week"])
+        for k in ("start_time", "end_time"):
+            if dis.get(k) is not None:
+                dis[k] = _coerce_clock_hhmm(dis[k])
+        out["disruption"] = dis
+
+    if isinstance(out.get("profile_update"), dict):
+        pu = dict(out["profile_update"])
+        for k in ("sleep_start", "sleep_end"):
+            if pu.get(k) is not None:
+                pu[k] = _coerce_clock_hhmm(pu[k])
+        if pu.get("focus_preference") is not None:
+            pu["focus_preference"] = _coerce_window(pu["focus_preference"])
+        if pu.get("add_habit_window") is not None:
+            pu["add_habit_window"] = _coerce_window(pu["add_habit_window"])
+        if pu.get("add_habit_freq") is not None:
+            pu["add_habit_freq"] = _coerce_int_clamped(pu["add_habit_freq"], 1, 7, default=None)
+        if pu.get("add_habit_dur") is not None:
+            pu["add_habit_dur"] = _coerce_minutes(pu["add_habit_dur"], lo=15, hi=360, default=None)
+        out["profile_update"] = pu
+
     if isinstance(out.get("clarification_draft"), dict):
-        cd = dict(out["clarification_draft"])
-        if cd.get("avoid_windows") is None:
-            cd["avoid_windows"] = []
-        out["clarification_draft"] = cd
+        out["clarification_draft"] = _sanitize_task_spec_dict(out["clarification_draft"], is_clarification=True)
+
+    if isinstance(out.get("quick_chips"), list):
+        out["quick_chips"] = [
+            {"label": str(c["label"]).strip(), "prompt": str(c["prompt"]).strip()}
+            for c in out["quick_chips"]
+            if isinstance(c, dict) and str(c.get("label") or "").strip() and str(c.get("prompt") or "").strip()
+        ]
+
     return out
 
 
@@ -1334,12 +1883,20 @@ def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
     }
 
 
-def _generate_with_thinking_retry(client: Any, model_name: str, contents: Any, base_config: Any) -> Any:
+def _generate_with_thinking_retry(
+    client: Any,
+    model_name: str,
+    contents: Any,
+    base_config: Any,
+    *,
+    prompt: str = "",
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Any:
     """
     Call `generate_content` with per-model overrides. If the model rejects `thinking_config`
     (400 INVALID_ARGUMENT), remember it and retry the SAME model once without it.
     """
-    cfg = config_for_model(base_config, model_name)
+    cfg = config_for_model(base_config, model_name, prompt=prompt, pending_draft=pending_draft)
     try:
         return client.models.generate_content(model=model_name, contents=contents, config=cfg)
     except Exception as exc:
@@ -1349,7 +1906,7 @@ def _generate_with_thinking_retry(client: Any, model_name: str, contents: Any, b
             return client.models.generate_content(
                 model=model_name,
                 contents=contents,
-                config=config_for_model(base_config, model_name),
+                config=config_for_model(base_config, model_name, prompt=prompt, pending_draft=pending_draft),
             )
         raise
 
@@ -1370,6 +1927,7 @@ def plan_chat_turn_with_llm(
     attachment_digest: Optional[Dict[str, Any]] = None,
     workspace_id: str = "default",
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
+    last_task_id: Optional[str] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Understand the user's turn into a structured `ChatBrainPlan` (language understanding ONLY).
@@ -1396,6 +1954,7 @@ def plan_chat_turn_with_llm(
         mode_hint=mode_hint,
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
+        last_task_id=last_task_id,
     )
     order = llm_providers.resolve_provider_order()
     pref = str(provider_override or os.getenv("LLM_PROVIDER") or "").strip().lower()
@@ -1467,6 +2026,7 @@ def _plan_with_gemini(
     attachment_digest: Optional[Dict[str, Any]] = None,
     workspace_id: str = "default",
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
+    last_task_id: Optional[str] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Ask Gemini Flash to understand the user's turn into a structured `ChatBrainPlan`.
@@ -1517,6 +2077,7 @@ def _plan_with_gemini(
         mode_hint=mode_hint,
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
+        last_task_id=last_task_id,
     )
 
     try:
@@ -1555,7 +2116,14 @@ def _plan_with_gemini(
             attempts_made += 1
             rate_guard.record_attempt(fp, workspace_id=workspace_id, prompt_text=prompt)
             try:
-                resp = _generate_with_thinking_retry(client, model_name, contents_payload, gen_config)
+                resp = _generate_with_thinking_retry(
+                    client,
+                    model_name,
+                    contents_payload,
+                    gen_config,
+                    prompt=prompt,
+                    pending_draft=pending_draft,
+                )
                 parsed = _parse_brain_plan_response(resp)
                 if isinstance(parsed, ChatBrainPlan):
                     if error_out is not None:
@@ -1572,7 +2140,7 @@ def _plan_with_gemini(
                     return parsed, meta_out
                 if error_out is not None:
                     error_out["code"] = "API_ERROR"
-                    error_out["message_vi"] = "⚠️ Phản hồi Gemini không đúng định dạng JSON. Đang tạm dùng Offline Regex."
+                    error_out["message_vi"] = "Hệ thống quá tải."
                 break
             except Exception as exc:
                 err_txt = str(exc).lower()
@@ -1603,10 +2171,7 @@ def _plan_with_gemini(
                         unavailable=_UNAVAILABLE_BRAIN_MODELS,
                     )
                     if next_alt:
-                        msg = (
-                            f"⏳ Model {model_name} đang quá tải/hết hạn mức tạm thời ({code}). "
-                            f"Tạm xử lý Offline lượt này và tự chuyển sang {next_alt} cho lượt tiếp theo."
-                        )
+                        msg = "Hệ thống quá tải."
                         if error_out is not None:
                             error_out["next_model"] = next_alt
                 if error_out is not None:
