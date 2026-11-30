@@ -259,6 +259,10 @@ class ChatBrainPlan(BaseModel):
     reply_vi: str
     tasks_to_add: List[BrainTaskSpec] = Field(default_factory=list)
     fixed_event_to_add: Optional[BrainFixedEventSpec] = None
+    fixed_events_to_add: List[BrainFixedEventSpec] = Field(
+        default_factory=list,
+        description="Use when user adds MULTIPLE recurring fixed events in one message.",
+    )
     fixed_event_update: Optional[BrainFixedEventUpdateSpec] = None
     task_update: Optional[BrainTaskUpdateSpec] = None
     delete_target: Optional[BrainDeleteSpec] = None
@@ -1020,6 +1024,9 @@ def build_chat_brain_system_instruction() -> str:
         "'tuần sau'/'tuần tới'/'sang tuần' -> `Next ...`; weekday earlier than `now` this week -> `Next ...`.\n"
         "- **Sessions**: 'sáng' -> MORNING, 'chiều' -> AFTERNOON, 'tối'/'khuya' -> EVENING. Never put a window in both `preferred_window` and `avoid_windows`.\n"
         "- **Duration**: 'nửa tiếng'/'30p' -> 30; '1 tiếng rưỡi'/'1h30'/'1.5h' -> 90; '2 tiếng' -> 120; 'một buổi' without hours -> ask duration unless explicit.\n"
+        "- **Duration vs Clock `<X>h<Y>`**: `'1h30 phút'`, `'1h30p'`, `'khoảng 1h30'`, `'mỗi buổi 1h30'`, `'mất 2h15'` are **DURATIONS** (`90`, `135` minutes), NEVER clock times like `01:30` or `02:15`! "
+        "Only treat `<X>h<Y>` as a clock time when it clearly indicates a time of day (`'lúc 19h40'`, `'7h30 sáng'`, `'từ 14h đến 15h30'`).\n"
+        "- **Weekly Frequency Habits**: `'tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút'`, `'chạy bộ 4 lần/tuần mỗi lần 45p'` (frequency per week + duration, NO fixed clock hours) MUST map to `UPDATE_PROFILE` (`add_habit_name`, `add_habit_freq`, `add_habit_dur`, `add_habit_window='ANYTIME'` or session if stated), NEVER `ADD_TASKS`/`ADD_FIXED_EVENT` with invented clock hours.\n"
         "- **Cognitive load & priority**: 'nặng'/'khó'/'đau đầu'/'thi'/'đồ án'/'bảo vệ' -> `cognitive_load=3`, `priority=4..5`; "
         "'gấp'/'khẩn'/'sát deadline' -> `priority=5`; 'nhẹ'/'dễ'/'đọc lướt' -> `cognitive_load=1`.\n"
         "- **Splittability**: 'làm liền 1 mạch'/'không chia nhỏ'/'1 lèo' -> `is_splittable=false`; 'chia nhỏ'/'tách buổi'/'rải ra' -> `is_splittable=true`.\n"
@@ -1030,8 +1037,8 @@ def build_chat_brain_system_instruction() -> str:
         "NEVER jump back to older unrelated topics (such as an earlier PDF/task in `EARLIER CONVERSATION`).\n"
         "- **Intent disambiguation**:\n"
         "  * `QUERY_OR_CHAT`: Treat `Scheduled blocks preview` and `Unplaced / stuck tasks` as ground truth over chat history! NEVER claim an unplaced task is scheduled — only mention unplaced tasks if the user EXPLICITLY asks about their schedule or about that task. For greetings/casual Q&A, reply naturally in Vietnamese and do NOT create tasks.\n"
-        "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline.\n"
-        "  * `ADD_FIXED_EVENT`: ANY repeated weekly/daily activity WITH BOTH start and end clock hours (or start + duration, e.g. 'Học bài mỗi ngày vào 21h, kéo dài 2 tiếng' -> `start_time='21:00'`, `end_time='23:00'`, `day_of_week=['ALL']`; classes, meals, shifts, daily study/gym at fixed hours). NEVER put fixed-clock recurring activities into `UPDATE_PROFILE.add_habit_name`. If ONLY start time is given without duration or end time, return `ASK_CLARIFICATION` with `clarification_fixed_event`!\n"
+        "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline. If the user mentions MULTIPLE tasks in one message (e.g. 'chạy bộ lúc 7h-8h, dạy học lúc 14h-16h'), extract EVERY task into `tasks_to_add` — never drop the 2nd/3rd task!\n"
+        "  * `ADD_FIXED_EVENT`: ANY repeated weekly/daily activity WITH BOTH start and end clock hours (or start + duration, e.g. 'Học bài mỗi ngày vào 21h, kéo dài 2 tiếng' -> `start_time='21:00'`, `end_time='23:00'`, `day_of_week=['ALL']`; classes, meals, shifts, daily study/gym at fixed hours). If multiple recurring events are mentioned in one message, put ALL of them in `fixed_events_to_add`. NEVER put fixed-clock recurring activities into `UPDATE_PROFILE.add_habit_name`. If ONLY start time is given without duration or end time, return `ASK_CLARIFICATION` with `clarification_fixed_event`!\n"
         "  * `UPDATE_FIXED_EVENT`: modify an existing fixed recurring event's duration (`new_duration_min`), start/end time, days, title, or category (including short follow-ups right after adding one, e.g. 'Thời gian là 90 phút').\n"
         "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều').\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
@@ -1069,6 +1076,8 @@ def build_chat_brain_system_instruction() -> str:
         "-> {\"thinking_summary_vi\":\"Lịch lặp Học tiếng Anh hằng ngày lúc 19:40 nhưng thiếu thời lượng hoặc giờ kết thúc.\",\"action\":\"ASK_CLARIFICATION\",\"reply_vi\":\"Bạn học tiếng Anh lúc 19:40 trong bao lâu?\",\"missing_fields\":[\"duration_min\"],\"clarification_fixed_event\":{\"title\":\"Học tiếng Anh\",\"day_of_week\":[\"ALL\"],\"start_time\":\"19:40\",\"end_time\":null,\"category\":\"ACADEMIC_CLASS\"},\"quick_chips\":[{\"label\":\"⏱ 60 phút\",\"prompt\":\"Thời gian là 60 phút\"},{\"label\":\"⏱ 90 phút\",\"prompt\":\"Thời gian là 90 phút\"},{\"label\":\"⏱ 2 tiếng\",\"prompt\":\"Thời gian là 2 tiếng\"}]}\n"
         "Ex12 (Short follow-up after adding fixed event FE_ENG, ignoring older PDF topic): 'Thời gian là 90 phút' (IMMEDIATELY PREVIOUS TURN added Học tiếng Anh 19:40-20:40)\n"
         "-> {\"thinking_summary_vi\":\"Câu trả lời ngắn bổ sung thời lượng 90 phút cho lịch Học tiếng Anh vừa tạo ở lượt trước, không liên quan hội thoại cũ.\",\"action\":\"UPDATE_FIXED_EVENT\",\"reply_vi\":\"Đã cập nhật **Học tiếng Anh** thành 90 phút.\",\"fixed_event_update\":{\"target_event_id\":\"FE_ENG\",\"target_title_hint\":\"Học tiếng Anh\",\"new_duration_min\":90}}\n"
+        "Ex13 (Weekly habit with XhY duration, NOT 01:30 clock): 'Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút'\n"
+        "-> {\"thinking_summary_vi\":\"Người dùng muốn thêm thói quen tập gym 3 buổi/tuần, mỗi buổi 90 phút (1h30 là thời lượng, không phải 01:30 sáng).\",\"action\":\"UPDATE_PROFILE\",\"reply_vi\":\"Đã thêm thói quen **Tập gym** (3 buổi/tuần, 90 phút).\",\"profile_update\":{\"add_habit_name\":\"Tập gym\",\"add_habit_freq\":3,\"add_habit_dur\":90,\"add_habit_window\":\"ANYTIME\"}}\n"
     )
 
 
@@ -1084,6 +1093,7 @@ def build_chat_brain_user_context(
     attachment_digest: Optional[Dict[str, Any]] = None,
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
+    completed_blocks: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Assemble live clock, 14-day calendar, verified free slots, prioritized workspace state & prompt."""
     now_day = _resolve_now_weekday(profile)
@@ -1119,7 +1129,7 @@ def build_chat_brain_user_context(
             d_idx = 14
         return (is_last, is_unp, is_pin, d_idx)
 
-    sorted_tasks = sorted((tasks_raw or []), key=_task_sort_key)[:30]
+    sorted_tasks = sorted((tasks_raw or []), key=_task_sort_key)[:50]
     last_task_obj = next(
         (t for t in (tasks_raw or []) if last_tid_str and isinstance(t, dict) and str(t.get("task_id") or "") == last_tid_str),
         None,
@@ -1142,11 +1152,16 @@ def build_chat_brain_user_context(
             {
                 "task_id": t.get("task_id"),
                 "title": t.get("title"),
+                "category": t.get("category"),
                 "duration_min": t.get("duration_min"),
                 "start_after": t.get("start_after"),
                 "deadline_day": t.get("deadline_day"),
                 "deadline_time": t.get("deadline_time"),
                 "priority": t.get("priority"),
+                "cognitive_load": t.get("cognitive_load"),
+                "is_splittable": t.get("is_splittable"),
+                "time_locked": True if t.get("buffer_mode") == "NONE" else None,
+                "status": "UNPLACED" if str(t.get("task_id") or "") in unplaced_ids else None,
                 "depends_on": t.get("depends_on") or None,
                 "preferred_window": t.get("preferred_window"),
                 "avoid_windows": t.get("avoid_windows") or None,
@@ -1163,7 +1178,7 @@ def build_chat_brain_user_context(
             "end_time": ev.end_time,
             "category": ev.category,
         }
-        for ev in (profile.fixed_events or [])[:25]
+        for ev in (profile.fixed_events or [])[:40]
     ]
     habits_summary = [
         {
@@ -1173,7 +1188,7 @@ def build_chat_brain_user_context(
             "frequency_per_week": h.frequency_per_week,
             "duration_min": h.duration_min,
         }
-        for h in (profile.personal_habits or [])[:15]
+        for h in (profile.personal_habits or [])[:25]
     ]
 
     def _block_is_pinned(b: Dict[str, Any]) -> bool:
@@ -1206,7 +1221,7 @@ def build_chat_brain_user_context(
                 "pinned": True if _block_is_pinned(b) else None,
             }
         )
-        for b in valid_blocks[:25]
+        for b in valid_blocks[:50]
     ]
     unplaced_summary = [
         {
@@ -1216,11 +1231,11 @@ def build_chat_brain_user_context(
             "reason": u.get("reason"),
             "reason_code": u.get("reason_code"),
         }
-        for u in unplaced_raw[:20]
+        for u in unplaced_raw[:30]
         if isinstance(u, dict)
     ]
 
-    valid_history = [m for m in (chat_history or [])[-10:] if isinstance(m, dict) and str(m.get("text") or "").strip()]
+    valid_history = [m for m in (chat_history or [])[-14:] if isinstance(m, dict) and str(m.get("text") or "").strip()]
     earlier_msgs = valid_history[:-2] if len(valid_history) > 2 else []
     recent_msgs = valid_history[-2:]
 
@@ -1229,8 +1244,8 @@ def build_chat_brain_user_context(
         txt = str(m.get("text") or "").strip().replace("\n", " ")[:limit]
         return f"  - {role}: {txt}"
 
-    earlier_lines = [_fmt_hist_line(m, 220) for m in earlier_msgs]
-    recent_lines = [_fmt_hist_line(m, 400) for m in recent_msgs]
+    earlier_lines = [_fmt_hist_line(m, 320) for m in earlier_msgs]
+    recent_lines = [_fmt_hist_line(m, 800) for m in recent_msgs]
 
     # Identify the most recently interacted FixedEvent from the immediately previous turn
     last_fixed_ev = None
@@ -1271,6 +1286,12 @@ def build_chat_brain_user_context(
         else ""
     )
 
+    completed_keys = [str(k) for k, v in (completed_blocks or {}).items() if v]
+    completed_line = (
+        f"Completed block IDs ({len(completed_keys)}): {json.dumps(completed_keys[:30], ensure_ascii=False)}\n"
+        if completed_keys
+        else ""
+    )
     earlier_section = (
         "=== EARLIER CONVERSATION (BACKGROUND ONLY — DO NOT HIJACK SHORT FOLLOW-UPS) ===\n"
         f"{chr(10).join(earlier_lines)}\n\n"
@@ -1298,6 +1319,7 @@ def build_chat_brain_user_context(
         f"Personal habits ({len(profile.personal_habits or [])}): {json.dumps(habits_summary, ensure_ascii=False)}\n"
         f"Scheduled blocks preview: {json.dumps(blocks_summary, ensure_ascii=False)}\n"
         f"Unplaced / stuck tasks ({len(unplaced_summary)}): {json.dumps(unplaced_summary, ensure_ascii=False)}\n"
+        f"{completed_line}"
         f"{att_line}"
         f"Pending follow-up draft: {json.dumps(pending_draft, ensure_ascii=False) if pending_draft else 'None'}\n\n"
         f"{earlier_section}"
@@ -1320,6 +1342,7 @@ def build_chat_brain_prompt(
     attachment_digest: Optional[Dict[str, Any]] = None,
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
+    completed_blocks: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Backward-compatible single-string prompt containing live workspace state + system rules."""
     user_ctx = build_chat_brain_user_context(
@@ -1333,6 +1356,7 @@ def build_chat_brain_prompt(
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
+        completed_blocks=completed_blocks,
     )
     return f"{user_ctx}\n{build_chat_brain_system_instruction()}"
 
@@ -2046,6 +2070,7 @@ def plan_chat_turn_with_llm(
     workspace_id: str = "default",
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
+    completed_blocks: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Understand the user's turn into a structured `ChatBrainPlan` (language understanding ONLY).
@@ -2073,6 +2098,7 @@ def plan_chat_turn_with_llm(
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
+        completed_blocks=completed_blocks,
     )
     order = llm_providers.resolve_provider_order()
     pref = str(provider_override or os.getenv("LLM_PROVIDER") or "").strip().lower()
@@ -2145,6 +2171,7 @@ def _plan_with_gemini(
     workspace_id: str = "default",
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
+    completed_blocks: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Ask Gemini Flash to understand the user's turn into a structured `ChatBrainPlan`.
@@ -2196,6 +2223,7 @@ def _plan_with_gemini(
         attachment_digest=attachment_digest,
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
+        completed_blocks=completed_blocks,
     )
 
     try:

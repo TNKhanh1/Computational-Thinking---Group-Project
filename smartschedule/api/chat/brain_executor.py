@@ -143,13 +143,32 @@ def _chips_to_dicts(plan: ChatBrainPlan) -> List[Dict[str, str]]:
     ]
 
 
+_DURATION_H_TOKEN_RES = (
+    re.compile(r"\b\d{1,2}\s*h\s*[0-5]\d\s*(?:phut|p|mins?|minutes?)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:khoang|tam|chung|mat|keo\s*dai|trong|moi\s*buoi|moi\s*lan|"
+        r"thoi\s*gian(?:\s*la)?|thoi\s*luong(?:\s*la)?)\s+\d{1,2}\s*h\s*[0-5]\d\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _strip_duration_h_tokens(norm: str) -> str:
+    """Remove `<X>h<Y>` duration phrases (e.g. '1h30 phút', 'khoảng 1h30') before clock-time detection."""
+    cleaned = norm
+    for rx in _DURATION_H_TOKEN_RES:
+        cleaned = rx.sub(" ", cleaned)
+    return cleaned
+
+
 def _prompt_has_explicit_clock_token(raw_prompt: str) -> bool:
     norm = _strip_accents(raw_prompt or "").lower().strip()
     if not norm:
         return False
-    if _EXPLICIT_CLOCK_RE.search(norm):
+    cleaned = _strip_duration_h_tokens(norm)
+    if _EXPLICIT_CLOCK_RE.search(cleaned):
         return True
-    s_t, e_t = _extract_time_range(norm)
+    s_t, e_t = _extract_time_range(cleaned)
     return bool(s_t and e_t)
 
 
@@ -753,6 +772,8 @@ def _prompt_has_duration_or_time_range(raw_prompt: str, pending_draft: Optional[
         return True
     dur_val, dur_inf = _extract_flexible_duration_min(norm)
     if not dur_inf and dur_val:
+        return True
+    if any(rx.search(norm) for rx in _DURATION_H_TOKEN_RES):
         return True
     if re.search(r"\b(?:nua\s*(?:tieng|gio)|(?:den|toi|ket\s*thuc|het\s*luc)\s*\d{1,2}(?::\d{2}|h|g)?)\b", norm):
         return True
@@ -2385,17 +2406,18 @@ def _execute_brain_plan_inner(
                 # If the user gave an explicit clock hour (e.g. "Học bài mỗi ngày vào 21h, kéo dài 2 tiếng"),
                 # store it as a FixedEvent at that exact clock interval instead of a flexible PersonalHabit!
                 norm_raw = _strip_accents(raw_prompt).lower()
-                ev_s, ev_e = _extract_time_range(norm_raw)
+                cleaned_raw = _strip_duration_h_tokens(norm_raw)
+                ev_s, ev_e = _extract_time_range(cleaned_raw)
                 if not (ev_s and ev_e):
                     m_clk = re.search(
                         r"\b(\d{1,2})\s*(?::|h|gio|g)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
-                        norm_raw,
+                        cleaned_raw,
                     )
                     if m_clk:
                         s_parsed = _parse_clock_token(m_clk.group(1), m_clk.group(2), m_clk.group(3), m_clk.group(4))
                         if s_parsed:
                             sh_p, sm_p = map(int, s_parsed.split(":"))
-                            if 1 <= sh_p <= 11 and re.search(r"\b(?:chieu|toi|dem)\b", norm_raw) and not re.search(r"\b(?:sang|am)\b", norm_raw):
+                            if 1 <= sh_p <= 11 and re.search(r"\b(?:chieu|toi|dem)\b", cleaned_raw) and not re.search(r"\b(?:sang|am)\b", cleaned_raw):
                                 s_parsed = f"{sh_p + 12:02d}:{sm_p:02d}"
                             dur_p, dur_inf = _extract_flexible_duration_min(norm_raw)
                             dur_use = int(dur_p) if (dur_p and not dur_inf) else int(pu.add_habit_dur or 60)
@@ -2406,7 +2428,7 @@ def _execute_brain_plan_inner(
                                 ev_s = s_parsed
                                 ev_e = f"{e_min // 60:02d}:{e_min % 60:02d}"
                 if ev_s and ev_e and _hhmm_to_min(ev_e) > _hhmm_to_min(ev_s):
-                    rec_days = _extract_recurring_days(norm_raw)
+                    rec_days = _extract_recurring_days(cleaned_raw)
                     day_val: Any = "ALL" if (not rec_days or rec_days == "ALL" or len(rec_days) == 7) else rec_days
                     days_to_check = list(WEEKDAYS) if day_val == "ALL" else list(day_val)
                     tmp_prof = CommitmentsProfile.model_validate(comm)

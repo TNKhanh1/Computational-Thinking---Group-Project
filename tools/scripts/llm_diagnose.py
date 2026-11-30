@@ -120,6 +120,8 @@ CASES: List[BenchmarkCase] = [
     ),
     BenchmarkCase("recurring_vs_habit", "Đổi lịch học tiếng Anh sang 20h đến 21h30 thứ 2, 4, 6", "UPDATE_FIXED_EVENT", {"fixed_update.new_start_time": "20:00", "fixed_update.new_end_time": "21:30"}),
     BenchmarkCase("recurring_vs_habit", "Kéo dài lịch học tiếng Anh thành 2 tiếng giúp mình", "UPDATE_FIXED_EVENT", {"fixed_update.new_duration_min": 120}),
+    BenchmarkCase("recurring_vs_habit", "Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút", "UPDATE_PROFILE", {"profile.add_habit_freq": 3, "profile.add_habit_dur": 90}),
+    BenchmarkCase("recurring_vs_habit", "Mỗi tối 19h40 học tiếng Anh khoảng 1h30 phút", "ADD_FIXED_EVENT", {"fixed.start_time": "19:40", "fixed.end_time": "21:10"}),
 
     # 8. disruption (3)
     BenchmarkCase("disruption", "Chiều nay 15h đến 17h mình bị kẹt việc nhà đột xuất", "REPORT_DISRUPTION", {"disruption.start_time": "15:00", "disruption.end_time": "17:00"}),

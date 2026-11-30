@@ -27,7 +27,11 @@ from typing import Any, Dict, List
 
 import pytest
 
-from smartschedule.api.chat.brain_executor import execute_brain_plan
+from smartschedule.api.chat.brain_executor import (
+    _prompt_has_duration_or_time_range,
+    _prompt_has_explicit_clock_token,
+    execute_brain_plan,
+)
 from smartschedule.api.chat.handlers import (
     _build_past_time_clarification,
     _finalize_solve_and_package,
@@ -803,3 +807,124 @@ def test_update_profile_explicit_clock_habit_converts_cleanly_without_type_error
     assert res is not None and res["status"] == "APPLIED"
     ev = next(e for e in res["updated_commitments"]["fixed_events"] if e["title"] == "Học bài")
     assert ev["start_time"] == "21:00" and ev["end_time"] == "23:00"
+
+
+def test_xh_y_duration_vs_clock_disambiguation_and_weekly_habit():
+    # Duration phrases with <X>h<Y> must NOT trigger _prompt_has_explicit_clock_token (01:30 false positive)
+    assert _prompt_has_explicit_clock_token("Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút") is False
+    assert _prompt_has_explicit_clock_token("mỗi buổi khoảng 1h30") is False
+    assert _prompt_has_explicit_clock_token("Học lúc 19h40") is True
+    assert _prompt_has_explicit_clock_token("1h30 chiều") is True
+    assert _prompt_has_explicit_clock_token("từ 14h đến 15h30") is True
+
+    # Recurring event with both start clock and <X>h<Y> duration passes DEF-1 recurring gate
+    assert _prompt_has_duration_or_time_range("Mỗi tối 19h40 học tiếng Anh khoảng 1h30 phút") is True
+
+    # Even if LLM hallucinates 01:30-03:00 for "khoảng 1h30 phút", DEF-1 strips it so it schedules cleanly
+    sleep_prof = _profile().model_copy(
+        update={"sleep_schedule": SleepSchedule(daily_start_time="00:00", daily_end_time="07:00", is_hard_lock=True)}
+    )
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="xh_y_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    res_add = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Thêm Tập gym 90 phút.",
+            action="ADD_TASKS",
+            reply_vi="Đã thêm **Tập gym**.",
+            tasks_to_add=[
+                BrainTaskSpec(
+                    title="Tập gym",
+                    duration_min=90,
+                    deadline_day="Friday",
+                    start_time="01:30",
+                    end_time="03:00",
+                    category="HABIT",
+                )
+            ],
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 15.0},
+        profile=sleep_prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="xh_y_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút"},
+    )
+    assert res_add is not None and res_add["status"] == "APPLIED"
+    assert res_add["updated_tasks"][0]["buffer_mode"] != "NONE"
+
+    # Weekly frequency habit (3x/week, 90 min, no fixed clock) succeeds via UPDATE_PROFILE
+    res_habit = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Thêm thói quen Tập gym 3 buổi/tuần, 90 phút.",
+            action="UPDATE_PROFILE",
+            reply_vi="Đã thêm thói quen **Tập gym**.",
+            profile_update=BrainProfileSpec(add_habit_name="Tập gym", add_habit_freq=3, add_habit_dur=90, add_habit_window="ANYTIME"),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 12.0},
+        profile=sleep_prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="xh_y_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Mình cần tập gym 3 buổi trong tuần, mỗi buổi khoảng 1h30 phút"},
+    )
+    assert res_habit is not None and res_habit["status"] == "APPLIED"
+    added_h = next(h for h in res_habit["updated_commitments"]["personal_habits"] if h["name"] == "Tập gym")
+    assert added_h["frequency_per_week"] == 3 and added_h["duration_min"] == 90
+
+
+def test_enriched_user_context_includes_full_task_metadata_completed_blocks_and_higher_caps():
+    many_tasks = [
+        {
+            "task_id": f"T_{i}",
+            "title": f"Nhiệm vụ {i}",
+            "category": "LAB" if i == 0 else "ASSIGNMENT",
+            "duration_min": 60,
+            "deadline_day": "Friday",
+            "cognitive_load": 3 if i == 0 else 2,
+            "is_splittable": False if i == 0 else True,
+            "buffer_mode": "NONE" if i == 0 else "COGNITIVE_LOAD",
+        }
+        for i in range(45)
+    ]
+    long_prev = "A" * 600
+    ctx = build_chat_brain_user_context(
+        prompt="Kiểm tra tiến độ",
+        profile=_profile(),
+        tasks_raw=many_tasks,
+        current_schedule={"blocks": [], "unplaced_tasks": [{"task_id": "T_0", "title": "Nhiệm vụ 0", "duration_min": 60, "reason": "Full"}]},
+        chat_history=[{"role": "user", "text": long_prev}, {"role": "assistant", "text": "Ok"}],
+        completed_blocks={"BLK_1": True, "BLK_2": True},
+    )
+    # 45 tasks are all preserved (cap raised to 50)
+    assert "T_44" in ctx
+    assert '"cognitive_load": 3' in ctx
+    assert '"is_splittable": false' in ctx
+    assert '"time_locked": true' in ctx
+    assert '"status": "UNPLACED"' in ctx
+    assert "Completed block IDs (2)" in ctx and "BLK_1" in ctx
+    # Immediately previous turn preserves >= 600 chars (not truncated at 400)
+    assert long_prev in ctx

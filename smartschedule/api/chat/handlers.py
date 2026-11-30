@@ -1105,6 +1105,7 @@ def _process_chat_turn_impl(
             workspace_id=workspace_id,
             pinned_raw=pinned_raw,
             last_task_id=last_task_id,
+            completed_blocks=completed_blocks,
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
