@@ -5,7 +5,7 @@
  * remaining-time + habit buffer re-estimation, and Deadlock/Dense-Schedule edge cases.
  */
 
-import { state } from "./state.js";
+import { findChatMessageById, state } from "./state.js";
 import { CATEGORY_LABELS, WINDOW_LABELS, computeBufferPreview, esc } from "./utils.js";
 
 function _renderThinkingStage(thinkingSummary) {
@@ -334,17 +334,40 @@ function _renderMessageBubble(msg) {
     </div>`;
 }
 
-function _renderSuggestionCards(compact = false) {
+function _getChannelSlice(channel = "main") {
+  const isCopilot = channel === "copilot";
+  return {
+    isCopilot,
+    messages: isCopilot ? (state.copilotMessages || []) : (state.chatMessages || []),
+    modeHint: isCopilot ? (state.copilotModeHint || "AUTO") : (state.chatModeHint || "AUTO"),
+    pendingDraft: isCopilot ? state.copilotPendingDraft : state.pendingChatDraft,
+    pendingAttachments: isCopilot ? (state.copilotPendingAttachments || []) : (state.pendingAttachments || []),
+    setModeHint: (v) => {
+      if (isCopilot) state.copilotModeHint = v;
+      else state.chatModeHint = v;
+    },
+    setPendingDraft: (v) => {
+      if (isCopilot) state.copilotPendingDraft = v;
+      else state.pendingChatDraft = v;
+    },
+    setPendingAttachments: (v) => {
+      if (isCopilot) state.copilotPendingAttachments = v;
+      else state.pendingAttachments = v;
+    },
+  };
+}
+
+function _renderSuggestionCards(compact = false, activeModeHint = "AUTO") {
   return `
     <div class="chat-suggestions ${compact ? "is-compact" : ""}">
-      <button type="button" class="chat-suggest-card ${state.chatModeHint === "ADD_RECURRING" ? "active" : ""}" data-suggest-mode="ADD_RECURRING">
+      <button type="button" class="chat-suggest-card ${activeModeHint === "ADD_RECURRING" ? "active" : ""}" data-suggest-mode="ADD_RECURRING">
         <div class="chat-suggest-icon">🔁</div>
         <div class="chat-suggest-copy">
           <strong>Thêm / Đổi lịch lặp hằng ngày</strong>
           <span>Lớp học, bữa ăn, giờ ngủ, tập thể dục lặp lại theo tuần</span>
         </div>
       </button>
-      <button type="button" class="chat-suggest-card ${state.chatModeHint === "ADD_TASK" ? "active" : ""}" data-suggest-mode="ADD_TASK">
+      <button type="button" class="chat-suggest-card ${activeModeHint === "ADD_TASK" ? "active" : ""}" data-suggest-mode="ADD_TASK">
         <div class="chat-suggest-icon">📌</div>
         <div class="chat-suggest-copy">
           <strong>Thêm / Chỉnh 1 công việc riêng biệt</strong>
@@ -354,9 +377,10 @@ function _renderSuggestionCards(compact = false) {
     </div>`;
 }
 
-function _renderChatSurface(container, { compact = false } = {}) {
+function _renderChatSurface(container, { compact = false, channel = "main" } = {}) {
   if (!container) return;
-  const hasMessages = state.chatMessages.length > 0;
+  const ch = _getChannelSlice(channel);
+  const hasMessages = ch.messages.length > 0;
   const modeLabels = {
     AUTO: "Tự động hiểu",
     ADD_RECURRING: "🔁 Lịch lặp hằng ngày",
@@ -386,7 +410,7 @@ function _renderChatSurface(container, { compact = false } = {}) {
         <div class="chat-hero-badge">Trợ lý xếp lịch · ${aiBadgeHtml}</div>
         <h1>Hôm nay bạn muốn sắp xếp lịch trình thế nào?</h1>
         <p>Nhắn tự nhiên việc cần làm cùng khung giờ (hoặc hạn chót). Nếu thiếu thông tin, mình sẽ hỏi lại ngắn gọn.</p>
-        ${_renderSuggestionCards(false)}
+        ${_renderSuggestionCards(false, ch.modeHint)}
       </div>`
     : "";
 
@@ -394,15 +418,15 @@ function _renderChatSurface(container, { compact = false } = {}) {
     ? `
       <div class="copilot-head">
         <div>
-          <strong>Trợ lý tinh chỉnh trực tiếp</strong>
-          <div style="font-size:11.5px;color:var(--p-muted);">Nhắn để dời, thêm hoặc gỡ kẹt ngay trên lịch</div>
+          <strong>Trợ lý tinh chỉnh lịch tuần</strong>
+          <div style="font-size:11.5px;color:var(--p-muted);">Khung trò chuyện riêng trên lịch tuần</div>
         </div>
         <div style="display:flex;gap:4px;align-items:center;">
-          ${hasMessages ? `<button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới đoạn chat (giữ nguyên lịch)">🧹</button>` : ""}
+          ${hasMessages ? `<button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới đoạn chat này (giữ nguyên lịch)">🧹</button>` : ""}
           <button type="button" class="btn btn-sm btn-ghost" id="btnToggleCopilotDrawer" title="Thu gọn trợ lý để mở rộng lịch trình" aria-label="Thu gọn trợ lý">⇥</button>
         </div>
       </div>
-      ${!hasMessages ? _renderSuggestionCards(true) : ""}`
+      ${!hasMessages ? _renderSuggestionCards(true, ch.modeHint) : ""}`
     : hasMessages
       ? `<div class="chat-full-head">
            <span style="font-size:12px;color:var(--p-muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Lịch sử trò chuyện được giữ tự động qua F5 ${aiBadgeHtml}</span>
@@ -411,28 +435,28 @@ function _renderChatSurface(container, { compact = false } = {}) {
       : "";
 
   const streamHtml = hasMessages
-    ? `<div class="chat-messages-stream" data-chat-stream>${state.chatMessages.map(_renderMessageBubble).join("")}</div>`
+    ? `<div class="chat-messages-stream" data-chat-stream>${ch.messages.map(_renderMessageBubble).join("")}</div>`
     : compact
       ? `<div class="chat-messages-stream is-empty-compact" data-chat-stream>
            <div class="chat-compact-hint">Chọn một gợi ý ở trên hoặc gõ yêu cầu chỉnh sửa lịch vào ô bên dưới nhé.</div>
          </div>`
       : "";
 
-  const activeModeBadge = state.chatModeHint !== "AUTO"
+  const activeModeBadge = ch.modeHint !== "AUTO"
     ? `<div class="chat-mode-pill">
-         <span>Chế độ: <strong>${esc(modeLabels[state.chatModeHint] || state.chatModeHint)}</strong></span>
+         <span>Chế độ: <strong>${esc(modeLabels[ch.modeHint] || ch.modeHint)}</strong></span>
          <button type="button" data-clear-chat-mode aria-label="Bỏ chế độ">✕</button>
        </div>`
     : "";
 
-  const pendingBadge = state.pendingChatDraft
+  const pendingBadge = ch.pendingDraft
     ? `<div class="chat-mode-pill is-pending">
-         <span>Đang bổ sung thông tin cho: <strong>${esc(state.pendingChatDraft.title || "lịch mới")}</strong></span>
+         <span>Đang bổ sung thông tin cho: <strong>${esc(ch.pendingDraft.title || "lịch mới")}</strong></span>
          <button type="button" data-cancel-pending-draft aria-label="Hủy thao tác đang dở">✕ Hủy</button>
        </div>`
     : "";
 
-  const pendingAttachBadges = (state.pendingAttachments || [])
+  const pendingAttachBadges = ch.pendingAttachments
     .map(
       (att, idx) => `<div class="chat-mode-pill">
          <span>📎 <strong>${esc(att.filename)}</strong></span>
@@ -453,9 +477,9 @@ function _renderChatSurface(container, { compact = false } = {}) {
   const wasNearBottom =
     !prevScrollBox ||
     prevScrollBox.scrollHeight - prevScrollBox.scrollTop - prevScrollBox.clientHeight <= 36;
-  const msgs = state.chatMessages || [];
+  const msgs = ch.messages;
   const lastMsg = msgs[msgs.length - 1];
-  const nextSig = `${msgs.length}:${lastMsg?.id || ""}:${state.chatBusy ? 1 : 0}`;
+  const nextSig = `${channel}:${msgs.length}:${lastMsg?.id || ""}:${state.chatBusy ? 1 : 0}`;
   const prevSig = container._chatScrollSig;
   container._chatScrollSig = nextSig;
 
@@ -474,7 +498,7 @@ function _renderChatSurface(container, { compact = false } = {}) {
           <textarea class="chat-input"
                     data-chat-input
                     rows="${compact ? 2 : 1}"
-                    placeholder="${esc(modePlaceholders[state.chatModeHint] || modePlaceholders.AUTO)}"
+                    placeholder="${esc(modePlaceholders[ch.modeHint] || modePlaceholders.AUTO)}"
                     ${state.chatBusy ? "disabled" : ""}></textarea>
           <button type="submit" class="btn btn-primary chat-send-btn" ${state.chatBusy ? "disabled" : ""}>
             ${state.chatBusy ? "Đang xếp..." : "Gửi"}
@@ -505,8 +529,9 @@ function _renderChatSurface(container, { compact = false } = {}) {
   }
 }
 
-function _wireChatContainer(container, callbacks) {
+function _wireChatContainer(container, callbacks, channel = "main") {
   if (!container) return;
+  const ch = _getChannelSlice(channel);
   const inputEl = container.querySelector("[data-chat-input]");
   const formEl = container.querySelector("[data-chat-form]");
   const fileInp = container.querySelector("[data-chat-file-input]");
@@ -521,12 +546,13 @@ function _wireChatContainer(container, callbacks) {
     reader.onload = () => {
       const content = String(reader.result || "");
       if (lowerName.endsWith(".ics")) {
-        callbacks.onImportIcsFile?.(file.name, content);
+        callbacks.onImportIcsFile?.(file.name, content, channel);
       } else {
-        state.pendingAttachments = [
-          ...(state.pendingAttachments || []).filter((a) => a.filename !== file.name),
+        const curAtts = _getChannelSlice(channel).pendingAttachments;
+        ch.setPendingAttachments([
+          ...curAtts.filter((a) => a.filename !== file.name),
           { filename: file.name, content },
-        ];
+        ]);
         renderChatWorkspaces(callbacks);
       }
     };
@@ -560,13 +586,14 @@ function _wireChatContainer(container, callbacks) {
   container.querySelectorAll("[data-remove-attachment]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.getAttribute("data-remove-attachment"));
-      state.pendingAttachments = (state.pendingAttachments || []).filter((_, i) => i !== idx);
+      const curAtts = _getChannelSlice(channel).pendingAttachments;
+      ch.setPendingAttachments(curAtts.filter((_, i) => i !== idx));
       renderChatWorkspaces(callbacks);
     });
   });
 
   container.querySelectorAll("[data-clear-chat-history]").forEach((btn) => {
-    btn.addEventListener("click", () => callbacks.onClearChat?.());
+    btn.addEventListener("click", () => callbacks.onClearChat?.(channel));
   });
 
   container.querySelector("#btnToggleCopilotDrawer")?.addEventListener("click", () => {
@@ -575,12 +602,13 @@ function _wireChatContainer(container, callbacks) {
 
   formEl?.addEventListener("submit", (e) => {
     e.preventDefault();
+    const curSlice = _getChannelSlice(channel);
     const val = inputEl?.value.trim();
-    const atts = [...(state.pendingAttachments || [])];
+    const atts = [...curSlice.pendingAttachments];
     if ((!val && atts.length === 0) || state.chatBusy) return;
     if (inputEl) inputEl.value = "";
-    state.pendingAttachments = [];
-    callbacks.onSendChatPrompt(val || `Phân tích tệp đính kèm ${atts[0]?.filename || ""}`, state.chatModeHint, atts);
+    ch.setPendingAttachments([]);
+    callbacks.onSendChatPrompt(val || `Phân tích tệp đính kèm ${atts[0]?.filename || ""}`, curSlice.modeHint, atts, channel);
   });
 
   inputEl?.addEventListener("input", () => {
@@ -598,8 +626,9 @@ function _wireChatContainer(container, callbacks) {
   container.querySelectorAll("[data-suggest-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.getAttribute("data-suggest-mode");
-      state.chatModeHint = state.chatModeHint === mode ? "AUTO" : mode;
-      state.pendingChatDraft = null;
+      const curMode = _getChannelSlice(channel).modeHint;
+      ch.setModeHint(curMode === mode ? "AUTO" : mode);
+      ch.setPendingDraft(null);
       renderChatWorkspaces(callbacks);
       const nextInp = container.querySelector("[data-chat-input]");
       if (nextInp) {
@@ -609,19 +638,20 @@ function _wireChatContainer(container, callbacks) {
   });
 
   container.querySelector("[data-clear-chat-mode]")?.addEventListener("click", () => {
-    state.chatModeHint = "AUTO";
+    ch.setModeHint("AUTO");
     renderChatWorkspaces(callbacks);
   });
 
   container.querySelector("[data-cancel-pending-draft]")?.addEventListener("click", () => {
-    callbacks.onSendChatPrompt("hủy", state.chatModeHint);
+    const curMode = _getChannelSlice(channel).modeHint;
+    callbacks.onSendChatPrompt("hủy", curMode, [], channel);
   });
 
   container.querySelectorAll("[data-chat-chip-prompt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const p = btn.getAttribute("data-chat-chip-prompt");
-      const m = btn.getAttribute("data-chat-chip-mode") || state.chatModeHint;
-      if (p) callbacks.onSendChatPrompt(p, m);
+      const m = btn.getAttribute("data-chat-chip-mode") || _getChannelSlice(channel).modeHint;
+      if (p) callbacks.onSendChatPrompt(p, m, [], channel);
     });
   });
 
@@ -647,7 +677,7 @@ function _wireChatContainer(container, callbacks) {
   container.querySelectorAll("[data-commit-doc-plan]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mId = btn.getAttribute("data-commit-doc-plan");
-      const targetMsg = (state.chatMessages || []).find((m) => m.id === mId);
+      const targetMsg = findChatMessageById(mId);
       const plan = targetMsg?.attachmentPlan;
       if (!plan || !Array.isArray(plan.subtasks)) return;
 
@@ -688,7 +718,7 @@ function _wireChatContainer(container, callbacks) {
     btn.addEventListener("click", () => {
       const mId = btn.getAttribute("data-accept-msg-id");
       const oId = btn.getAttribute("data-accept-opt-id");
-      const targetMsg = (state.chatMessages || []).find((m) => m.id === mId);
+      const targetMsg = findChatMessageById(mId);
       const chosen = (targetMsg?.proposalBundle?.options || []).find((o) => o.option_id === oId);
       if (mId && chosen) callbacks.onAcceptChatOption?.(mId, chosen);
     });
@@ -720,14 +750,15 @@ function _wireChatContainer(container, callbacks) {
           optionId: btn.getAttribute("data-edge-opt-id"),
           optionCode: btn.getAttribute("data-edge-opt-code"),
           targetTaskId: btn.getAttribute("data-edge-opt-task"),
+          channel,
         });
       } else if (act === "PROMPT") {
-        const targetMsg = state.chatMessages.find((m) => m.id === msgId);
+        const targetMsg = findChatMessageById(msgId);
         if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label, appliedAt: Date.now() };
         const p = btn.getAttribute("data-edge-prompt");
-        if (p) callbacks.onSendChatPrompt(p, "AUTO");
+        if (p) callbacks.onSendChatPrompt(p, "AUTO", [], channel);
       } else if (act === "DISMISS") {
-        const targetMsg = state.chatMessages.find((m) => m.id === msgId);
+        const targetMsg = findChatMessageById(msgId);
         if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label: "Giữ nguyên lịch hiện tại", appliedAt: Date.now() };
         state.edgeCaseBanner = null;
         renderChatWorkspaces(callbacks);
@@ -739,14 +770,14 @@ function _wireChatContainer(container, callbacks) {
 export function renderChatWorkspaces(callbacks) {
   const mainChatEl = document.getElementById("viewChat");
   if (mainChatEl) {
-    _renderChatSurface(mainChatEl, { compact: false });
-    _wireChatContainer(mainChatEl, callbacks);
+    _renderChatSurface(mainChatEl, { compact: false, channel: "main" });
+    _wireChatContainer(mainChatEl, callbacks, "main");
   }
 
   const copilotEl = document.getElementById("calendarCopilotDrawer");
   if (copilotEl) {
-    _renderChatSurface(copilotEl, { compact: true });
-    _wireChatContainer(copilotEl, callbacks);
+    _renderChatSurface(copilotEl, { compact: true, channel: "copilot" });
+    _wireChatContainer(copilotEl, callbacks, "copilot");
   }
 }
 

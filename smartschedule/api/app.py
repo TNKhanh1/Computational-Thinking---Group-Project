@@ -1541,6 +1541,7 @@ def api_init_real_week(payload: Dict[str, Any] = Body(default={}), request: Requ
                     "activeSolver": "SCORED_GREEDY",
                     "currentSchedule": enriched,
                     "chatMessages": [],
+                    "copilotMessages": [],
                     "disruption_logs": [],
                 },
                 workspace_id=ws_id,

@@ -12,7 +12,7 @@
 
 import { api } from "./api.js";
 import { computeDayOverlapLanes, computePointerQuarterSlot } from "./calendar-layout-and-snap.js";
-import { state } from "./state.js";
+import { findChatMessageById, state } from "./state.js";
 import {
   WEEKDAYS_EN,
   WEEKDAYS_VI_SHORT,
@@ -308,7 +308,7 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
   const titleEl = document.getElementById("optionPreviewModalTitle");
   if (!modal || !body) return;
 
-  const msg = (state.chatMessages || []).find((m) => m.id === msgId);
+  const msg = findChatMessageById(msgId);
   const bundle = msg?.proposalBundle;
   const opt = (bundle?.options || []).find((o) => o.option_id === optionId);
   if (!bundle || !opt) return;
@@ -369,7 +369,7 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
 }
 
 export async function regenerateProposalOptions(msgId, callbacks) {
-  const msg = (state.chatMessages || []).find((m) => m.id === msgId);
+  const msg = findChatMessageById(msgId);
   const bundle = msg?.proposalBundle;
   if (!bundle || state.chatBusy) return;
 
@@ -1028,7 +1028,11 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       }
       ghost.style.top = `${Math.max(0, (snappedMin - startHour * 60) * wbPxPerMin)}px`;
       ghost.style.height = `${Math.max(20, durMin * wbPxPerMin - 2)}px`;
-      ghost.textContent = `📌 ${minToHHMM(snappedMin)}–${minToHHMM(Math.min(1440, snappedMin + durMin))}`;
+      ghost.classList.toggle("is-blocked", snappedMin + durMin > 1440);
+      ghost.textContent =
+        snappedMin + durMin > 1440
+          ? `🚫 Tràn qua 24:00 (${minToHHMM(snappedMin)}+${durMin}p)`
+          : `📌 ${minToHHMM(snappedMin)}–${minToHHMM(Math.min(1440, snappedMin + durMin))}`;
     });
     dayCol.addEventListener("dragleave", (ev) => {
       if (!dayCol.contains(ev.relatedTarget)) {
@@ -1040,6 +1044,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       ev.preventDefault();
       dayCol.classList.remove("is-drag-target");
       clearWbGhosts();
+      const draggedDurHint = Number(activeWbDrag?.durationMin || 0);
       activeWbDrag = null;
       let dragData = null;
       try {
@@ -1053,6 +1058,19 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       const startHour = Number(dayCol.getAttribute("data-wb-start-hour") || 6);
       const slotOfDay = computePointerQuarterSlot(ev.clientY, dayCol.getBoundingClientRect(), startHour, wbPxPerMin);
       const snappedMinInDay = Math.min(23 * 60 + 45, Math.max(startHour * 60, slotOfDay * 15));
+      const matchedItem =
+        dragData.source === "TRAY"
+          ? wbState.trayCells.find((c) => c.cell_id === dragData.id)
+          : wbState.scheduledBlocks.find((b) => b.block_id === dragData.id);
+      const itemDurMin = Math.max(15, Number(matchedItem?.duration_min || draggedDurHint || 30));
+      if (snappedMinInDay + itemDurMin > 1440) {
+        dayCol.classList.remove("flash-collision-red");
+        void dayCol.offsetWidth;
+        dayCol.classList.add("flash-collision-red");
+        window.setTimeout(() => dayCol.classList.remove("flash-collision-red"), 1600);
+        callbacks.onToast?.("🚫 Khung giờ vượt quá 24:00 cuối ngày. Hãy thả sớm hơn nhé!", "danger");
+        return;
+      }
       const startHHMM = minToHHMM(snappedMinInDay);
       const dayEn = dayIdx >= 7 ? `Next ${WEEKDAYS_EN[dayIdx % 7]}` : WEEKDAYS_EN[dayIdx % 7];
       // Ensure cell's rolling deadline covers the explicitly dropped day (`Q6`)

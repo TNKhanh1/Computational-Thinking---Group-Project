@@ -58,10 +58,14 @@ export function harvestUnconfirmedPastBlocks() {
   );
   if (!newlyPast.length) return false;
 
+  const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
   for (const blk of newlyPast) {
     const srcTask = (state.tasks || []).find((t) => t.task_id === blk.task_id);
+    const blkDayIdx = Math.max(0, slotToDayIndex(blk.start_slot));
+    const scheduledDateIso = blk.scheduled_date_iso || fmtISODate(addDays(wsDate, blkDayIdx));
     const frozen = {
       ...JSON.parse(JSON.stringify(blk)),
+      scheduled_date_iso: scheduledDateIso,
       due: blk.due || srcTask?.due || null,
       deadline_day: blk.deadline_day || srcTask?.deadline_day || null,
       deadline_time: blk.deadline_time || srcTask?.deadline_time || "23:59",
@@ -111,15 +115,18 @@ export function renderUnconfirmedPastDrawer(callbacks) {
     ? `<div class="unconfirmed-past-list">
         ${list
           .map((b) => {
-            const dIdx = Math.max(0, slotToDayIndex(b.start_slot));
-            const dt = addDays(wsDate, dIdx);
+            const fallbackDayIdx = Math.max(0, slotToDayIndex(b.start_slot));
+            const dt = b.scheduled_date_iso
+              ? new Date(`${String(b.scheduled_date_iso).slice(0, 10)}T00:00:00`)
+              : addDays(wsDate, fallbackDayIdx);
+            const weekdayMon0 = Number.isNaN(dt.getTime()) ? fallbackDayIdx % 7 : (dt.getDay() + 6) % 7;
             const dur = Math.max(15, Number(b.duration_min || (b.end_slot - b.start_slot) * 15));
             return `
               <div class="unconfirmed-past-row">
                 <div style="min-width:0;flex:1;">
                   <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</div>
                   <div class="mono" style="font-size:11px;color:var(--p-muted);">
-                    ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} · ${esc(b.start_time)}–${esc(b.end_time)} · ${dur}p
+                    ${WEEKDAYS_VI_SHORT[weekdayMon0]} ${fmtDDMM(dt)} · ${esc(b.start_time)}–${esc(b.end_time)} · ${dur}p
                   </div>
                 </div>
                 <div style="display:flex;gap:5px;flex-shrink:0;">

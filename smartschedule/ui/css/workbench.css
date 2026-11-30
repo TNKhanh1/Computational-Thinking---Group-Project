@@ -1077,3 +1077,99 @@ body:not([data-active-view="chat"]):not([data-active-view="calendar"]) .chat-or-
   border: 1px dashed var(--p-border);
   border-radius: 10px;
 }
+
+/* ==========================================================================
+   11. Sidebar Current Rules `?` Hover Button & Ultra-Short Floating Tooltip
+   ========================================================================== */
+
+.sidebar-rules-help-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 6px;
+}
+
+.left-nav-sidebar.collapsed .sidebar-rules-help-row {
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+
+.sidebar-rules-help-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-muted);
+}
+
+.rules-help-qbtn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1.5px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.rules-help-qbtn:hover,
+.rules-help-qbtn:focus-visible,
+.rules-help-qbtn.is-active {
+  border-color: var(--p-accent);
+  color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 12%, var(--p-surface));
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.schedule-rules-floating-card {
+  position: fixed;
+  z-index: 880;
+  width: min(88vw, 276px);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--p-accent) 38%, var(--p-border));
+  background: var(--p-surface);
+  color: var(--p-text);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+  font-size: 12px;
+  line-height: 1.42;
+}
+
+.schedule-rules-floating-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--p-text);
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--p-border);
+}
+
+.schedule-rules-floating-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.schedule-rules-floating-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--p-muted);
+}
+
+.schedule-rules-floating-list li strong {
+  color: var(--p-text);
+  font-weight: 600;
+}
+

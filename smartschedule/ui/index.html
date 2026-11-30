@@ -235,6 +235,11 @@
 
         <!-- DEVELOPER MODE TOGGLE & HIDDEN PARAMETER INSPECTOR -->
         <div class="left-nav-footer">
+          <div class="sidebar-rules-help-row">
+            <span class="left-nav-label sidebar-rules-help-label">Quy tắc hiện tại</span>
+            <button type="button" class="rules-help-qbtn" id="btnScheduleRulesHelp" aria-label="Xem quy tắc xếp lịch hiện tại" aria-describedby="scheduleRulesFloatingCard">?</button>
+          </div>
+
           <label class="dev-mode-switch" for="chkDeveloperMode" title="Bật để kiểm tra thông số ẩn (nhịp sinh học, buffer, chia nhỏ, SHA-256)">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
               <span class="left-nav-ico" aria-hidden="true">🛠️</span>
@@ -565,6 +570,9 @@
 
   <!-- LIVE FOCUS FLOATING BAR -->
   <div class="live-focus-floating-bar" id="liveFocusFloatingBar" hidden></div>
+
+  <!-- FLOATING SCHEDULE RULES HOVER CARD (Above Developer Mode `?`) -->
+  <div class="schedule-rules-floating-card" id="scheduleRulesFloatingCard" role="tooltip" hidden></div>
 
   <!-- TOAST STACK -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>

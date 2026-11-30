@@ -63,15 +63,22 @@ export const state = {
   editingTaskId: null,
   editingFixedEventId: null,
 
-  // Chat-First Assistant & Synchronized Calendar Copilot State
-  chatMessages: [], // shared transcript across #viewChat and #calendarCopilotDrawer
+  // Dual Independent Chat Streams:
+  //   1) Main Assistant (`#viewChat`): `chatMessages`, `pendingAttachments`, `chatModeHint`, `pendingChatDraft`
+  //   2) Calendar Copilot (`#calendarCopilotDrawer`): `copilotMessages`, `copilotPendingAttachments`, `copilotModeHint`, `copilotPendingDraft`
+  chatMessages: [],
+  copilotMessages: [],
   chatBrainStatus: { llm_active: false, provider: "offline", model: "" },
-  pendingAttachments: [], // [{ filename, content }] queued on composer
+  pendingAttachments: [],
+  copilotPendingAttachments: [],
   hasCompletedOnboarding: false,
-  chatModeHint: "AUTO", // AUTO | ADD_RECURRING | ADD_TASK | MODIFY_HIDDEN | ADJUST_DEADLINE
+  chatModeHint: "AUTO",
+  copilotModeHint: "AUTO",
   pendingChatDraft: null,
+  copilotPendingDraft: null,
   lastMutatedTaskId: null,
   chatBusy: false,
+  scheduleRevision: 1,
   lastScheduleDiff: {
     added: [],
     moved: [],
@@ -119,6 +126,16 @@ export function invalidateSolverCaches() {
   state.benchmarkData = null;
   state.weightsData = null;
   state.overloadPreview = null;
+  state.scheduleRevision = Number(state.scheduleRevision || 1) + 1;
+}
+
+export function findChatMessageById(msgId) {
+  if (!msgId) return null;
+  return (
+    (state.chatMessages || []).find((m) => m && m.id === msgId) ||
+    (state.copilotMessages || []).find((m) => m && m.id === msgId) ||
+    null
+  );
 }
 
 export function serializeChatMessages(messages, maxCount = 30) {

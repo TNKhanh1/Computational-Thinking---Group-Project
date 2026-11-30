@@ -90,18 +90,9 @@ def build_human_biorhythm_summary(
 
     rhythm_key = str(work_rhythm_pref or commitments.get("default_work_rhythm") or "BALANCED").upper()
     rhythm_map = {
-        "LIGHT": (
-            "Chia từng chặng ngắn cho nhẹ nhàng",
-            "Ngồi khoảng nửa tiếng đến 45 phút rồi nghỉ giải lao một lát cho đỡ ngợp.",
-        ),
-        "BALANCED": (
-            "Vừa học vừa nghỉ cân bằng",
-            "Mỗi lần ngồi khoảng 1 tiếng rồi đứng dậy vươn vai nghỉ ngơi trước khi làm tiếp.",
-        ),
-        "FLOW": (
-            "Thích ngồi liền một mạch dài",
-            "Khi đã vào guồng là làm sâu suốt 1 tiếng rưỡi – 2 tiếng cho thật trôi chảy.",
-        ),
+        "LIGHT": ("30–45 phút / ca", "Chia chặng ngắn."),
+        "BALANCED": ("~1 tiếng / ca", "Học 1h rồi nghỉ ngắn."),
+        "FLOW": ("1.5–2 tiếng liền mạch", "Làm sâu liền mạch."),
     }
     rhythm_title, rhythm_desc = rhythm_map.get(rhythm_key, rhythm_map["BALANCED"])
 
@@ -127,41 +118,21 @@ def build_human_biorhythm_summary(
         else (f"{ex_60_min // 60} tiếng" if ex_60_min >= 60 else f"{ex_60_min} phút")
     )
     if extra_pct == 0:
-        buffer_title = "Chuẩn sát giờ (Bạn nhẩm 1 tiếng → Mình xếp đúng 1 tiếng)"
-    elif extra_pct <= 25:
-        buffer_title = f"Trừ hao vừa phải (Nhẩm 1 tiếng → Mình dành {ex_60_str})"
+        buffer_title = "1 tiếng → đúng 1 tiếng"
     else:
-        buffer_title = f"Thong thả dư dả (Nhẩm 1 tiếng → Mình dành {ex_60_str})"
+        buffer_title = f"1 tiếng → dành {ex_60_str}"
 
     pacing_map = {
-        "EARLY_FINISH": (
-            "Làm xong sớm đầu tuần cho yên tâm",
-            "Có bài mới là ưu tiên giải quyết gọn từ sớm để cuối tuần thảnh thơi.",
-        ),
-        "EVEN_SPREAD": (
-            "Làm đều đặn mỗi ngày một ít",
-            "Chia việc rải nhẹ qua các ngày để không ngày nào bị dồn quá mệt.",
-        ),
-        "DEADLINE_DRIVEN": (
-            "Đầu tuần thong thả, tăng tốc nửa sau",
-            "Chừa không gian đầu tuần thoáng đãng và tập trung cao độ khi gần tới hạn.",
-        ),
+        "EARLY_FINISH": ("Xong sớm đầu tuần", "Ưu tiên làm gọn từ sớm."),
+        "EVEN_SPREAD": ("Chia đều mỗi ngày", "Rải nhẹ qua các ngày."),
+        "DEADLINE_DRIVEN": ("Tăng tốc gần hạn", "Tập trung nửa cuối tuần."),
     }
     pacing_val, pacing_desc = pacing_map.get(pacing_pref, pacing_map["EARLY_FINISH"])
 
     recovery_map = {
-        "SHORT_BREAK": (
-            "Nghỉ ngắn một lát là làm tiếp được ngay",
-            "Vừa tan lớp chỉ cần nghỉ ngơi đôi chút là bạn sẵn sàng vào bài mới.",
-        ),
-        "MODERATE_BREAK": (
-            "Nghỉ thư giãn thoải mái sau giờ học",
-            "Sau giờ học trên trường mình sẽ chừa khoảng nghỉ rộng rãi để bạn nạp lại sức.",
-        ),
-        "SEPARATE_SESSION": (
-            "Tách hẳn việc tự học sang buổi khác",
-            "Tránh xếp bài vở ngay sau ca học dài để đầu óc bạn luôn thoáng đãng.",
-        ),
+        "SHORT_BREAK": ("Nghỉ ngắn rồi học", "Nghỉ ít phút sau lớp."),
+        "MODERATE_BREAK": ("Nghỉ thoải mái", "Chừa khoảng thở sau lớp."),
+        "SEPARATE_SESSION": ("Tách sang buổi khác", "Tránh học ngay sau lớp."),
     }
     rec_val, rec_desc = recovery_map.get(recovery_pref, recovery_map["MODERATE_BREAK"])
 
@@ -171,44 +142,44 @@ def build_human_biorhythm_summary(
 
     return {
         "weight_group_count": 6,
-        "headline_vi": f"Bạn hợp học nhất vào {top_period['label_vi']} · Lịch được sắp vừa sức theo thói quen riêng của bạn",
+        "headline_vi": f"Hợp học nhất: {top_period['label_vi']}",
         "period_mood_bars": period_bars,
         "cards": [
             {
                 "icon": "🌟",
-                "title_vi": "Lúc đầu óc vào guồng nhất",
-                "value_vi": f"{top_period['label_vi']} (Mức độ hợp gu: {top_period['pct']}%)",
-                "detail_vi": "Những bài khó hoặc cần suy nghĩ nhiều sẽ được mình ưu tiên để dành vào buổi này.",
+                "title_vi": "Khung giờ vàng",
+                "value_vi": f"{top_period['label_vi']} ({top_period['pct']}%)",
+                "detail_vi": "Ưu tiên bài khó vào buổi này.",
             },
             {
                 "icon": "⏳",
-                "title_vi": "Cách trừ hao thời gian",
+                "title_vi": "Trừ hao thời gian",
                 "value_vi": buffer_title,
-                "detail_vi": "Lỡ bài tập có khó hơn dự tính một chút thì bạn vẫn làm thong thả, không lo trễ việc kế tiếp.",
+                "detail_vi": "Dự phòng khi bài dài hơn dự tính.",
             },
             {
                 "icon": "🎯",
-                "title_vi": "Nhịp ngồi học mỗi lần",
+                "title_vi": "Nhịp mỗi ca",
                 "value_vi": rhythm_title,
                 "detail_vi": rhythm_desc,
             },
             {
                 "icon": "🏁",
-                "title_vi": "Thói quen giải quyết hạn chót",
+                "title_vi": "Tiến độ hạn chót",
                 "value_vi": pacing_val,
                 "detail_vi": pacing_desc,
             },
             {
                 "icon": "☕",
-                "title_vi": "Khoảng thở sau giờ lên lớp",
+                "title_vi": "Nghỉ sau giờ học",
                 "value_vi": rec_val,
                 "detail_vi": rec_desc,
             },
             {
                 "icon": "😴",
-                "title_vi": "Giờ nghỉ ngơi ban đêm",
-                "value_vi": f"Ngủ ngon từ {sl_start} đến {sl_end}",
-                "detail_vi": "Khoảng thời gian này luôn được giữ trống hoàn toàn để bạn nghỉ ngơi đủ giấc.",
+                "title_vi": "Giờ ngủ đêm",
+                "value_vi": f"{sl_start} – {sl_end}",
+                "detail_vi": "Giữ trống hoàn toàn.",
             },
         ],
     }

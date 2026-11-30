@@ -11,12 +11,20 @@ function _cloneSnapshotData(data) {
 
 export function captureUndoSnapshot(appState) {
   if (!appState) return null;
-  const proposalStates = (appState.chatMessages || [])
+  const allMsgs = [...(appState.chatMessages || []), ...(appState.copilotMessages || [])];
+  const proposalStates = allMsgs
     .filter((m) => m && m.proposalBundle)
     .map((m) => ({
       id: m.id,
       status: m.proposalBundle.status || "PENDING",
       acceptedLabel: m.proposalBundle.acceptedLabel || "",
+    }));
+  const attachmentPlanStates = allMsgs
+    .filter((m) => m && m.attachmentPlan)
+    .map((m) => ({
+      id: m.id,
+      committed: Boolean(m.attachmentPlan.committed),
+      committedCount: m.attachmentPlan.committedCount || 0,
     }));
   return _cloneSnapshotData({
     commitments: appState.commitments,
@@ -27,6 +35,7 @@ export function captureUndoSnapshot(appState) {
     unconfirmedPastBlocks: appState.unconfirmedPastBlocks || [],
     currentSchedule: appState.currentSchedule || null,
     proposalStates,
+    attachmentPlanStates,
   });
 }
 
@@ -58,11 +67,18 @@ export function popUndoSnapshot(appState) {
     appState.unconfirmedPastBlocks = entry.snapshot.unconfirmedPastBlocks || [];
     appState.currentSchedule = entry.snapshot.currentSchedule || null;
     const propMap = new Map((entry.snapshot.proposalStates || []).map((p) => [p.id, p]));
-    for (const msg of appState.chatMessages || []) {
+    const attMap = new Map((entry.snapshot.attachmentPlanStates || []).map((a) => [a.id, a]));
+    const allMsgs = [...(appState.chatMessages || []), ...(appState.copilotMessages || [])];
+    for (const msg of allMsgs) {
       const savedProp = msg?.id ? propMap.get(msg.id) : null;
       if (savedProp && msg.proposalBundle) {
         msg.proposalBundle.status = savedProp.status || "PENDING";
         msg.proposalBundle.acceptedLabel = savedProp.acceptedLabel || "";
+      }
+      const savedAtt = msg?.id ? attMap.get(msg.id) : null;
+      if (savedAtt && msg.attachmentPlan) {
+        msg.attachmentPlan.committed = Boolean(savedAtt.committed);
+        msg.attachmentPlan.committedCount = savedAtt.committedCount || 0;
       }
     }
   }

@@ -25,10 +25,10 @@ const ICONS = {
 };
 
 const CHRONOTYPE_HUMAN = {
-  MORNING: "Tỉnh táo nhất buổi sáng",
-  AFTERNOON: "Tỉnh táo nhất buổi chiều",
-  EVENING: "Hợp học nhất buổi tối",
-  BALANCED: "Năng lượng đều cả ngày",
+  MORNING: "Tỉnh táo buổi sáng",
+  AFTERNOON: "Tỉnh táo buổi chiều",
+  EVENING: "Hợp học buổi tối",
+  BALANCED: "Năng lượng đều",
 };
 
 const WAVE_ZONES = [
@@ -41,57 +41,57 @@ const WAVE_ZONES = [
 export const BIO_QUIZ_QUESTIONS = [
   {
     id: "q1_peak_window",
-    q: "Trong ngày, buổi nào bạn thấy đầu óc thoải mái và dễ tập trung vào bài nhất?",
+    q: "Buổi nào bạn dễ tập trung học nhất?",
     opts: [
-      { val: "MORNING", label: "🌅 Buổi sáng sớm — đầu óc tỉnh táo, học nhanh vào" },
-      { val: "AFTERNOON", label: "☀️ Buổi trưa – chiều — quen nhịp làm việc ban ngày" },
-      { val: "EVENING", label: "🌙 Buổi tối yên tĩnh — lúc này mới thật sự có mood" },
-      { val: "BALANCED", label: "⚖️ Cả ngày đều ổn, buổi nào cũng học được" },
+      { val: "MORNING", label: "🌅 Buổi sáng sớm" },
+      { val: "AFTERNOON", label: "☀️ Buổi trưa – chiều" },
+      { val: "EVENING", label: "🌙 Buổi tối yên tĩnh" },
+      { val: "BALANCED", label: "⚖️ Đều cả ngày" },
     ],
   },
   {
     id: "q2_focus_stamina",
-    q: "Mỗi lần ngồi vào bàn học, bạn thích ngồi liên tục khoảng bao lâu rồi nghỉ?",
+    q: "Mỗi lần ngồi học, bạn thích học liền bao lâu rồi nghỉ?",
     opts: [
-      { val: "LIGHT", label: "🍃 Khoảng nửa tiếng – 45 phút rồi nghỉ một lát cho đỡ ngợp" },
-      { val: "BALANCED", label: "🎯 Vừa đẹp khoảng 1 tiếng rồi đứng dậy vươn vai" },
-      { val: "FLOW", label: "🔥 Thích ngồi liền một mạch dài 1 tiếng rưỡi – 2 tiếng" },
+      { val: "LIGHT", label: "🍃 30 – 45 phút" },
+      { val: "BALANCED", label: "🎯 Khoảng 1 tiếng" },
+      { val: "FLOW", label: "🔥 1.5 – 2 tiếng liền mạch" },
     ],
   },
   {
     id: "q3_estimate_habit",
-    q: "Khi tự nhẩm 'bài này làm chừng 1 tiếng là xong', thực tế bạn thường mất bao lâu?",
+    q: "Bài tự nhẩm 1 tiếng thường mất thực tế bao lâu?",
     opts: [
-      { val: "RARELY", label: "⏱️ Xong đúng khoảng 1 tiếng như đã tính" },
-      { val: "SOMETIMES", label: "⏳ Hay rề rà thêm một chút thành tầm 1 tiếng 15 phút" },
-      { val: "OFTEN", label: "🛋️ Thường kéo dài thành 1 tiếng rưỡi mới xong hẳn" },
+      { val: "RARELY", label: "⏱️ Đúng 1 tiếng" },
+      { val: "SOMETIMES", label: "⏳ Khoảng 1 tiếng 15 phút" },
+      { val: "OFTEN", label: "🛋️ Tầm 1 tiếng rưỡi" },
     ],
   },
   {
     id: "q4_post_class_recovery",
-    q: "Sau khi vừa đi học hoặc làm việc cố định về, bạn muốn nghỉ xả hơi thế nào?",
+    q: "Sau giờ học cố định, bạn muốn nghỉ thế nào?",
     opts: [
-      { val: "SHORT_BREAK", label: "⚡ Nghỉ ngơi chút xíu là bắt tay học tiếp được ngay" },
-      { val: "MODERATE_BREAK", label: "☕ Cần nghỉ thư giãn thong thả rồi mới mở sách vở" },
-      { val: "SEPARATE_SESSION", label: "🌿 Muốn để việc tự học sang hẳn buổi khác cho nhẹ đầu" },
+      { val: "SHORT_BREAK", label: "⚡ Nghỉ ngắn rồi học tiếp" },
+      { val: "MODERATE_BREAK", label: "☕ Nghỉ thư giãn thoải mái" },
+      { val: "SEPARATE_SESSION", label: "🌿 Để sang hẳn buổi khác" },
     ],
   },
   {
     id: "q5_pacing_style",
-    q: "Khi có bài tập hạn cuối tuần, cách làm nào khiến bạn thấy dễ chịu nhất?",
+    q: "Có bài hạn cuối tuần, bạn thích làm kiểu nào?",
     opts: [
-      { val: "EARLY_FINISH", label: "🏁 Làm gọn từ đầu tuần luôn để cuối tuần thảnh thơi" },
-      { val: "EVEN_SPREAD", label: "📊 Chia ra mỗi ngày làm một ít cho nhẹ nhàng" },
-      { val: "DEADLINE_DRIVEN", label: "🚀 Đầu tuần nghỉ ngơi, gần tới hạn mới dồn sức làm" },
+      { val: "EARLY_FINISH", label: "🏁 Làm gọn từ đầu tuần" },
+      { val: "EVEN_SPREAD", label: "📊 Chia đều mỗi ngày một ít" },
+      { val: "DEADLINE_DRIVEN", label: "🚀 Gần hạn mới dồn sức" },
     ],
   },
   {
     id: "q6_late_evening_energy",
-    q: "Tầm sau 9 rưỡi tối, bạn thường cảm thấy thế nào?",
+    q: "Sau 21h30 tối, bạn thường thấy thế nào?",
     opts: [
-      { val: "LOW", label: "😴 Mắt bắt đầu díp lại, chỉ muốn nghỉ ngơi sớm" },
-      { val: "MEDIUM", label: "📖 Vẫn đọc bài nhẹ nhàng hoặc dọn dẹp việc nhỏ được" },
-      { val: "HIGH", label: "🦉 Càng về khuya càng tỉnh táo, học rất vào" },
+      { val: "LOW", label: "😴 Muốn nghỉ sớm" },
+      { val: "MEDIUM", label: "📖 Làm việc nhẹ được" },
+      { val: "HIGH", label: "🦉 Rất tỉnh táo" },
     ],
   },
 ];
@@ -119,16 +119,10 @@ function _buildLocalHumanSummaryFallback(comm) {
   const rhythm = String(comm?.default_work_rhythm || comm?.bio_quiz_meta?.work_rhythm || "BALANCED").toUpperCase();
   const rhythmTitle =
     rhythm === "LIGHT"
-      ? "Chia từng chặng ngắn cho nhẹ nhàng"
+      ? "30–45 phút / ca"
       : rhythm === "FLOW"
-        ? "Thích ngồi liền một mạch dài"
-        : "Vừa học vừa nghỉ cân bằng";
-  const rhythmDesc =
-    rhythm === "LIGHT"
-      ? "Ngồi khoảng nửa tiếng đến 45 phút rồi nghỉ giải lao một lát cho đỡ ngợp."
-      : rhythm === "FLOW"
-        ? "Khi đã vào guồng là làm sâu suốt 1 tiếng rưỡi – 2 tiếng cho thật trôi chảy."
-        : "Mỗi lần ngồi khoảng 1 tiếng rồi đứng dậy vươn vai nghỉ ngơi trước khi làm tiếp.";
+        ? "1.5–2 tiếng liền mạch"
+        : "~1 tiếng / ca";
 
   const est = String(comm?.estimate_habit || "SOMETIMES").toUpperCase();
   const bufMode = String(comm?.buffer_mode || "HABIT").toUpperCase();
@@ -144,55 +138,20 @@ function _buildLocalHumanSummaryFallback(comm) {
       : ex60 >= 60
         ? `${Math.floor(ex60 / 60)} tiếng`
         : `${ex60} phút`;
-  const bufferTitle =
-    extraPct === 0
-      ? "Chuẩn sát giờ (Bạn nhẩm 1 tiếng → Mình xếp đúng 1 tiếng)"
-      : extraPct <= 25
-        ? `Trừ hao vừa phải (Nhẩm 1 tiếng → Mình dành ${ex60Str})`
-        : `Thong thả dư dả (Nhẩm 1 tiếng → Mình dành ${ex60Str})`;
+  const bufferTitle = extraPct === 0 ? "1 tiếng → đúng 1 tiếng" : `1 tiếng → dành ${ex60Str}`;
 
   const sleep = comm?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
 
   return {
-    headline_vi: `Bạn hợp học nhất vào ${top.label_vi} · Lịch được sắp vừa sức theo thói quen riêng của bạn`,
+    headline_vi: `Hợp học nhất: ${top.label_vi}`,
     period_mood_bars: bars,
     cards: [
-      {
-        icon: "🌟",
-        title_vi: "Lúc đầu óc vào guồng nhất",
-        value_vi: `${top.label_vi} (Mức độ hợp gu: ${top.pct}%)`,
-        detail_vi: "Những bài khó hoặc cần suy nghĩ nhiều sẽ được mình ưu tiên để dành vào buổi này.",
-      },
-      {
-        icon: "⏳",
-        title_vi: "Cách trừ hao thời gian",
-        value_vi: bufferTitle,
-        detail_vi: "Lỡ bài tập có khó hơn dự tính một chút thì bạn vẫn làm thong thả, không lo trễ việc kế tiếp.",
-      },
-      {
-        icon: "🎯",
-        title_vi: "Nhịp ngồi học mỗi lần",
-        value_vi: rhythmTitle,
-        detail_vi: rhythmDesc,
-      },
-      {
-        icon: "🏁",
-        title_vi: "Thói quen giải quyết hạn chót",
-        value_vi: "Làm xong sớm cho nhẹ đầu",
-        detail_vi: "Tránh dồn đống bài vở vào sát giờ chót khiến bạn bị áp lực.",
-      },
-      {
-        icon: "☕",
-        title_vi: "Khoảng thở sau giờ lên lớp",
-        value_vi: "Nghỉ thư giãn thoải mái sau giờ học",
-        detail_vi: "Chừa khoảng nghỉ dễ chịu sau các buổi học trên trường để bạn nạp lại năng lượng.",
-      },
-      {
-        icon: "😴",
-        title_vi: "Giờ nghỉ ngơi ban đêm",
-        value_vi: `Ngủ ngon từ ${sleep.daily_start_time || "23:30"} đến ${sleep.daily_end_time || "06:30"}`,
-        detail_vi: "Khoảng thời gian này luôn được giữ trống hoàn toàn để bạn nghỉ ngơi đủ giấc.",
-      },
+      { icon: "🌟", title_vi: "Khung giờ vàng", value_vi: `${top.label_vi} (${top.pct}%)` },
+      { icon: "⏳", title_vi: "Trừ hao thời gian", value_vi: bufferTitle },
+      { icon: "🎯", title_vi: "Nhịp mỗi ca", value_vi: rhythmTitle },
+      { icon: "🏁", title_vi: "Tiến độ hạn chót", value_vi: "Xong sớm đầu tuần" },
+      { icon: "☕", title_vi: "Nghỉ sau giờ học", value_vi: "Nghỉ thoải mái" },
+      { icon: "😴", title_vi: "Giờ ngủ đêm", value_vi: `${sleep.daily_start_time || "23:30"} – ${sleep.daily_end_time || "06:30"}` },
     ],
   };
 }
@@ -448,9 +407,9 @@ export function openBioQuizSpotlightModal(container, callbacks) {
 }
 
 function _moodWordVi(pct) {
-  if (pct >= 82) return `Rất hợp gu (${pct}%)`;
-  if (pct >= 62) return `Khá thoải mái (${pct}%)`;
-  return `Nên làm nhẹ / nghỉ (${pct}%)`;
+  if (pct >= 82) return `Rất hợp (${pct}%)`;
+  if (pct >= 62) return `Thoải mái (${pct}%)`;
+  return `Nghỉ nhẹ (${pct}%)`;
 }
 
 export function renderBiorhythmView(container, callbacks) {
@@ -473,7 +432,7 @@ export function renderBiorhythmView(container, callbacks) {
   const barsHtml = (summary.period_mood_bars || [])
     .map(
       (b) => `
-      <div class="bio-mood-bar-row" style="grid-template-columns:135px 1fr 150px;">
+      <div class="bio-mood-bar-row" style="grid-template-columns:125px 1fr 118px;">
         <span style="font-weight:500;">${esc(b.label_vi)}</span>
         <div class="bio-mood-track"><div class="bio-mood-fill" style="width:${b.pct}%;"></div></div>
         <span style="text-align:right;font-size:12px;font-weight:600;color:var(--p-text);">${esc(_moodWordVi(b.pct))}</span>
@@ -485,65 +444,46 @@ export function renderBiorhythmView(container, callbacks) {
     .map(
       (c) => `
       <div class="bio-human-item">
-        <div style="font-size:12px;color:var(--p-muted);font-weight:600;">${esc(c.icon)} ${esc(c.title_vi)}</div>
-        <strong style="font-size:13.5px;color:var(--p-text);line-height:1.35;">${esc(c.value_vi)}</strong>
-        <div style="font-size:12px;color:var(--p-muted);line-height:1.42;">${esc(c.detail_vi)}</div>
+        <div style="font-size:11.5px;color:var(--p-muted);font-weight:600;">${esc(c.icon)} ${esc(c.title_vi)}</div>
+        <strong style="font-size:13.5px;color:var(--p-text);line-height:1.3;">${esc(c.value_vi)}</strong>
       </div>`
     )
     .join("");
 
-  // PART 1 (Standalone Card): Bài Trắc Nghiệm Khám Phá Bản Thân — visually separated from Summary!
+  // PART 1 (Standalone Card): Bài Trắc Nghiệm (compact, zero prose wall)
   const quizLaunchCardHtml = `
-    <section class="bio-quiz-card" id="bioQuizHeroBanner" style="margin-bottom:22px;padding:20px 22px;border-style:solid;background:linear-gradient(135deg, color-mix(in srgb, var(--p-accent) 11%, var(--p-surface)), var(--p-surface));">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:14px;min-width:240px;flex:1;">
-          <div style="width:46px;height:46px;border-radius:14px;background:color-mix(in srgb, var(--p-accent) 18%, var(--p-surface));display:flex;align-items:center;justify-content:center;font-size:24px;flex-shrink:0;">
+    <section class="bio-quiz-card" id="bioQuizHeroBanner" style="margin-bottom:18px;padding:15px 18px;border-style:solid;background:linear-gradient(135deg, color-mix(in srgb, var(--p-accent) 11%, var(--p-surface)), var(--p-surface));">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:12px;min-width:200px;flex:1;">
+          <div style="width:40px;height:40px;border-radius:12px;background:color-mix(in srgb, var(--p-accent) 18%, var(--p-surface));display:flex;align-items:center;justify-content:center;font-size:21px;flex-shrink:0;">
             🧭
           </div>
           <div>
-            <h3 style="margin:0 0 4px;font-size:16px;">1. Bài Trắc Nghiệm Hiểu Thói Quen Của Bạn</h3>
-            <p style="margin:0;font-size:13px;color:var(--p-muted);line-height:1.45;">
-              ${
-                hasDoneOnce
-                  ? "Bất cứ khi nào nhịp sinh hoạt thay đổi, bạn có thể bấm làm lại vài câu hỏi nhỏ để mình hiểu và sắp lịch vừa ý bạn hơn."
-                  : "Trả lời nhanh 6 câu hỏi đời thường (từng câu một) để mình biết lúc nào bạn học vào nhất và nên chừa thời gian thong thả ra sao."
-              }
-            </p>
+            <h3 style="margin:0;font-size:15.5px;">1. Trắc nghiệm thói quen (6 câu)</h3>
+            <span style="font-size:12px;color:var(--p-muted);">${hasDoneOnce ? "Bấm làm lại khi đổi nhịp sinh hoạt" : "Chọn nhanh từng câu để cá nhân hóa lịch"}</span>
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          ${
-            hasDoneOnce
-              ? `<button type="button" class="btn btn-sm btn-ghost" id="btnScrollToBioSummary">👇 Xem bảng tổng kết bên dưới</button>`
-              : ""
-          }
-          <button type="button" class="btn btn-primary" id="btnOpenBioQuizSpotlight" style="padding:10px 18px;font-size:13.5px;">
-            ${hasDoneOnce ? "🔄 Làm lại bài trắc nghiệm" : "🚀 Bắt đầu khám phá ngay"}
+          <button type="button" class="btn btn-primary" id="btnOpenBioQuizSpotlight" style="padding:9px 16px;font-size:13px;">
+            ${hasDoneOnce ? "🔄 Làm lại" : "🚀 Bắt đầu"}
           </button>
         </div>
       </div>
     </section>
   `;
 
-  // PART 2 (Standalone Card, clearly separated): Bảng Tổng Kết Gu Học Tập & Sinh Hoạt
+  // PART 2 (Standalone Card, clearly separated): Bảng Tổng Kết ngắn gọn
   const separatedSummaryCardHtml = `
-    <section class="card" id="bioQuizSummarySection" style="padding:20px 22px;margin-bottom:22px;border-radius:16px;border:1.5px solid var(--p-border);display:flex;flex-direction:column;gap:14px;">
-      <div>
+    <section class="card" id="bioQuizSummarySection" style="padding:16px 18px;margin-bottom:18px;border-radius:16px;border:1.5px solid var(--p-border);display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <h3 style="margin:0;font-size:16px;">✨ 2. Bảng Tổng Kết Gu Học Tập Của Bạn</h3>
-          ${
-            !hasDoneOnce
-              ? `<span class="badge badge-neutral">Đang để mức cân bằng tạm thời</span>`
-              : `<span class="badge badge-ok">Đã cá nhân hóa theo bạn</span>`
-          }
+          <h3 style="margin:0;font-size:15.5px;">✨ 2. Gu học tập của bạn</h3>
+          <span class="badge ${hasDoneOnce ? "badge-ok" : "badge-neutral"}">${hasDoneOnce ? "Đã cá nhân hóa" : "Mặc định"}</span>
         </div>
-        <p style="margin:4px 0 0;font-size:13px;color:var(--p-muted);">
-          ${esc(summary.headline_vi)}
-        </p>
+        <span style="font-size:12.5px;color:var(--p-muted);font-weight:600;">${esc(summary.headline_vi)}</span>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;background:var(--p-surface-2, var(--p-surface));border:1px solid var(--p-border);">
-        <strong style="font-size:12.5px;color:var(--p-muted);">Mức độ thoải mái &amp; vào việc theo từng buổi trong ngày:</strong>
+      <div style="display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:11px;background:var(--p-surface-2, var(--p-surface));border:1px solid var(--p-border);">
         ${barsHtml}
       </div>
 
@@ -557,8 +497,7 @@ export function renderBiorhythmView(container, callbacks) {
     <div class="bio-page">
       <header class="bio-topbar">
         <div class="bio-topbar-title">
-          <h2>${ICONS.leaf} Nhịp Sinh Học &amp; Gu Học Tập</h2>
-          <p>Hiểu thói quen riêng của bạn để xếp lịch học nhẹ nhàng, không bị quá sức.</p>
+          <h2>${ICONS.leaf} Nhịp Sinh Học</h2>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-sm" id="btnBioPresetMorning" title="Ưu tiên buổi sáng">🌅 Sáng sớm</button>
@@ -574,8 +513,8 @@ export function renderBiorhythmView(container, callbacks) {
 
       <section class="bio-wave-card">
         <div class="bio-wave-head">
-          <strong>3. Biểu Đồ Năng Lượng Trong Ngày</strong>
-          <span class="bio-wave-hint">Bạn cũng có thể nhấp trực tiếp vào vùng Sáng / Chiều / Tối / Đêm để đổi nhanh cảm giác tỉnh táo</span>
+          <strong>3. Biểu đồ năng lượng 24h</strong>
+          <span class="bio-wave-hint">Nhấp Sáng / Chiều / Tối / Đêm để đổi nhanh</span>
         </div>
         ${_build24hWaveSvg(comm, sleep, mealEvents)}
         <div class="bio-wave-footer">
