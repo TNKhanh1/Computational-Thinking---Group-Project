@@ -783,6 +783,22 @@ def api_natural_language_add(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/tasks/suggest-options")
+def api_suggest_task_options(payload: Dict[str, Any] = Body(...)):
+    """
+    Generate 3 tailored task options for omitted fields (title, duration, deadline)
+    using Gemini AI when configured, with automatic free-slot heuristic fallback.
+    """
+    try:
+        from smartschedule.nlp.task_suggester import suggest_task_options
+
+        return suggest_task_options(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/chat/turn")
 def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
     """

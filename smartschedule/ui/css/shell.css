@@ -1009,3 +1009,130 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   }
 }
 
+/* ==========================================================================
+   QUICK ADD TASK MODAL (3-FIELD + AI SUGGESTED OPTIONS)
+   ========================================================================== */
+.modal-dialog.modal-quick-add {
+  width: min(640px, 100%);
+}
+.quick-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.quick-add-duration-row,
+.quick-add-deadline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quick-add-deadline-row input[type="date"] {
+  flex: 1 1 160px;
+}
+.quick-add-deadline-row input[type="time"] {
+  width: 120px;
+}
+.quick-add-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--p-line);
+  flex-wrap: wrap;
+}
+.quick-add-ai-panel {
+  border: 1px solid var(--p-accent-border);
+  background: var(--p-accent-soft);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quick-add-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quick-add-ai-notice {
+  font-size: 12.5px;
+  color: var(--p-ink);
+  background: var(--p-card);
+  border: 1px solid var(--p-line);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quick-add-ai-loading {
+  font-size: 13px;
+  color: var(--p-accent);
+  font-weight: 600;
+  padding: 8px 4px;
+}
+.quick-add-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quick-add-option-card {
+  background: var(--p-card);
+  border: 1px solid var(--p-line-strong);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.quick-add-option-card:hover {
+  border-color: var(--p-accent);
+  box-shadow: var(--sh-sm);
+}
+.quick-add-option-card.selected {
+  border-color: var(--p-accent);
+  box-shadow: 0 0 0 2px var(--p-accent-soft);
+}
+.quick-add-option-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.quick-add-option-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--p-ink);
+}
+.quick-add-option-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--p-muted);
+}
+.quick-add-option-reason {
+  font-size: 12px;
+  color: var(--p-ink);
+  line-height: 1.4;
+}
+
+@media (max-width: 640px) {
+  .quick-add-deadline-row input[type="time"] {
+    width: 100%;
+  }
+  .quick-add-option-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+

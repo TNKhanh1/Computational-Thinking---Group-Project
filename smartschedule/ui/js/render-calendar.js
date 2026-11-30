@@ -294,7 +294,7 @@ export function renderCalendarView(container, callbacks) {
 
       const slotsHtml = hours
         .map((h) => {
-          const eLevel = getEnergyForHour(state.commitments.focus_preference, h);
+          const eLevel = getEnergyForHour(state.commitments, h);
           const eCls = state.showEnergyBackdrop ? `energy-${eLevel}` : "";
           return inPlan(d)
             ? `<div class="cal-hour-slot ${eCls}" data-drop-day="${d}" data-drop-hour="${h}"></div>`
@@ -352,7 +352,7 @@ export function renderCalendarView(container, callbacks) {
         const isProposed = b.state === "PROPOSED";
         const doneInfo = state.completedBlocks[b.block_id];
         const load = Number(b.cognitive_load || 2);
-        const energy = b.energy_level || getEnergyForHour(state.commitments.focus_preference, Math.floor(bStartMin / 60));
+        const energy = b.energy_level || getEnergyForHour(state.commitments, Math.floor(bStartMin / 60));
         const countdown = !isPastBlock ? formatDeadlineCountdown(b.deadline_slot, nowSlot) : "Đã qua";
 
         const isEnter = diffFresh && diffAddedSet.has(b.block_id);

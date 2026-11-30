@@ -94,6 +94,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  suggestTaskOptions: (payload) =>
+    request("/api/tasks/suggest-options", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   chatTurn: (payload) =>
     request("/api/chat/turn", {
       method: "POST",

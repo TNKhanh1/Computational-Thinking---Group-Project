@@ -18,7 +18,9 @@ import {
   showToast,
 } from "./js/modals.js";
 import { renderOnboardingModal } from "./js/onboarding.js";
+import { renderQuickAddTaskModal } from "./js/quick-add-task.js";
 import { renderBenchmarkView } from "./js/render-benchmark.js";
+import { renderBiorhythmView } from "./js/render-biorhythm.js";
 import { renderCalendarView } from "./js/render-calendar.js";
 import { renderListView } from "./js/render-list.js";
 import { renderShowcaseView } from "./js/render-showcase.js";
@@ -1251,6 +1253,18 @@ function setDeveloperMode(enabled, notify = false) {
   }
 }
 
+async function handleMutateCommitments(mutatorFn, actionLabel = "cập nhật nhịp sinh học", toastMsg = "") {
+  pushUndoSnapshot(state, actionLabel);
+  await mutatorFn();
+  syncUserProfileSettingsInputs();
+  invalidateSolverCaches();
+  await solveActiveSolver(true);
+  await persistWorkspace(true);
+  if (toastMsg) {
+    showToast(toastMsg, "ok", { onUndo: handleUndo });
+  }
+}
+
 function setActiveView(viewName, renderNow = true) {
   state.activeView = viewName;
   document.body.classList.toggle("view-calendar-active", viewName === "calendar" || viewName === "list");
@@ -1264,6 +1278,7 @@ function setActiveView(viewName, renderNow = true) {
     chat: "viewChat",
     calendar: "viewCalendar",
     list: "viewList",
+    biorhythm: "viewBiorhythm",
     weights: "viewWeights",
     benchmark: "viewBenchmark",
     showcase: "viewShowcase",
@@ -1273,6 +1288,11 @@ function setActiveView(viewName, renderNow = true) {
   });
   if (viewName === "calendar") {
     setCopilotCollapsed(state.copilotCollapsed);
+  }
+  if (viewName === "biorhythm" && !state.calibration) {
+    refreshCalibrationAdvisory().then(() => {
+      if (state.activeView === "biorhythm") renderAll();
+    });
   }
 
   if (viewName === "weights" && !state.weightsData) {
@@ -1330,6 +1350,9 @@ function renderAll() {
     onToggleCopilotDrawer: () => setCopilotCollapsed(!state.copilotCollapsed),
     onPreviewOverloadOption: (optId, code, tid) => handlePreviewOverload(optId, code, tid),
     onApplyChatOverloadOption: (opts) => handleApplyChatOverloadOption(opts),
+    onMutateCommitments: (fn, label, msg) => handleMutateCommitments(fn, label, msg),
+    onApplyCalibrationAlpha: () => applyRecommendedCalibrationAlpha(),
+    onToast: (msg, tone) => showToast(msg, tone),
   };
 
   renderChatWorkspaces(sharedCallbacks);
@@ -1339,6 +1362,8 @@ function renderAll() {
     renderCalendarView(stage, sharedCallbacks);
   } else if (state.activeView === "list") {
     renderListView(document.getElementById("viewList"), sharedCallbacks);
+  } else if (state.activeView === "biorhythm") {
+    renderBiorhythmView(document.getElementById("viewBiorhythm"), sharedCallbacks);
   } else if (state.activeView === "weights") {
     renderWeightsView(document.getElementById("viewWeights"), sharedCallbacks);
   } else if (state.activeView === "benchmark") {
@@ -1960,6 +1985,59 @@ function openInputModal(tab = null) {
   openModal("inputModal");
 }
 
+function openQuickAddTaskModal() {
+  const modal = document.getElementById("quickAddTaskModal");
+  if (!modal) return;
+  renderQuickAddTaskModal(modal, {
+    onAddTask: (newTask) => handleQuickAddTask(newTask),
+    onToast: (msg, tone) => showToast(msg, tone),
+  });
+  openModal("quickAddTaskModal");
+  window.requestAnimationFrame(() => {
+    modal.querySelector("#inpQuickTaskTitle")?.focus();
+  });
+}
+
+async function handleQuickAddTask(newTask) {
+  if (!newTask) return;
+  pushUndoSnapshot(state, `thêm việc "${newTask.title}"`);
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  state.tasks.push(newTask);
+  state.lastMutatedTaskId = newTask.task_id;
+  closeModal("quickAddTaskModal");
+  invalidateSolverCaches();
+
+  if (state.activeView === "chat") {
+    setActiveView("calendar", false);
+  }
+  await solveActiveSolver(true);
+
+  const nextBlocks = state.currentSchedule?.blocks || [];
+  const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+  state.lastScheduleDiff = {
+    ...diff,
+    finalizedAt: Date.now(),
+    finalizedMessage: `✅ Đã thêm "${newTask.title}" vào lịch!`,
+  };
+  await persistWorkspace(true);
+  renderAll();
+
+  const isUnplaced = (state.currentSchedule?.unplaced_tasks || []).some(
+    (u) => u.task_id === newTask.task_id
+  );
+  if (isUnplaced) {
+    showToast(
+      `⚠️ Đã thêm "${newTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
+      "warn",
+      { onUndo: handleUndo }
+    );
+  } else {
+    showToast(`✅ Đã thêm "${newTask.title}" (${newTask.duration_min}p) vào lịch!`, "ok", {
+      onUndo: handleUndo,
+    });
+  }
+}
+
 function openBlockModal(blockId, focusSection = null) {
   const blocks = state.currentSchedule?.blocks || [];
   const block = blocks.find((b) => b.block_id === blockId);
@@ -2253,6 +2331,7 @@ function wireStaticListeners() {
   });
 
   // Top bar & Settings buttons
+  document.getElementById("btnOpenQuickAddTask")?.addEventListener("click", () => openQuickAddTaskModal());
   document.getElementById("btnOpenInputModal")?.addEventListener("click", () => openInputModal());
   document.getElementById("btnTopWeights")?.addEventListener("click", () => {
     closeAllPopovers();

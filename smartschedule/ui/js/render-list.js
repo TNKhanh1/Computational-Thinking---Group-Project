@@ -130,7 +130,7 @@ export function renderListView(container, callbacks) {
       const endMin = startMin + dur;
       const temporal = b.end_slot <= nowSlot ? "past" : b.start_slot <= nowSlot ? "now" : "future";
       const load = Number(b.cognitive_load || 2);
-      const energy = b.energy_level || getEnergyForHour(state.commitments.focus_preference, Math.floor(startMin / 60));
+      const energy = b.energy_level || getEnergyForHour(state.commitments, Math.floor(startMin / 60));
       const firstReason = (b.reasons || [])[0];
       const reasonSummary = typeof firstReason === "string" ? firstReason : firstReason?.text || firstReason?.code || "";
 
