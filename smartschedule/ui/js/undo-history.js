@@ -9,22 +9,32 @@ function _cloneSnapshotData(data) {
   return JSON.parse(JSON.stringify(data));
 }
 
-export function pushUndoSnapshot(appState, actionLabel = "thao tác vừa rồi") {
-  if (!appState) return;
+export function captureUndoSnapshot(appState) {
+  if (!appState) return null;
+  return _cloneSnapshotData({
+    commitments: appState.commitments,
+    tasks: appState.tasks || [],
+    pinnedBlocks: appState.pinnedBlocks || [],
+    completedBlocks: appState.completedBlocks || {},
+    completedHistory: appState.completedHistory || [],
+    currentSchedule: appState.currentSchedule || null,
+  });
+}
+
+export function commitUndoSnapshot(snapshot, actionLabel = "thao tác vừa rồi") {
+  if (!snapshot) return;
   _undoStack.push({
     actionLabel: String(actionLabel || "thao tác vừa rồi"),
-    snapshot: _cloneSnapshotData({
-      commitments: appState.commitments,
-      tasks: appState.tasks || [],
-      pinnedBlocks: appState.pinnedBlocks || [],
-      completedBlocks: appState.completedBlocks || {},
-      completedHistory: appState.completedHistory || [],
-      currentSchedule: appState.currentSchedule || null,
-    }),
+    snapshot: _cloneSnapshotData(snapshot),
   });
   if (_undoStack.length > MAX_UNDO_HISTORY) {
     _undoStack.shift();
   }
+}
+
+export function pushUndoSnapshot(appState, actionLabel = "thao tác vừa rồi") {
+  const snapshot = captureUndoSnapshot(appState);
+  commitUndoSnapshot(snapshot, actionLabel);
 }
 
 export function popUndoSnapshot(appState) {

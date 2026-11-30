@@ -244,6 +244,10 @@ class Task(BaseModel):
         default=None,
         description="Optional preferred time-of-day window (MORNING | AFTERNOON | EVENING | ANYTIME)",
     )
+    avoid_windows: List[str] = Field(
+        default_factory=list,
+        description="Time-of-day windows to avoid (MORNING | AFTERNOON | EVENING)",
+    )
     cognitive_load: Optional[int] = Field(default=None, description="Optional 1..3 load (ignored by pure V0 EDF/LST)")
     buffer_multiplier: float = Field(
         default=1.0,
@@ -325,6 +329,17 @@ class Task(BaseModel):
         if out.get("preferred_window") is not None:
             pw = str(out.get("preferred_window") or "").strip().upper()
             out["preferred_window"] = pw if pw in ("MORNING", "AFTERNOON", "EVENING", "ANYTIME") else None
+
+        if "avoid_windows" in out:
+            raw_aw = out.get("avoid_windows")
+            if isinstance(raw_aw, list):
+                out["avoid_windows"] = [
+                    str(w).strip().upper()
+                    for w in raw_aw
+                    if str(w or "").strip().upper() in ("MORNING", "AFTERNOON", "EVENING")
+                ]
+            else:
+                out["avoid_windows"] = []
 
         if out.get("start_after") is not None and not str(out.get("start_after")).strip():
             out["start_after"] = None

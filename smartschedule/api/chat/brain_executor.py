@@ -1,23 +1,28 @@
 """
-Deterministic Action Executor for the LLM Chat Brain (`smartschedule.api.chat.brain_executor`).
+Deterministic Action Executor & Definition Gatekeeper for the LLM Chat Brain
+(`smartschedule.api.chat.brain_executor`).
 
-Takes a validated `ChatBrainPlan` from `smartschedule.nlp.chat_brain` and safely executes
-domain mutations, past-time checks, DAG cycle checks, biological sleep >= 6h guards, and
-re-solving via `ScheduleController.solve_adaptive` (`finalize_fn`).
+Enforces strict separation between LLM language understanding and deterministic
+scheduling authority (`DEF-1..DEF-4`, Hard Constraints `H1-H5`, Soft Patterns `P1-P3`,
+atomic compound execution, DAG cycle prevention, and >= 6h biological sleep locks).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from smartschedule.api.chat.lifecycle_intents import (
     P10_RULE,
+    ChatTurnContext,
     append_completion_log,
     find_dependency_cycle,
+    handle_adapt_next_week,
 )
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
+from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import (
     CommitmentsProfile,
     FixedEvent,
@@ -25,10 +30,23 @@ from smartschedule.core.models import (
     SleepSchedule,
     Task,
 )
+from smartschedule.core.solvers.base_solver import BaseScheduler
 from smartschedule.core.task_tracer import enrich_task_trace_metadata, resolve_target_task_from_prompt
-from smartschedule.core.utils import round_up_to_15
+from smartschedule.core.utils import (
+    SLOTS_PER_DAY,
+    parse_day_to_index,
+    parse_iso_datetime,
+    parse_time_to_slot_offset,
+    round_up_to_15,
+)
 from smartschedule.nlp.chat_brain import ChatBrainPlan
-from smartschedule.nlp.clause_condenser import _WEEKDAY_VI_MAP, _date_iso_for_weekday
+from smartschedule.nlp.clause_condenser import (
+    _WEEKDAY_VI_MAP,
+    _date_iso_for_weekday,
+    _extract_time_range,
+    _resolve_day_token,
+)
+from smartschedule.nlp.free_context_engine import extract_avoid_windows
 from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
 
 _VALID_WINDOWS = {"MORNING", "AFTERNOON", "EVENING", "ANYTIME"}
@@ -36,6 +54,41 @@ _VALID_CATEGORIES = {"EXAM", "QUIZ", "PROJECT", "LAB", "ASSIGNMENT", "READING", 
 _VALID_FIXED_CATEGORIES = {"ACADEMIC_CLASS", "MEAL", "WORK", "MEETING"}
 _VALID_FOCUS = {"BALANCED", "MORNING", "AFTERNOON", "EVENING"}
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-4]):([0-5]\d)$")
+
+_EXPLICIT_CLOCK_RE = re.compile(
+    r"(?:"
+    r"\b[01]?\d:[0-5]\d\b"
+    r"|\b2[0-3]:[0-5]\d\b"
+    r"|\b\d{1,2}h[0-5]\d\b"
+    r"|\b\d{1,2}\s*(?:h|gio|g)?\s*(?:sang|trua|chieu|toi|dem|am|pm)\b"
+    r"|\b(?:tu|luc|vao|den|toi|at|from)\s*\d{1,2}\s*(?:h|gio|g)\b"
+    r"|\b\d{1,2}\s*(?:h|gio|g)\s*(?:-|–|—|\bden\b|\btoi\b|\bto\b)\s*\d{1,2}"
+    r")",
+    re.IGNORECASE,
+)
+_CHIP_CLOCK_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b|\b([01]?\d|2[0-3])h([0-5]\d)?\b", re.IGNORECASE)
+_NEGATION_HINT_RE = re.compile(
+    r"\b(?:khong|dung|tranh|ne|tru|avoid|not|no)\b",
+    re.IGNORECASE,
+)
+_DAY_ORDER = {wd: idx for idx, wd in enumerate(WEEKDAYS)} | {f"Next {wd}": 7 + idx for idx, wd in enumerate(WEEKDAYS)}
+
+_ACTION_EXEC_ORDER = {
+    "DELETE_ITEM": 0,
+    "COMPLETE_TASK": 1,
+    "UPDATE_TASK": 2,
+    "ADD_FIXED_EVENT": 3,
+    "ADD_TASKS": 4,
+    "LINK_DEPENDENCY": 5,
+    "UPDATE_PROFILE": 6,
+}
+_FIXED_CAT_VI = {
+    "MEAL": "bữa ăn",
+    "ACADEMIC_CLASS": "lịch học cố định",
+    "WORK": "ca làm cố định",
+    "MEETING": "lịch họp cố định",
+    "DISRUPTION": "sự kiện bận",
+}
 
 
 def _normalize_hhmm(raw: Optional[str], default: Optional[str] = None) -> Optional[str]:
@@ -52,6 +105,13 @@ def _normalize_hhmm(raw: Optional[str], default: Optional[str] = None) -> Option
 def _hhmm_to_min(hhmm: str) -> int:
     hh, mm = map(int, hhmm.split(":"))
     return hh * 60 + mm
+
+
+def _slot_offset_to_hhmm(slot_off: int) -> str:
+    if slot_off >= SLOTS_PER_DAY:
+        return "23:59"
+    mins = max(0, int(slot_off) * 15)
+    return f"{mins // 60:02d}:{mins % 60:02d}"
 
 
 def _normalize_day_label(raw: Optional[str], now_day: str) -> str:
@@ -76,6 +136,481 @@ def _chips_to_dicts(plan: ChatBrainPlan) -> List[Dict[str, str]]:
         for ch in (plan.quick_chips or [])
         if ch.label and ch.prompt
     ]
+
+
+def _prompt_has_explicit_clock_token(raw_prompt: str) -> bool:
+    norm = _strip_accents(raw_prompt or "").lower().strip()
+    if not norm:
+        return False
+    if _EXPLICIT_CLOCK_RE.search(norm):
+        return True
+    s_t, e_t = _extract_time_range(norm)
+    return bool(s_t and e_t)
+
+
+def _strip_hallucinated_explicit_times(
+    raw_prompt: str,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    pending_draft: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    DEF-1: When user prompt does NOT specify explicit clock times, discard any AI-invented
+    `start_time`/`end_time` so the deterministic solver selects slots with P1/P2/P3.
+    Empty `raw_prompt` (direct unit test invocation) is left untouched.
+    """
+    if not str(raw_prompt or "").strip():
+        return start_time, end_time
+    if _prompt_has_explicit_clock_token(raw_prompt):
+        return start_time, end_time
+    if isinstance(pending_draft, dict):
+        part = pending_draft.get("partial_task") or pending_draft
+        if isinstance(part, dict) and (part.get("start_time") or part.get("end_time")):
+            return start_time, end_time
+    return None, None
+
+
+def _build_grid_with_pins(
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+    *,
+    horizon_days: int = 7,
+    exclude_task_id: Optional[str] = None,
+    blocks_raw: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[TimeGridManager, Dict[int, str], int]:
+    """Initialize `TimeGridManager` with H2 SLEEP, H1 fixed_events, H3 PINNED, and optional busy blocks."""
+    eff_days = min(14, max(7, int(horizon_days or getattr(profile, "horizon_days", 7) or 7)))
+    gm = TimeGridManager(total_slots=eff_days * SLOTS_PER_DAY)
+    gm.initialize_from_profile(profile)
+    reason_by_slot: Dict[int, str] = {}
+
+    sleep = profile.sleep_schedule
+    sleep_desc = f"giờ ngủ ({sleep.daily_start_time}–{sleep.daily_end_time})"
+
+    # Map fixed events cleanly for human-readable conflict messages
+    ev_by_id = {ev.event_id: ev for ev in (profile.fixed_events or [])}
+    for idx, state in enumerate(gm.grid):
+        if state == gm.STATE_SLEEP:
+            reason_by_slot[idx] = sleep_desc
+        elif state.startswith(f"{gm.STATE_OCCUPIED}:"):
+            eid = state.split(":", 1)[1]
+            ev = ev_by_id.get(eid)
+            if ev is not None:
+                cat_vi = _FIXED_CAT_VI.get(str(ev.category or "").upper(), "lịch cố định")
+                reason_by_slot[idx] = f'{cat_vi} "{ev.title}" ({ev.start_time}–{ev.end_time})'
+            else:
+                reason_by_slot[idx] = f"lịch cố định ({gm.labels[idx] or eid})"
+
+    for pb in pinned_raw or []:
+        if not isinstance(pb, dict):
+            continue
+        if exclude_task_id and str(pb.get("task_id") or "") == str(exclude_task_id):
+            continue
+        day_s = str(pb.get("day") or "").strip()
+        st_s = str(pb.get("start_time") or "").strip()
+        en_s = str(pb.get("end_time") or "").strip()
+        if not (day_s and st_s and en_s):
+            continue
+        try:
+            d_idx = parse_day_to_index(day_s)
+            s_off = parse_time_to_slot_offset(st_s, is_end_or_deadline=False)
+            e_off = parse_time_to_slot_offset(en_s, is_end_or_deadline=True)
+        except Exception:
+            continue
+        if 0 <= d_idx < eff_days and e_off > s_off:
+            pin_title = str(pb.get("title") or pb.get("task_id") or "lịch đã ghim")
+            pin_desc = f'khối lịch đã ghim "{pin_title}" ({st_s}–{en_s})'
+            base = d_idx * SLOTS_PER_DAY
+            for idx in range(base + s_off, min(gm.total_slots, base + e_off)):
+                if gm.grid[idx] == gm.STATE_FREE:
+                    gm.grid[idx] = f"{gm.STATE_BLOCK}:PINNED_{pb.get('task_id') or 'PIN'}"
+                    reason_by_slot[idx] = pin_desc
+
+    for blk in blocks_raw or []:
+        if not isinstance(blk, dict):
+            continue
+        if exclude_task_id and str(blk.get("task_id") or "") == str(exclude_task_id):
+            continue
+        day_s = str(blk.get("day") or "").strip()
+        st_s = str(blk.get("start_time") or "").strip()
+        en_s = str(blk.get("end_time") or "").strip()
+        if not (day_s and st_s and en_s):
+            continue
+        try:
+            d_idx = parse_day_to_index(day_s)
+            s_off = parse_time_to_slot_offset(st_s, is_end_or_deadline=False)
+            e_off = parse_time_to_slot_offset(en_s, is_end_or_deadline=True)
+        except Exception:
+            continue
+        if 0 <= d_idx < eff_days and e_off > s_off:
+            base = d_idx * SLOTS_PER_DAY
+            for idx in range(base + s_off, min(gm.total_slots, base + e_off)):
+                if gm.grid[idx] == gm.STATE_FREE:
+                    gm.grid[idx] = f"{gm.STATE_BLOCK}:{blk.get('task_id') or 'BLK'}"
+                    reason_by_slot[idx] = f'việc "{blk.get("title") or blk.get("task_id")}" ({st_s}–{en_s})'
+
+    now_slot = BaseScheduler.resolve_now_slot(profile)
+    return gm, reason_by_slot, now_slot
+
+
+def find_free_slot_chips(
+    gm: TimeGridManager,
+    now_slot: int,
+    preferred_day_indices: List[int],
+    duration_min: int,
+    *,
+    prompt_prefix: str = "",
+    max_chips: int = 3,
+) -> List[Dict[str, str]]:
+    """Suggest real conflict-free intervals (`>= duration_min` and `>= now_slot`) from `TimeGridManager`."""
+    need_slots = max(1, (max(15, int(duration_min or 60)) + 14) // 15)
+    num_days = gm.total_slots // SLOTS_PER_DAY
+    ordered_days = [d for d in preferred_day_indices if 0 <= d < num_days]
+    for d in range(num_days):
+        if d not in ordered_days:
+            ordered_days.append(d)
+
+    chips: List[Dict[str, str]] = []
+    for d_idx in ordered_days:
+        if len(chips) >= max_chips:
+            break
+        wd = WEEKDAYS[d_idx % 7]
+        day_label = wd if d_idx < 7 else f"Next {wd}"
+        day_vi = _WEEKDAY_VI_MAP.get(day_label, day_label)
+        base = d_idx * SLOTS_PER_DAY
+        s = 0
+        while s <= SLOTS_PER_DAY - need_slots and len(chips) < max_chips:
+            abs_s = base + s
+            if abs_s >= now_slot and gm.is_range_free(abs_s, need_slots, max_slot=base + SLOTS_PER_DAY):
+                st_str = _slot_offset_to_hhmm(s)
+                en_str = _slot_offset_to_hhmm(s + need_slots)
+                label = f"🟢 {day_vi} {st_str}–{en_str}"
+                cmd = f"{prompt_prefix}{day_vi} từ {st_str} đến {en_str}".strip()
+                chips.append({"label": label, "prompt": cmd})
+                s += max(need_slots + 2, 8)
+            else:
+                s += 1
+    return chips
+
+
+def sanitize_ai_quick_chips(
+    chips: List[Dict[str, str]],
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+    *,
+    now_day: str,
+    blocks_raw: Optional[List[Dict[str, Any]]] = None,
+    min_dur_min: int = 60,
+) -> List[Dict[str, str]]:
+    """
+    DEF-4: Filter AI `quick_chips` that reference sleep (`H2`), fixed commitments (`H1`),
+    pinned/scheduled busy slots, or past clock times relative to `now`, replacing dropped
+    time chips with verified free windows from `TimeGridManager`.
+    """
+    if not chips:
+        return []
+    horizon_days = max(7, int(getattr(profile, "horizon_days", 7) or 7))
+    gm, _, now_slot = _build_grid_with_pins(
+        profile,
+        pinned_raw,
+        horizon_days=horizon_days,
+        blocks_raw=blocks_raw,
+    )
+
+    kept: List[Dict[str, str]] = []
+    dropped_time_chip = False
+    for ch in chips:
+        label = str(ch.get("label") or "").strip()
+        prompt_txt = str(ch.get("prompt") or "").strip()
+        if not label or not prompt_txt:
+            continue
+        combined = f"{label} {prompt_txt}"
+        norm = _strip_accents(combined).lower()
+        s_t, e_t = _extract_time_range(norm)
+        single_m = None if (s_t and e_t) else _CHIP_CLOCK_RE.search(norm)
+
+        if not (s_t and e_t) and single_m is None:
+            kept.append({"label": label, "prompt": prompt_txt})
+            continue
+
+        day_tok = _resolve_day_token(combined, now_day) or now_day
+        try:
+            d_idx = parse_day_to_index(day_tok)
+        except Exception:
+            d_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
+        if d_idx >= horizon_days:
+            d_idx = d_idx % 7
+
+        if s_t and e_t:
+            try:
+                s_off = parse_time_to_slot_offset(s_t, is_end_or_deadline=False)
+                e_off = parse_time_to_slot_offset(e_t, is_end_or_deadline=True)
+            except Exception:
+                dropped_time_chip = True
+                continue
+        else:
+            hh = int(single_m.group(1) or single_m.group(3) or 0)
+            mm = int(single_m.group(2) or single_m.group(4) or 0)
+            s_off = (hh * 60 + mm) // 15
+            e_off = min(SLOTS_PER_DAY, s_off + max(2, (min_dur_min + 14) // 15))
+
+        abs_s = d_idx * SLOTS_PER_DAY + s_off
+        need = max(1, e_off - s_off)
+        if abs_s < now_slot or not gm.is_range_free(abs_s, need, max_slot=(d_idx + 1) * SLOTS_PER_DAY):
+            dropped_time_chip = True
+            continue
+        kept.append({"label": label, "prompt": prompt_txt})
+
+    if dropped_time_chip and len(kept) < 2:
+        now_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
+        replacements = find_free_slot_chips(
+            gm,
+            now_slot,
+            [now_idx, (now_idx + 1) % 7],
+            min_dur_min,
+            max_chips=max(1, 2 - len(kept)),
+        )
+        seen_prompts = {c["prompt"] for c in kept}
+        for rep in replacements:
+            if rep["prompt"] not in seen_prompts:
+                kept.append(rep)
+                seen_prompts.add(rep["prompt"])
+    return kept
+
+
+def validate_fixed_interval_against_definition(
+    *,
+    title: str,
+    days_to_check: List[str],
+    start_time: str,
+    end_time: str,
+    duration_min: int,
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+    now_day: str,
+    intent: str,
+    t0: float,
+    meta: Optional[Dict[str, Any]],
+    exclude_task_id: Optional[str] = None,
+    pending_draft: Optional[Dict[str, Any]] = None,
+    prompt_prefix: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    DEF-2: Strictly prevent explicit fixed intervals or fixed recurring events from overlapping
+    SLEEP (`H2`), MEAL/ACADEMIC_CLASS/OCCUPIED (`H1`), or PINNED blocks (`H3`).
+    """
+    eff_days = 14 if (any(d.startswith("Next ") for d in days_to_check) or int(getattr(profile, "horizon_days", 7) or 7) >= 14) else 7
+    gm, reason_by_slot, now_slot = _build_grid_with_pins(
+        profile,
+        pinned_raw,
+        horizon_days=eff_days,
+        exclude_task_id=exclude_task_id,
+    )
+    try:
+        s_off = parse_time_to_slot_offset(start_time, is_end_or_deadline=False)
+        e_off = parse_time_to_slot_offset(end_time, is_end_or_deadline=True)
+    except Exception:
+        return None
+    if e_off == s_off:
+        return None
+
+    conflict_day_idx: Optional[int] = None
+    conflict_day_label: Optional[str] = None
+    conflict_reason: Optional[str] = None
+
+    for day_lbl in days_to_check:
+        try:
+            d_idx = parse_day_to_index(day_lbl)
+        except Exception:
+            continue
+        if d_idx >= eff_days:
+            continue
+        base = d_idx * SLOTS_PER_DAY
+        if e_off > s_off:
+            slot_ranges = [range(base + s_off, base + e_off)]
+        else:
+            # Overnight fixed interval: rest of d_idx + early morning of next day (H2 SLEEP check)
+            next_base = (d_idx + 1) * SLOTS_PER_DAY
+            slot_ranges = [range(base + s_off, base + SLOTS_PER_DAY)]
+            if next_base < gm.total_slots:
+                slot_ranges.append(range(next_base, min(gm.total_slots, next_base + e_off)))
+        for s_rng in slot_ranges:
+            for abs_s in s_rng:
+                if gm.grid[abs_s] != gm.STATE_FREE:
+                    conflict_day_idx = d_idx
+                    conflict_day_label = day_lbl
+                    conflict_reason = reason_by_slot.get(abs_s) or "lịch cố định hoặc giờ ngủ"
+                    break
+            if conflict_reason:
+                break
+        if conflict_reason:
+            break
+
+    if not conflict_reason:
+        return None
+
+    now_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
+    pref_days = [conflict_day_idx] if conflict_day_idx is not None else [now_idx]
+    if (now_idx + 1) < eff_days and (now_idx + 1) not in pref_days:
+        pref_days.append(now_idx + 1)
+    safe_chips = find_free_slot_chips(
+        gm,
+        now_slot,
+        pref_days,
+        duration_min,
+        prompt_prefix=prompt_prefix,
+        max_chips=3,
+    )
+    day_vi = _WEEKDAY_VI_MAP.get(conflict_day_label or now_day, conflict_day_label or now_day)
+    reply_vi = (
+        f"⚠️ Không thể xếp **{title}** vào **{start_time}–{end_time} ({day_vi})** vì trùng với **{conflict_reason}** "
+        "(quy tắc bảo vệ giờ ngủ H2 & lịch cố định H1/H3 — tuyệt đối không đè lên). "
+        "Bạn chọn một khung giờ trống hợp lệ bên dưới nhé:"
+    )
+    out = _non_applied(
+        status="NEEDS_CLARIFICATION",
+        intent=intent,
+        reply_vi=reply_vi,
+        profile=profile,
+        tasks_raw=[],
+        pinned_raw=pinned_raw,
+        t0=t0,
+        pending_draft=pending_draft,
+        missing_fields=["time_range"],
+        quick_chips=safe_chips,
+        meta=meta,
+        plan_summary_vi=f"Chặn DEF-2 do trùng {conflict_reason}.",
+    )
+    out["conflict"] = "DEFINITION_OVERLAP"
+    return out
+
+
+def apply_avoid_windows_safely(
+    *,
+    avoid_wins: List[str],
+    pref_win: Optional[str],
+    target_day: str,
+    sa_day_norm: Optional[str],
+    sa_time: Optional[str],
+    dl_time: str,
+    duration_min: int,
+    cognitive_load: int,
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+    now_day: str,
+) -> Tuple[Optional[str], Optional[str], str, Optional[str]]:
+    """
+    Enforce `avoid_windows` (`Chốt 4`, `Lỗi 2`) without breaking multi-day spans or causing infeasible H4 deadlocks.
+    Returns `(pref_window, start_after_day, dl_time, start_after_time)`.
+    """
+    eff_avoid = [str(w).upper() for w in (avoid_wins or []) if str(w).upper() in ("MORNING", "AFTERNOON", "EVENING")]
+    if not eff_avoid:
+        return pref_win, sa_day_norm, dl_time, sa_time
+
+    clean_pref = pref_win if (pref_win and pref_win not in eff_avoid) else "ANYTIME"
+    est_planned_min = max(15, round_up_to_15(int(round(duration_min * (1.2 if cognitive_load >= 3 else 1.0)))))
+
+    eff_sa_day = sa_day_norm or now_day
+    is_single_day = eff_sa_day == target_day
+    ep = profile.get_energy_profile()
+    band_scores = {"MORNING": ep.morning_level, "AFTERNOON": ep.afternoon_level, "EVENING": ep.evening_level}
+
+    horizon_days = 14 if target_day.startswith("Next ") else max(7, int(getattr(profile, "horizon_days", 7) or 7))
+    gm, _, now_slot = _build_grid_with_pins(profile, pinned_raw, horizon_days=horizon_days)
+
+    def _free_slots_in_span(day_lbl: str, start_hhmm: str, end_hhmm: str) -> int:
+        try:
+            d_i = parse_day_to_index(day_lbl)
+            s_o = parse_time_to_slot_offset(start_hhmm, is_end_or_deadline=False)
+            e_o = parse_time_to_slot_offset(end_hhmm, is_end_or_deadline=True)
+        except Exception:
+            return 0
+        if d_i < 0 or d_i >= horizon_days or e_o <= s_o:
+            return 0
+        base = d_i * SLOTS_PER_DAY
+        cnt = 0
+        for idx in range(base + s_o, base + e_o):
+            if idx >= now_slot and gm.grid[idx] == gm.STATE_FREE:
+                cnt += 1
+        return cnt
+
+    need_slots = max(1, (est_planned_min + 14) // 15)
+
+    if not is_single_day:
+        # Multi-day task: never narrow start_after to deadline day; pick highest-energy safe window
+        if clean_pref in (None, "ANYTIME"):
+            allowed = [w for w in ("MORNING", "AFTERNOON", "EVENING") if w not in eff_avoid]
+            if allowed:
+                clean_pref = max(allowed, key=lambda w: band_scores.get(w, 1))
+        return clean_pref, sa_day_norm, dl_time, sa_time
+
+    # Single-day bounds analysis
+    cand_sa = sa_time or "06:30"
+    cand_dl = dl_time or "23:59"
+    try:
+        now_dt = parse_iso_datetime(profile.now or "2026-11-02T08:00:00+07:00")
+        now_min = now_dt.hour * 60 + now_dt.minute
+    except Exception:
+        now_min = 0
+
+    def _can_use_span(s_h: str, e_h: str) -> bool:
+        s_m, e_m = _hhmm_to_min(s_h), _hhmm_to_min(e_h)
+        if e_m - s_m < est_planned_min:
+            return False
+        if target_day == now_day and e_m < now_min + est_planned_min:
+            return False
+        return _free_slots_in_span(target_day, s_h, e_h) >= need_slots
+
+    set_sa_day = sa_day_norm
+    set_sa_time = sa_time
+    set_dl_time = dl_time
+
+    if "MORNING" in eff_avoid and "AFTERNOON" not in eff_avoid:
+        min_sa = "12:00" if _hhmm_to_min(cand_sa) < _hhmm_to_min("12:00") else cand_sa
+        if _can_use_span(min_sa, cand_dl):
+            set_sa_day = target_day
+            set_sa_time = min_sa
+    elif "MORNING" in eff_avoid and "AFTERNOON" in eff_avoid:
+        min_sa = "18:00" if _hhmm_to_min(cand_sa) < _hhmm_to_min("18:00") else cand_sa
+        if _can_use_span(min_sa, cand_dl):
+            set_sa_day = target_day
+            set_sa_time = min_sa
+
+    if "EVENING" in eff_avoid and "AFTERNOON" not in eff_avoid:
+        max_dl = "18:00" if _hhmm_to_min(cand_dl) > _hhmm_to_min("18:00") else cand_dl
+        cur_sa = set_sa_time or cand_sa
+        if _can_use_span(cur_sa, max_dl):
+            set_dl_time = max_dl
+    elif "EVENING" in eff_avoid and "AFTERNOON" in eff_avoid:
+        max_dl = "12:00" if _hhmm_to_min(cand_dl) > _hhmm_to_min("12:00") else cand_dl
+        cur_sa = set_sa_time or cand_sa
+        if _can_use_span(cur_sa, max_dl):
+            set_dl_time = max_dl
+
+    if eff_avoid == ["AFTERNOON"]:
+        morn_free = _free_slots_in_span(target_day, cand_sa, "12:00")
+        eve_dl = cand_dl if _hhmm_to_min(cand_dl) <= _hhmm_to_min("23:30") else "23:30"
+        eve_free = _free_slots_in_span(target_day, "18:00", eve_dl)
+        morn_ok = morn_free >= need_slots and _can_use_span(cand_sa, "12:00")
+        eve_ok = eve_free >= need_slots and _can_use_span("18:00", eve_dl)
+        if morn_ok and eve_ok:
+            clean_pref = "MORNING" if band_scores["MORNING"] >= band_scores["EVENING"] else "EVENING"
+        elif eve_ok:
+            clean_pref = "EVENING"
+            if _hhmm_to_min(cand_sa) < _hhmm_to_min("18:00"):
+                set_sa_day = target_day
+                set_sa_time = "18:00"
+        elif morn_ok:
+            clean_pref = "MORNING"
+            if _hhmm_to_min(cand_dl) > _hhmm_to_min("12:00"):
+                set_dl_time = "12:00"
+
+    if clean_pref in (None, "ANYTIME"):
+        allowed = [w for w in ("MORNING", "AFTERNOON", "EVENING") if w not in eff_avoid]
+        if allowed:
+            clean_pref = max(allowed, key=lambda w: band_scores.get(w, 1))
+
+    return clean_pref, set_sa_day, set_dl_time, set_sa_time
 
 
 def _non_applied(
@@ -124,6 +659,21 @@ def _non_applied(
     }
 
 
+def _attach_chat_engine(resp: Optional[Dict[str, Any]], meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if resp is not None:
+        resp.setdefault(
+            "chat_engine",
+            {
+                "mode": str(meta.get("engine_mode") or "gemini"),
+                "model": str(meta.get("model_used") or "gemini-flash"),
+                "parse_ms": float(meta.get("parse_ms") or 0.0),
+                "error_code": None,
+                "error_vi": None,
+            },
+        )
+    return resp
+
+
 def execute_brain_plan(
     *,
     plan: ChatBrainPlan,
@@ -142,9 +692,10 @@ def execute_brain_plan(
     past_time_checker: Callable[..., Optional[Dict[str, Any]]],
     disruption_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]],
     payload: Dict[str, Any],
+    adapt_handler: Optional[Callable[..., Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Execute a `ChatBrainPlan` against domain state and solvers.
+    Execute a `ChatBrainPlan` deterministically against domain state and solvers.
     Returns `None` only if an unexpected payload shape requires legacy fallback.
     """
     out = _execute_brain_plan_inner(
@@ -164,19 +715,52 @@ def execute_brain_plan(
         past_time_checker=past_time_checker,
         disruption_handler=disruption_handler,
         payload=payload,
+        adapt_handler=adapt_handler,
     )
-    if out is not None:
-        out.setdefault(
-            "chat_engine",
-            {
-                "mode": "gemini",
-                "model": str(meta.get("model_used") or "gemini-flash"),
-                "parse_ms": float(meta.get("parse_ms") or 0.0),
-                "error_code": None,
-                "error_vi": None,
-            },
+    return _attach_chat_engine(out, meta)
+
+
+def _check_h4_window_feasibility(
+    *,
+    title: str,
+    start_after_iso: Optional[str],
+    target_day: str,
+    dl_time: str,
+    dur_min: int,
+    profile: CommitmentsProfile,
+    tasks_raw: List[Dict[str, Any]],
+    pinned_raw: List[Dict[str, Any]],
+    t0: float,
+    meta: Dict[str, Any],
+    intent: str,
+) -> Optional[Dict[str, Any]]:
+    if not start_after_iso:
+        return None
+    try:
+        sa_dt = parse_iso_datetime(start_after_iso)
+        dl_iso = _date_iso_for_weekday(profile, target_day)
+        dl_hhmm = "23:59" if dl_time in ("24:00", "23:59") else dl_time
+        dl_dt = parse_iso_datetime(f"{dl_iso}T{dl_hhmm}:00+07:00")
+        avail_min = int((dl_dt - sa_dt).total_seconds() // 60)
+    except Exception:
+        return None
+    if avail_min <= 0:
+        return _non_applied(
+            status="NEEDS_CLARIFICATION",
+            intent=intent,
+            reply_vi=(
+                f"⚠️ Thời điểm bắt đầu ({sa_dt.strftime('%H:%M')}) không hợp lệ vì bằng hoặc muộn hơn hạn chót **{dl_time} {_WEEKDAY_VI_MAP.get(target_day, target_day)}**. "
+                f"Bạn hãy nới hạn chót để xếp **{title}** ({dur_min} phút) nhé."
+            ),
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            t0=t0,
+            missing_fields=["deadline_time"],
+            meta=meta,
+            plan_summary_vi="Chặn H4: start_after >= deadline.",
         )
-    return out
+    return None
 
 
 def _execute_brain_plan_inner(
@@ -197,8 +781,19 @@ def _execute_brain_plan_inner(
     past_time_checker: Callable[..., Optional[Dict[str, Any]]],
     disruption_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]],
     payload: Dict[str, Any],
+    adapt_handler: Optional[Callable[..., Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    chips = _chips_to_dicts(plan)
+    raw_prompt = str(payload.get("prompt") or "").strip()
+    pending_draft = payload.get("pending_draft") if isinstance(payload.get("pending_draft"), dict) else None
+    current_blocks = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload.get("current_schedule"), dict) else None
+    raw_chips = _chips_to_dicts(plan)
+    chips = sanitize_ai_quick_chips(
+        raw_chips,
+        profile,
+        pinned_raw,
+        now_day=now_day,
+        blocks_raw=current_blocks,
+    )
     model_used = str(meta.get("model_used") or "gemini-flash")
     parse_ms = float(meta.get("parse_ms") or 0.0)
     action = plan.action
@@ -218,6 +813,35 @@ def _execute_brain_plan_inner(
         )
 
     if action == "ASK_CLARIFICATION":
+        draft_payload: Dict[str, Any] = {
+            "intent": "LLM_FOLLOWUP",
+            "hint": plan.thinking_summary_vi,
+            "missing_fields": list(plan.missing_fields or ["duration_min"]),
+        }
+        src_draft = plan.clarification_draft or (plan.tasks_to_add[0] if plan.tasks_to_add else None)
+        if src_draft is not None and str(src_draft.title or "").strip():
+            s_t, e_t = _strip_hallucinated_explicit_times(
+                raw_prompt,
+                _normalize_hhmm(src_draft.start_time),
+                _normalize_hhmm(src_draft.end_time),
+                pending_draft,
+            )
+            dl_d = _normalize_day_label(src_draft.deadline_day, now_day) if src_draft.deadline_day else now_day
+            partial: Dict[str, Any] = {
+                "title": str(src_draft.title).strip(),
+                "deadline_day": dl_d,
+                "deadline_time": _normalize_hhmm(src_draft.deadline_time, "23:59") or "23:59",
+                "category": str(src_draft.category or "ASSIGNMENT").upper(),
+                "priority": max(1, min(5, int(src_draft.priority or 3))),
+                "cognitive_load": max(1, min(3, int(src_draft.cognitive_load or 2))),
+                "preferred_window": str(src_draft.preferred_window or "").upper() or None,
+                "avoid_windows": [str(w).upper() for w in (src_draft.avoid_windows or []) if str(w).upper() in _VALID_WINDOWS],
+                "start_after_day": _normalize_day_label(src_draft.start_after_day, now_day) if src_draft.start_after_day else None,
+                "start_after_time": _normalize_hhmm(src_draft.start_after_time),
+                "start_time": s_t,
+                "end_time": e_t,
+            }
+            draft_payload["partial_task"] = {k: v for k, v in partial.items() if v is not None and v != []}
         return _non_applied(
             status="NEEDS_CLARIFICATION",
             intent="ADD_TASK",
@@ -226,624 +850,1046 @@ def _execute_brain_plan_inner(
             tasks_raw=tasks_raw,
             pinned_raw=pinned_raw,
             t0=t0,
-            pending_draft={"intent": "LLM_FOLLOWUP", "hint": plan.thinking_summary_vi},
+            pending_draft=draft_payload,
             missing_fields=plan.missing_fields or ["time_range"],
             quick_chips=chips,
             meta=meta,
             plan_summary_vi=plan.thinking_summary_vi or "Cần hỏi thêm thông tin trước khi chốt lịch.",
         )
 
-    if action == "ADD_TASKS":
-        specs = list(plan.tasks_to_add or [])
-        if not specs:
-            return _non_applied(
-                status="NEEDS_CLARIFICATION",
-                intent="ADD_TASK",
-                reply_vi=plan.reply_vi or "Bạn muốn thêm công việc gì và làm vào lúc nào nhỉ?",
-                profile=profile,
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-                pending_draft={"intent": "LLM_FOLLOWUP"},
-                missing_fields=["title", "time_range"],
-                quick_chips=chips,
-                meta=meta,
-            )
-
-        working_profile = profile
-        working_tasks = list(tasks_raw)
-        created_ids: List[str] = []
-        has_any_dag = False
-        avoided_all: List[str] = []
-        base_ts = int(time.time() * 1000) % 100000
-
-        for idx_s, spec in enumerate(specs):
-            title = str(spec.title or "").strip()
-            if not title:
-                continue
-
-            target_day = _normalize_day_label(spec.deadline_day, now_day)
-            sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None
-            if (target_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next "))) and int(
-                getattr(working_profile, "horizon_days", 7) or 7
-            ) < 14:
-                working_profile = working_profile.model_copy(update={"horizon_days": 14})
-
-            s_time = _normalize_hhmm(spec.start_time)
-            e_time = _normalize_hhmm(spec.end_time)
-            has_explicit_window = bool(s_time and e_time and _hhmm_to_min(e_time) > _hhmm_to_min(s_time))
-            dl_time = e_time if has_explicit_window else (_normalize_hhmm(spec.deadline_time, "23:59") or "23:59")
-
-            past_resp = past_time_checker(
-                intent="ADD_TASK",
-                title=title,
-                target_day=target_day,
-                deadline_time=dl_time,
-                start_time=s_time,
-                end_time=e_time,
-                has_explicit_window=has_explicit_window,
-                profile=working_profile,
-                now_day=now_day,
-                draft={
-                    "intent": "ADD_TASK",
-                    "title": title,
-                    "duration_min": int(spec.duration_min or 60),
-                    "category": str(spec.category or "ASSIGNMENT"),
-                },
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-            )
-            if past_resp is not None:
-                return past_resp
-
-            if has_explicit_window:
-                dur_min = max(15, round_up_to_15(_hhmm_to_min(e_time) - _hhmm_to_min(s_time)))
-                day_iso = _date_iso_for_weekday(working_profile, target_day)
-                start_after_iso = f"{day_iso}T{s_time}:00+07:00"
-                buf_mode = "NONE"
-                is_split = False
-            else:
-                dur_min = max(15, round_up_to_15(int(spec.duration_min or 60)))
-                start_after_iso = None
-                if sa_day_norm:
-                    sa_iso = _date_iso_for_weekday(working_profile, sa_day_norm)
-                    sa_t = _normalize_hhmm(spec.start_after_time, "08:00") or "08:00"
-                    start_after_iso = f"{sa_iso}T{sa_t}:00+07:00"
-                buf_mode = "COGNITIVE_LOAD"
-                is_split = bool(spec.is_splittable) if spec.is_splittable is not None else (dur_min > 180)
-
-            cat = str(spec.category or "ASSIGNMENT").upper()
-            if cat not in _VALID_CATEGORIES:
-                cat = "ASSIGNMENT"
-            pref_win = str(spec.preferred_window or "").upper()
-            if pref_win not in _VALID_WINDOWS:
-                pref_win = None
-            avoid_wins = [str(w).upper() for w in (spec.avoid_windows or []) if str(w).upper() in _VALID_WINDOWS]
-            if pref_win and pref_win in avoid_wins:
-                pref_win = "ANYTIME"
-            avoided_all.extend(w for w in avoid_wins if w not in avoided_all)
-
-            deps: List[str] = []
-            if spec.depends_on_task_id and any(t.get("task_id") == spec.depends_on_task_id for t in working_tasks):
-                deps = [str(spec.depends_on_task_id)]
-                has_any_dag = True
-
-            new_tid = f"T_CHAT_{base_ts}_{len(working_tasks) + 1}_{idx_s + 1}"
-            min_c = 45 if is_split else dur_min
-            max_c = 90 if is_split else max(180, dur_min)
-            task_obj = Task(
-                task_id=new_tid,
-                title=title,
-                duration_min=dur_min,
-                deadline_day=target_day,
-                deadline_time=dl_time,
-                priority=max(1, min(5, int(spec.priority or 3))),
-                category=cat,
-                cognitive_load=max(1, min(3, int(spec.cognitive_load or 2))),
-                is_splittable=is_split,
-                work_rhythm=None if is_split else "FLOW",
-                min_chunk_min=min_c,
-                max_chunk_min=max_c,
-                preferred_window=pref_win,
-                start_after=start_after_iso,
-                buffer_mode=buf_mode,
-                depends_on=deps,
-            )
-            enriched = enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
-            if avoid_wins:
-                enriched["avoid_windows"] = avoid_wins
-
-            if deps:
-                cycle = find_dependency_cycle(working_tasks + [enriched], new_tid, deps[0])
-                if cycle is not None:
-                    enriched["depends_on"] = []
-
-            working_tasks.append(enriched)
-            created_ids.append(new_tid)
-
-        if not created_ids:
-            return None
-
-        last_tid = created_ids[-1]
-        last_item = working_tasks[-1]
-        note_vi = plan.thinking_summary_vi or f"[Gemini {model_used}] Thêm {len(created_ids)} công việc mới vào lịch."
-        return finalize_fn(
-            intent="ADD_TASK",
-            profile=working_profile,
-            tasks_raw=working_tasks,
-            pinned_raw=pinned_raw,
-            completed_blocks=completed_blocks,
-            mutated_task_id=last_tid if len(created_ids) == 1 else None,
-            context_note_vi=note_vi,
-            reply_vi=plan.reply_vi or f"Đã thêm {len(created_ids)} công việc vào lịch của bạn.",
-            traced_task={
-                "task_id": last_tid,
-                "title": last_item.get("title"),
-                "trace_hash": last_item.get("trace_hash"),
-                "keyword_hashes": last_item.get("keyword_hashes"),
-            },
-            pattern_rules=[P10_RULE] if has_any_dag else None,
-            has_dag=has_any_dag,
-            avoided_windows=avoided_all or None,
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
-            extra_fields={"created_task_ids": created_ids} if len(created_ids) > 1 else None,
-        )
-
-    if action == "ADD_FIXED_EVENT" and plan.fixed_event_to_add is not None:
-        ev = plan.fixed_event_to_add
-        s_t = _normalize_hhmm(ev.start_time)
-        e_t = _normalize_hhmm(ev.end_time)
-        if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) <= _hhmm_to_min(s_t):
-            return _non_applied(
-                status="NEEDS_CLARIFICATION",
-                intent="ADD_RECURRING",
-                reply_vi=plan.reply_vi or "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?",
-                profile=profile,
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-                quick_chips=chips,
-                meta=meta,
-            )
-
-        raw_days = [str(d).strip() for d in (ev.day_of_week or []) if str(d).strip()]
-        if not raw_days or any(d.upper() == "ALL" for d in raw_days):
-            day_val: Any = "ALL"
-        else:
-            valid_days = [w for d in raw_days for w in WEEKDAYS if w.lower() == d.lower()]
-            valid_days = list(dict.fromkeys(valid_days))
-            if not valid_days or len(valid_days) == 7:
-                day_val = "ALL"
-            elif len(valid_days) == 1:
-                day_val = valid_days[0]
-            else:
-                day_val = valid_days
-
-        cat = str(ev.category or "ACADEMIC_CLASS").upper()
-        if cat not in _VALID_FIXED_CATEGORIES:
-            cat = "ACADEMIC_CLASS"
-        new_event = FixedEvent(
-            event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
-            title=ev.title.strip(),
-            day_of_week=day_val,
-            start_time=s_t,
-            end_time=e_t,
-            category=cat,
-        )
-        comm_updated = profile.model_dump(mode="json")
-        comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
-        new_prof = CommitmentsProfile.model_validate(comm_updated)
-        return finalize_fn(
-            intent="ADD_RECURRING",
-            profile=new_prof,
-            tasks_raw=tasks_raw,
-            pinned_raw=pinned_raw,
-            completed_blocks=completed_blocks,
-            mutated_task_id=None,
-            context_note_vi=plan.thinking_summary_vi or f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).",
-            reply_vi=plan.reply_vi or f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).",
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
-        )
-
-    if action == "UPDATE_TASK" and plan.task_update is not None:
-        upd = plan.task_update
-        target_idx = None
-        if upd.target_task_id:
-            target_idx = next((i for i, t in enumerate(tasks_raw) if t.get("task_id") == upd.target_task_id), None)
-        if target_idx is None:
-            hint = upd.target_title_hint or plan.reply_vi or ""
-            trace = resolve_target_task_from_prompt(hint, tasks_raw, last_task_id=last_task_id)
-            if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.50:
-                tid = trace["task_id"]
-                target_idx = next((i for i, t in enumerate(tasks_raw) if t.get("task_id") == tid), None)
-
-        if target_idx is None:
-            task_chips = [
-                {"label": f"📌 {t.get('title')}", "prompt": f"Sửa việc {t.get('title')}"}
-                for t in tasks_raw[:4]
-                if t.get("title")
-            ]
-            return _non_applied(
-                status="NEEDS_CLARIFICATION",
-                intent="MODIFY_HIDDEN",
-                reply_vi=plan.reply_vi or "Bạn muốn chỉnh công việc nào trên lịch? Chọn nhanh bên dưới nhé:",
-                profile=profile,
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-                quick_chips=chips or task_chips,
-                meta=meta,
-            )
-
-        updated = dict(tasks_raw[target_idx])
-        working_profile = profile
-        cand_day = _normalize_day_label(upd.new_deadline_day, now_day) if upd.new_deadline_day else str(updated.get("deadline_day") or now_day)
-        ns_t = _normalize_hhmm(upd.new_start_time)
-        ne_t = _normalize_hhmm(upd.new_end_time)
-        has_win = bool(ns_t and ne_t and _hhmm_to_min(ne_t) > _hhmm_to_min(ns_t))
-        cand_dl_time = ne_t if has_win else (_normalize_hhmm(upd.new_deadline_time) or str(updated.get("deadline_time") or "23:59"))
-
-        if cand_day.startswith("Next ") and int(getattr(working_profile, "horizon_days", 7) or 7) < 14:
-            working_profile = working_profile.model_copy(update={"horizon_days": 14})
-
-        if any(x is not None for x in (upd.new_deadline_day, upd.new_deadline_time, upd.new_start_time, upd.new_end_time)):
-            past_resp = past_time_checker(
-                intent="ADJUST_DEADLINE",
-                title=str(updated.get("title") or "công việc"),
-                target_day=cand_day,
-                deadline_time=cand_dl_time,
-                start_time=ns_t,
-                end_time=ne_t,
-                has_explicit_window=has_win,
-                profile=working_profile,
-                now_day=now_day,
-                draft={"intent": "ADJUST_DEADLINE", "target_task_id": updated.get("task_id")},
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-            )
-            if past_resp is not None:
-                return past_resp
-
-        if upd.new_title:
-            updated["title"] = upd.new_title.strip()
-        if upd.new_duration_min:
-            new_dur = max(15, round_up_to_15(int(upd.new_duration_min)))
-            updated["duration_min"] = new_dur
-            if not updated.get("is_splittable", True):
-                updated["min_chunk_min"] = new_dur
-                updated["max_chunk_min"] = max(180, new_dur)
-            if not has_win and upd.new_deadline_time is None and updated.get("start_after"):
-                sa_match = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})", str(updated.get("start_after") or ""))
-                cand_iso = _date_iso_for_weekday(working_profile, cand_day)
-                if sa_match and sa_match.group(1) == cand_iso:
-                    sa_min = int(sa_match.group(2)) * 60 + int(sa_match.group(3))
-                    cur_dl_min = _hhmm_to_min(_normalize_hhmm(updated.get("deadline_time"), "23:59") or "23:59")
-                    if updated.get("buffer_mode") == "NONE" or (cur_dl_min - sa_min) < new_dur:
-                        new_end_min = min(23 * 60 + 59, sa_min + new_dur)
-                        updated["deadline_time"] = f"{new_end_min // 60:02d}:{new_end_min % 60:02d}"
-                        updated["due"] = None
-        if upd.new_deadline_day:
-            updated["deadline_day"] = cand_day
-            updated["due"] = None
-        if upd.new_deadline_time or has_win:
-            updated["deadline_time"] = cand_dl_time
-            updated["due"] = None
-        if has_win:
-            day_iso = _date_iso_for_weekday(working_profile, cand_day)
-            updated["start_after"] = f"{day_iso}T{ns_t}:00+07:00"
-            updated["duration_min"] = max(15, round_up_to_15(_hhmm_to_min(ne_t) - _hhmm_to_min(ns_t)))
-            updated["buffer_mode"] = "NONE"
-            updated["is_splittable"] = False
-        if upd.new_priority:
-            updated["priority"] = max(1, min(5, int(upd.new_priority)))
-        if upd.new_cognitive_load:
-            updated["cognitive_load"] = max(1, min(3, int(upd.new_cognitive_load)))
-        if upd.new_is_splittable is not None:
-            updated["is_splittable"] = bool(upd.new_is_splittable)
-            if not updated["is_splittable"]:
-                dur_now = max(15, int(updated.get("duration_min") or 60))
-                updated["min_chunk_min"] = dur_now
-                updated["max_chunk_min"] = max(180, dur_now)
-        if upd.new_preferred_window and upd.new_preferred_window.upper() in _VALID_WINDOWS:
-            updated["preferred_window"] = upd.new_preferred_window.upper()
-        if upd.new_avoid_windows is not None:
-            updated["avoid_windows"] = [w.upper() for w in upd.new_avoid_windows if w.upper() in _VALID_WINDOWS]
-
-        tid = str(updated.get("task_id"))
-        updated = enrich_task_trace_metadata(updated)
-        new_tasks = list(tasks_raw)
-        new_tasks[target_idx] = updated
-        new_pins = [p for p in pinned_raw if p.get("task_id") != tid]
-
-        return finalize_fn(
-            intent="ADJUST_DEADLINE",
-            profile=working_profile,
-            tasks_raw=new_tasks,
-            pinned_raw=new_pins,
-            completed_blocks=completed_blocks,
-            mutated_task_id=tid,
-            context_note_vi=plan.thinking_summary_vi or f"Cập nhật công việc **{updated['title']}**.",
-            reply_vi=plan.reply_vi or f"Đã cập nhật **{updated['title']}** và sắp xếp lại lịch.",
-            traced_task={"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")},
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
-        )
-
-    if action == "DELETE_ITEM" and plan.delete_target is not None:
-        dt = plan.delete_target
-        if dt.target_type == "ALL_TASKS":
-            return finalize_fn(
-                intent="DELETE_ITEM",
-                profile=profile,
-                tasks_raw=[],
-                pinned_raw=[],
-                completed_blocks=completed_blocks,
-                mutated_task_id=None,
-                context_note_vi="Xóa toàn bộ công việc theo yêu cầu.",
-                reply_vi=plan.reply_vi or "Đã xóa toàn bộ công việc khỏi lịch (giữ nguyên lịch cố định).",
-                parser_engine_used=model_used,
-                parse_ms=parse_ms,
-            )
-
-        hint_folded = _strip_accents(str(dt.target_title_hint or "")).lower()
-        if dt.target_type == "FIXED_EVENT":
-            events = list(profile.fixed_events or [])
-            rem_ev = None
-            kept_ev = []
-            for ev in events:
-                if rem_ev is None and (
-                    (dt.target_id and ev.event_id == dt.target_id)
-                    or (hint_folded and hint_folded in _strip_accents(ev.title).lower())
-                ):
-                    rem_ev = ev
-                    continue
-                kept_ev.append(ev)
-            if rem_ev is None:
-                return _non_applied(
-                    status="NEEDS_CLARIFICATION",
-                    intent="DELETE_ITEM",
-                    reply_vi=plan.reply_vi or "Mình chưa tìm thấy lịch cố định nào khớp tên bạn nêu để xóa.",
-                    profile=profile,
-                    tasks_raw=tasks_raw,
-                    pinned_raw=pinned_raw,
-                    t0=t0,
-                    quick_chips=chips,
-                    meta=meta,
-                )
-            comm_up = profile.model_dump(mode="json")
-            comm_up["fixed_events"] = [e.model_dump(mode="json") for e in kept_ev]
-            return finalize_fn(
-                intent="DELETE_ITEM",
-                profile=CommitmentsProfile.model_validate(comm_up),
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                completed_blocks=completed_blocks,
-                mutated_task_id=None,
-                context_note_vi=f"Xóa lịch cố định **{rem_ev.title}**.",
-                reply_vi=plan.reply_vi or f"Đã xóa lịch cố định **{rem_ev.title}**.",
-                parser_engine_used=model_used,
-                parse_ms=parse_ms,
-            )
-
-        if dt.target_type == "HABIT":
-            habits = list(profile.personal_habits or [])
-            rem_h = None
-            kept_h = []
-            for h in habits:
-                if rem_h is None and (
-                    (dt.target_id and h.habit_id == dt.target_id)
-                    or (hint_folded and hint_folded in _strip_accents(h.name).lower())
-                ):
-                    rem_h = h
-                    continue
-                kept_h.append(h)
-            if rem_h is None:
-                return _non_applied(
-                    status="NEEDS_CLARIFICATION",
-                    intent="DELETE_ITEM",
-                    reply_vi=plan.reply_vi or "Mình chưa thấy thói quen nào khớp để xóa.",
-                    profile=profile,
-                    tasks_raw=tasks_raw,
-                    pinned_raw=pinned_raw,
-                    t0=t0,
-                    quick_chips=chips,
-                    meta=meta,
-                )
-            comm_up = profile.model_dump(mode="json")
-            comm_up["personal_habits"] = [h.model_dump(mode="json") for h in kept_h]
-            return finalize_fn(
-                intent="DELETE_ITEM",
-                profile=CommitmentsProfile.model_validate(comm_up),
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                completed_blocks=completed_blocks,
-                mutated_task_id=None,
-                context_note_vi=f"Gỡ thói quen **{rem_h.name}**.",
-                reply_vi=plan.reply_vi or f"Đã xóa thói quen **{rem_h.name}**.",
-                parser_engine_used=model_used,
-                parse_ms=parse_ms,
-            )
-
-        # TASK deletion
-        target_tid = dt.target_id if any(t.get("task_id") == dt.target_id for t in tasks_raw) else None
-        if not target_tid and hint_folded:
-            tr = resolve_target_task_from_prompt(dt.target_title_hint or "", tasks_raw, last_task_id=last_task_id)
-            if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
-                target_tid = tr.get("task_id")
-        if not target_tid:
-            return _non_applied(
-                status="NEEDS_CLARIFICATION",
-                intent="DELETE_ITEM",
-                reply_vi=plan.reply_vi or "Bạn muốn xóa công việc nào trên lịch?",
-                profile=profile,
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-                quick_chips=chips,
-                meta=meta,
-            )
-        removed_title = next((t.get("title") for t in tasks_raw if t.get("task_id") == target_tid), target_tid)
-        kept_tasks: List[Dict[str, Any]] = []
-        for t in tasks_raw:
-            if t.get("task_id") == target_tid:
-                continue
-            item = dict(t)
-            if item.get("depends_on"):
-                item["depends_on"] = [d for d in item["depends_on"] if d != target_tid]
-            kept_tasks.append(item)
-        kept_pins = [p for p in pinned_raw if p.get("task_id") != target_tid]
-        return finalize_fn(
-            intent="DELETE_ITEM",
-            profile=profile,
-            tasks_raw=kept_tasks,
-            pinned_raw=kept_pins,
-            completed_blocks=completed_blocks,
-            mutated_task_id=None,
-            context_note_vi=f"Đã xóa **{removed_title}** và dọn phụ thuộc DAG.",
-            reply_vi=plan.reply_vi or f"Đã xóa **{removed_title}** khỏi lịch của bạn.",
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
-        )
-
-    if action == "COMPLETE_TASK" and plan.complete_target is not None:
-        ct = plan.complete_target
-        target_task = next((t for t in tasks_raw if ct.target_task_id and t.get("task_id") == ct.target_task_id), None)
-        if target_task is None and ct.target_title_hint:
-            tr = resolve_target_task_from_prompt(ct.target_title_hint, tasks_raw, last_task_id=last_task_id)
-            if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
-                target_task = dict(tr.get("task") or {})
-        if target_task is None:
-            return _non_applied(
-                status="NEEDS_CLARIFICATION",
-                intent="COMPLETE_TASK",
-                reply_vi=plan.reply_vi or "Bạn vừa hoàn thành công việc nào để mình đánh dấu nhé?",
-                profile=profile,
-                tasks_raw=tasks_raw,
-                pinned_raw=pinned_raw,
-                t0=t0,
-                quick_chips=chips,
-                meta=meta,
-            )
-
-        tid = str(target_task["task_id"])
-        est_min = int(target_task.get("duration_min") or 60)
-        act_min = int(ct.actual_min) if ct.actual_min else est_min
-        log_entry = None
-        if payload.get("record_completion", True):
-            try:
-                log_entry = append_completion_log(
-                    task_id=tid,
-                    category=str(target_task.get("category") or "OTHER"),
-                    estimated_duration_min=est_min,
-                    actual_duration_min=act_min,
-                    workspace_id=workspace_id,
-                )
-            except Exception:
-                log_entry = None
-
-        kept_tasks: List[Dict[str, Any]] = []
-        for t in tasks_raw:
-            if t.get("task_id") == tid:
-                continue
-            item = dict(t)
-            if item.get("depends_on"):
-                item["depends_on"] = [d for d in item["depends_on"] if d != tid]
-            kept_tasks.append(item)
-        kept_pins = [p for p in pinned_raw if p.get("task_id") != tid]
-        return finalize_fn(
-            intent="COMPLETE_TASK",
-            profile=profile,
-            tasks_raw=kept_tasks,
-            pinned_raw=kept_pins,
-            completed_blocks=completed_blocks,
-            mutated_task_id=None,
-            context_note_vi=f"Đánh dấu hoàn thành **{target_task.get('title')}** (`{act_min}p`).",
-            reply_vi=plan.reply_vi or f"🎉 Đã ghi nhận hoàn thành **{target_task.get('title')}**!",
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
-            extra_fields={"completion_log": log_entry},
-        )
-
     if action == "REPORT_DISRUPTION" and plan.disruption is not None and disruption_handler is not None:
         dis = plan.disruption
         s_t = _normalize_hhmm(dis.start_time)
         e_t = _normalize_hhmm(dis.end_time)
-        day_norm = _normalize_day_label(dis.day_of_week, now_day).replace("Next ", "")
-        if s_t and e_t and _hhmm_to_min(e_t) > _hhmm_to_min(s_t):
+        day_norm = _normalize_day_label(dis.day_of_week, now_day)
+        if not s_t or not e_t or _hhmm_to_min(e_t) <= _hhmm_to_min(s_t):
             day_vi = _WEEKDAY_VI_MAP.get(day_norm, day_norm)
-            delegated = dict(payload)
-            delegated["workspace_id"] = workspace_id
-            delegated["prompt"] = f"{day_vi} từ {s_t} đến {e_t} {dis.title} đột xuất"
-            delegated["commitments"] = profile.model_dump(mode="json")
-            delegated["tasks"] = tasks_raw
-            return disruption_handler(delegated)
-
-    if action == "UPDATE_PROFILE" and plan.profile_update is not None:
-        pu = plan.profile_update
-        comm = profile.model_dump(mode="json")
-        s_start = _normalize_hhmm(pu.sleep_start) or comm["sleep_schedule"]["daily_start_time"]
-        s_end = _normalize_hhmm(pu.sleep_end) or comm["sleep_schedule"]["daily_end_time"]
-        diff_min = (_hhmm_to_min(s_end) - _hhmm_to_min(s_start)) % 1440 or 1440
-        if diff_min < 360:
+            eff_h = 14 if day_norm.startswith("Next ") else max(7, int(getattr(profile, "horizon_days", 7) or 7))
+            gm, _, now_slot = _build_grid_with_pins(profile, pinned_raw, horizon_days=eff_h)
+            try:
+                d_idx = parse_day_to_index(day_norm)
+            except Exception:
+                d_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
+            sug_chips = chips or find_free_slot_chips(gm, now_slot, [d_idx], 60, max_chips=3)
             return _non_applied(
                 status="NEEDS_CLARIFICATION",
-                intent="UPDATE_PROFILE_HABIT",
+                intent="DISRUPTION_REPAIR",
                 reply_vi=(
-                    f"⚠️ Giờ ngủ {s_start}–{s_end} chỉ có {diff_min / 60:.1f} tiếng — "
-                    "hệ thống bảo vệ sức khỏe yêu cầu tối thiểu 6 tiếng (360 phút) mỗi đêm."
+                    plan.reply_vi
+                    or f"Mình đã ghi nhận sự kiện đột xuất **{dis.title}** vào **{day_vi}**. Bạn bị bận từ mấy giờ đến mấy giờ?"
                 ),
                 profile=profile,
                 tasks_raw=tasks_raw,
                 pinned_raw=pinned_raw,
                 t0=t0,
+                pending_draft={
+                    "intent": "DISRUPTION_REPAIR",
+                    "title": str(dis.title or "Sự kiện bận đột xuất").strip(),
+                    "day_of_week": day_norm if dis.day_of_week else None,
+                    "start_time": s_t,
+                    "end_time": e_t,
+                },
+                missing_fields=["time_range"],
+                quick_chips=sug_chips,
                 meta=meta,
             )
-        comm["sleep_schedule"] = SleepSchedule(
-            daily_start_time=s_start,
-            daily_end_time=s_end,
-            is_hard_lock=True,
-        ).model_dump(mode="json")
 
-        if pu.focus_preference and pu.focus_preference.upper() in _VALID_FOCUS:
-            comm["focus_preference"] = pu.focus_preference.upper()
-        if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
-            comm["estimate_habit"] = pu.estimate_habit.upper()
+        prof_for_dis = (
+            profile.model_copy(update={"horizon_days": 14})
+            if day_norm.startswith("Next ") and int(getattr(profile, "horizon_days", 7) or 7) < 14
+            else profile
+        )
+        day_vi = _WEEKDAY_VI_MAP.get(day_norm, day_norm)
+        delegated = dict(payload)
+        delegated["workspace_id"] = workspace_id
+        delegated["prompt"] = f"{day_vi} từ {s_t} đến {e_t} {dis.title} đột xuất"
+        delegated["commitments"] = prof_for_dis.model_dump(mode="json")
+        delegated["tasks"] = tasks_raw
+        return disruption_handler(delegated)
 
-        habits_list = list(comm.get("personal_habits") or [])
-        if pu.remove_habit_name:
-            rem_norm = _strip_accents(pu.remove_habit_name).lower()
-            habits_list = [h for h in habits_list if rem_norm not in _strip_accents(h.get("name", "")).lower()]
-        if pu.add_habit_name:
-            win = str(pu.add_habit_window or "ANYTIME").upper()
-            if win not in _VALID_WINDOWS:
-                win = "ANYTIME"
-            new_h = PersonalHabit(
-                habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
-                name=pu.add_habit_name.strip(),
-                preferred_window=win,
-                frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
-                duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
-                category="HABIT",
-                cognitive_load=1,
-            ).model_dump(mode="json")
-            habits_list.append(new_h)
-        comm["personal_habits"] = habits_list
-        new_prof = CommitmentsProfile.model_validate(comm)
-        return finalize_fn(
-            intent="UPDATE_PROFILE_HABIT",
-            profile=new_prof,
+    if action == "ADAPT_NEXT_WEEK":
+        ctx = ChatTurnContext(
+            prompt=raw_prompt or "cập nhật thói quen cho tuần sau",
+            profile=profile,
             tasks_raw=tasks_raw,
             pinned_raw=pinned_raw,
             completed_blocks=completed_blocks,
-            mutated_task_id=None,
-            context_note_vi=plan.thinking_summary_vi or "Cập nhật giờ ngủ / nhịp sinh học / thói quen cá nhân.",
-            reply_vi=plan.reply_vi or "Đã cập nhật hồ sơ cá nhân và sắp xếp lại lịch theo nhịp sinh học mới.",
-            parser_engine_used=model_used,
-            parse_ms=parse_ms,
+            algorithm=algorithm,
+            workspace_id=workspace_id,
+            auto_save=auto_save,
+            now_day=now_day,
+            t0=t0,
+            last_task_id=last_task_id,
+            pending_draft=pending_draft,
+            payload=payload,
+            saved_state={},
         )
+        return handle_adapt_next_week(ctx, finalize_fn, adapt_handler)
 
-    return None
+    mutating_actions = {
+        "ADD_TASKS",
+        "ADD_FIXED_EVENT",
+        "UPDATE_TASK",
+        "DELETE_ITEM",
+        "COMPLETE_TASK",
+        "LINK_DEPENDENCY",
+        "UPDATE_PROFILE",
+    }
+    if action not in mutating_actions:
+        return None
+
+    extra_list = [a for a in (plan.additional_actions or []) if a in mutating_actions and a != action][:2]
+    ordered_actions = sorted([action] + extra_list, key=lambda a: _ACTION_EXEC_ORDER.get(a, 99))
+
+    # Execute on deep copies for atomic rollback guarantee (Chốt 8)
+    work_profile = profile.model_copy(deep=True)
+    work_tasks = [copy.deepcopy(t) for t in tasks_raw]
+    work_pins = [dict(p) for p in pinned_raw]
+    work_completed = dict(completed_blocks)
+
+    mutated_tid: Optional[str] = None
+    created_ids: List[str] = []
+    traced_task: Optional[Dict[str, Any]] = None
+    pattern_rules: List[Dict[str, str]] = []
+    has_any_dag = False
+    avoided_all: List[str] = []
+    extra_fields: Dict[str, Any] = {}
+    notes_vi: List[str] = []
+    pending_completion_logs: List[Dict[str, Any]] = []
+    primary_intent = {
+        "ADD_TASKS": "ADD_TASK",
+        "ADD_FIXED_EVENT": "ADD_RECURRING",
+        "UPDATE_TASK": "ADJUST_DEADLINE",
+        "DELETE_ITEM": "DELETE_ITEM",
+        "COMPLETE_TASK": "COMPLETE_TASK",
+        "LINK_DEPENDENCY": "LINK_DEPENDENCY",
+        "UPDATE_PROFILE": "UPDATE_PROFILE_HABIT",
+    }.get(action, "ADD_TASK")
+    default_replies: List[str] = []
+
+    def _rollback(err_resp: Dict[str, Any]) -> Dict[str, Any]:
+        err_resp["updated_commitments"] = profile.model_dump(mode="json")
+        err_resp["updated_tasks"] = tasks_raw
+        err_resp["updated_pinned_blocks"] = pinned_raw
+        return err_resp
+
+    for act in ordered_actions:
+        if act == "DELETE_ITEM":
+            dt = plan.delete_target
+            if dt is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="DELETE_ITEM",
+                        reply_vi=plan.reply_vi or "Bạn muốn xóa công việc hay lịch nào?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            if dt.target_type == "ALL_TASKS":
+                work_tasks = []
+                work_pins = []
+                notes_vi.append("Xóa toàn bộ công việc theo yêu cầu.")
+                default_replies.append("Đã xóa toàn bộ công việc khỏi lịch (giữ nguyên lịch cố định).")
+                continue
+
+            hint_folded = _strip_accents(str(dt.target_title_hint or "")).lower()
+            if dt.target_type == "FIXED_EVENT":
+                events = list(work_profile.fixed_events or [])
+                rem_ev = None
+                kept_ev = []
+                for ev in events:
+                    if rem_ev is None and (
+                        (dt.target_id and ev.event_id == dt.target_id)
+                        or (hint_folded and hint_folded in _strip_accents(ev.title).lower())
+                    ):
+                        rem_ev = ev
+                        continue
+                    kept_ev.append(ev)
+                if rem_ev is None:
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="DELETE_ITEM",
+                            reply_vi=plan.reply_vi or "Mình chưa tìm thấy lịch cố định nào khớp tên bạn nêu để xóa.",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            quick_chips=chips,
+                            meta=meta,
+                        )
+                    )
+                comm_up = work_profile.model_dump(mode="json")
+                comm_up["fixed_events"] = [e.model_dump(mode="json") for e in kept_ev]
+                work_profile = CommitmentsProfile.model_validate(comm_up)
+                notes_vi.append(f"Xóa lịch cố định **{rem_ev.title}**.")
+                default_replies.append(f"Đã xóa lịch cố định **{rem_ev.title}**.")
+                continue
+
+            if dt.target_type == "HABIT":
+                habits = list(work_profile.personal_habits or [])
+                rem_h = None
+                kept_h = []
+                for h in habits:
+                    if rem_h is None and (
+                        (dt.target_id and h.habit_id == dt.target_id)
+                        or (hint_folded and hint_folded in _strip_accents(h.name).lower())
+                    ):
+                        rem_h = h
+                        continue
+                    kept_h.append(h)
+                if rem_h is None:
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="DELETE_ITEM",
+                            reply_vi=plan.reply_vi or "Mình chưa thấy thói quen nào khớp để xóa.",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            quick_chips=chips,
+                            meta=meta,
+                        )
+                    )
+                comm_up = work_profile.model_dump(mode="json")
+                comm_up["personal_habits"] = [h.model_dump(mode="json") for h in kept_h]
+                work_profile = CommitmentsProfile.model_validate(comm_up)
+                notes_vi.append(f"Gỡ thói quen **{rem_h.name}**.")
+                default_replies.append(f"Đã xóa thói quen **{rem_h.name}**.")
+                continue
+
+            # TASK deletion
+            target_tid = dt.target_id if any(t.get("task_id") == dt.target_id for t in work_tasks) else None
+            if not target_tid and hint_folded:
+                tr = resolve_target_task_from_prompt(dt.target_title_hint or "", work_tasks, last_task_id=last_task_id)
+                if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
+                    target_tid = tr.get("task_id")
+            if not target_tid:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="DELETE_ITEM",
+                        reply_vi=plan.reply_vi or "Bạn muốn xóa công việc nào trên lịch?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            removed_title = next((t.get("title") for t in work_tasks if t.get("task_id") == target_tid), target_tid)
+            kept_tasks: List[Dict[str, Any]] = []
+            for t in work_tasks:
+                if t.get("task_id") == target_tid:
+                    continue
+                item = dict(t)
+                if item.get("depends_on"):
+                    item["depends_on"] = [d for d in item["depends_on"] if d != target_tid]
+                kept_tasks.append(item)
+            work_tasks = kept_tasks
+            work_pins = [p for p in work_pins if p.get("task_id") != target_tid]
+            notes_vi.append(f"Đã xóa **{removed_title}** và dọn phụ thuộc DAG.")
+            default_replies.append(f"Đã xóa **{removed_title}** khỏi lịch của bạn.")
+
+        elif act == "COMPLETE_TASK":
+            ct = plan.complete_target
+            if ct is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="COMPLETE_TASK",
+                        reply_vi=plan.reply_vi or "Bạn vừa hoàn thành công việc nào?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            target_task = next((t for t in work_tasks if ct.target_task_id and t.get("task_id") == ct.target_task_id), None)
+            if target_task is None and ct.target_title_hint:
+                tr = resolve_target_task_from_prompt(ct.target_title_hint, work_tasks, last_task_id=last_task_id)
+                if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
+                    target_task = dict(tr.get("task") or {})
+            if target_task is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="COMPLETE_TASK",
+                        reply_vi=plan.reply_vi or "Bạn vừa hoàn thành công việc nào để mình đánh dấu nhé?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            tid = str(target_task["task_id"])
+            est_min = int(target_task.get("duration_min") or 60)
+            act_min = int(ct.actual_min) if ct.actual_min else est_min
+            if payload.get("record_completion", True):
+                pending_completion_logs.append(
+                    {
+                        "task_id": tid,
+                        "category": str(target_task.get("category") or "OTHER"),
+                        "estimated_duration_min": est_min,
+                        "actual_duration_min": act_min,
+                        "workspace_id": workspace_id,
+                    }
+                )
+            kept_tasks = []
+            for t in work_tasks:
+                if t.get("task_id") == tid:
+                    continue
+                item = dict(t)
+                if item.get("depends_on"):
+                    item["depends_on"] = [d for d in item["depends_on"] if d != tid]
+                kept_tasks.append(item)
+            work_tasks = kept_tasks
+            work_pins = [p for p in work_pins if p.get("task_id") != tid]
+            notes_vi.append(f"Đánh dấu hoàn thành **{target_task.get('title')}** (`{act_min}p`).")
+            default_replies.append(f"🎉 Đã ghi nhận hoàn thành **{target_task.get('title')}**!")
+
+        elif act == "UPDATE_TASK":
+            upd = plan.task_update
+            if upd is None:
+                return None
+            target_idx = None
+            if upd.target_task_id:
+                target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == upd.target_task_id), None)
+            if target_idx is None:
+                hint = upd.target_title_hint or plan.reply_vi or ""
+                trace = resolve_target_task_from_prompt(hint, work_tasks, last_task_id=last_task_id)
+                if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.50:
+                    tid_match = trace["task_id"]
+                    target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
+
+            if target_idx is None:
+                task_chips = [
+                    {"label": f"📌 {t.get('title')}", "prompt": f"Sửa việc {t.get('title')}"}
+                    for t in work_tasks[:4]
+                    if t.get("title")
+                ]
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="MODIFY_HIDDEN",
+                        reply_vi=plan.reply_vi or "Bạn muốn chỉnh công việc nào trên lịch? Chọn nhanh bên dưới nhé:",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        pending_draft={
+                            "intent": "LLM_FOLLOWUP",
+                            "action": "UPDATE_TASK",
+                            "pending_task_update": upd.model_dump(exclude_none=True),
+                        },
+                        missing_fields=["target_task"],
+                        quick_chips=chips or task_chips,
+                        meta=meta,
+                    )
+                )
+
+            updated = dict(work_tasks[target_idx])
+            cand_day = _normalize_day_label(upd.new_deadline_day, now_day) if upd.new_deadline_day else str(updated.get("deadline_day") or now_day)
+            raw_ns, raw_ne = _strip_hallucinated_explicit_times(
+                raw_prompt,
+                _normalize_hhmm(upd.new_start_time),
+                _normalize_hhmm(upd.new_end_time),
+                pending_draft,
+            )
+            has_win = bool(raw_ns and raw_ne and _hhmm_to_min(raw_ne) > _hhmm_to_min(raw_ns))
+            cand_dl_time = raw_ne if has_win else (_normalize_hhmm(upd.new_deadline_time) or str(updated.get("deadline_time") or "23:59"))
+
+            sa_day_norm = _normalize_day_label(upd.new_start_after_day, now_day) if upd.new_start_after_day else None
+            if (cand_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next "))) and int(
+                getattr(work_profile, "horizon_days", 7) or 7
+            ) < 14:
+                work_profile = work_profile.model_copy(update={"horizon_days": 14})
+
+            if any(
+                x is not None
+                for x in (upd.new_deadline_day, upd.new_deadline_time, raw_ns, raw_ne)
+            ):
+                past_resp = past_time_checker(
+                    intent="ADJUST_DEADLINE",
+                    title=str(updated.get("title") or "công việc"),
+                    target_day=cand_day,
+                    deadline_time=cand_dl_time,
+                    start_time=raw_ns,
+                    end_time=raw_ne,
+                    has_explicit_window=has_win,
+                    profile=work_profile,
+                    now_day=now_day,
+                    draft={"intent": "ADJUST_DEADLINE", "target_task_id": updated.get("task_id")},
+                    tasks_raw=tasks_raw,
+                    pinned_raw=pinned_raw,
+                    t0=t0,
+                )
+                if past_resp is not None:
+                    return _rollback(past_resp)
+
+            tid = str(updated.get("task_id"))
+            if has_win and raw_ns and raw_ne:
+                dur_win = max(15, round_up_to_15(_hhmm_to_min(raw_ne) - _hhmm_to_min(raw_ns)))
+                overlap_resp = validate_fixed_interval_against_definition(
+                    title=str(upd.new_title or updated.get("title") or "công việc"),
+                    days_to_check=[cand_day],
+                    start_time=raw_ns,
+                    end_time=raw_ne,
+                    duration_min=dur_win,
+                    profile=work_profile,
+                    pinned_raw=work_pins,
+                    now_day=now_day,
+                    intent="ADJUST_DEADLINE",
+                    t0=t0,
+                    meta=meta,
+                    exclude_task_id=tid,
+                    pending_draft={
+                        "intent": "LLM_FOLLOWUP",
+                        "action": "UPDATE_TASK",
+                        "pending_task_update": upd.model_dump(exclude_none=True),
+                    },
+                    prompt_prefix=f"Chuyển việc {updated.get('title')} sang ",
+                )
+                if overlap_resp is not None:
+                    return _rollback(overlap_resp)
+
+            if upd.clear_time_lock:
+                updated["start_after"] = None
+                updated["buffer_mode"] = "COGNITIVE_LOAD"
+                updated["due"] = None
+                if not has_win and upd.new_deadline_time is None:
+                    updated["deadline_time"] = "23:59"
+                    cand_dl_time = "23:59"
+
+            if upd.new_title:
+                updated["title"] = upd.new_title.strip()
+            if upd.new_duration_min:
+                new_dur = max(15, round_up_to_15(int(upd.new_duration_min)))
+                updated["duration_min"] = new_dur
+                if not updated.get("is_splittable", True):
+                    updated["min_chunk_min"] = new_dur
+                    updated["max_chunk_min"] = max(180, new_dur)
+                if not has_win and upd.new_deadline_time is None and updated.get("start_after"):
+                    sa_match = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})", str(updated.get("start_after") or ""))
+                    cand_iso = _date_iso_for_weekday(work_profile, cand_day)
+                    if sa_match and sa_match.group(1) == cand_iso:
+                        sa_min = int(sa_match.group(2)) * 60 + int(sa_match.group(3))
+                        sa_hhmm_auto = f"{int(sa_match.group(2)):02d}:{int(sa_match.group(3)):02d}"
+                        cur_dl_min = _hhmm_to_min(_normalize_hhmm(updated.get("deadline_time"), "23:59") or "23:59")
+                        if updated.get("buffer_mode") == "NONE" or (cur_dl_min - sa_min) < new_dur:
+                            new_end_min = min(23 * 60 + 59, sa_min + new_dur)
+                            new_end_hhmm = f"{new_end_min // 60:02d}:{new_end_min % 60:02d}"
+                            if updated.get("buffer_mode") == "NONE":
+                                ext_overlap = validate_fixed_interval_against_definition(
+                                    title=str(updated.get("title") or "công việc"),
+                                    days_to_check=[cand_day],
+                                    start_time=sa_hhmm_auto,
+                                    end_time=new_end_hhmm,
+                                    duration_min=new_dur,
+                                    profile=work_profile,
+                                    pinned_raw=work_pins,
+                                    now_day=now_day,
+                                    intent="ADJUST_DEADLINE",
+                                    t0=t0,
+                                    meta=meta,
+                                    exclude_task_id=tid,
+                                    pending_draft={
+                                        "intent": "LLM_FOLLOWUP",
+                                        "action": "UPDATE_TASK",
+                                        "pending_task_update": upd.model_dump(exclude_none=True),
+                                    },
+                                    prompt_prefix=f"Chuyển việc {updated.get('title')} sang ",
+                                )
+                                if ext_overlap is not None:
+                                    return _rollback(ext_overlap)
+                            updated["deadline_time"] = new_end_hhmm
+                            cand_dl_time = updated["deadline_time"]
+                            updated["due"] = None
+            if upd.new_deadline_day:
+                updated["deadline_day"] = cand_day
+                updated["due"] = None
+            if upd.new_deadline_time or has_win:
+                updated["deadline_time"] = cand_dl_time
+                updated["due"] = None
+            if has_win and raw_ns and raw_ne:
+                day_iso = _date_iso_for_weekday(work_profile, cand_day)
+                updated["start_after"] = f"{day_iso}T{raw_ns}:00+07:00"
+                updated["duration_min"] = max(15, round_up_to_15(_hhmm_to_min(raw_ne) - _hhmm_to_min(raw_ns)))
+                updated["buffer_mode"] = "NONE"
+                updated["is_splittable"] = False
+            elif not upd.clear_time_lock and (sa_day_norm or upd.new_start_after_time):
+                eff_sa_day = sa_day_norm or cand_day
+                sa_iso = _date_iso_for_weekday(work_profile, eff_sa_day)
+                sa_t = _normalize_hhmm(upd.new_start_after_time, "08:00") or "08:00"
+                updated["start_after"] = f"{sa_iso}T{sa_t}:00+07:00"
+
+            h4_resp = _check_h4_window_feasibility(
+                title=str(updated.get("title") or "công việc"),
+                start_after_iso=updated.get("start_after"),
+                target_day=str(updated.get("deadline_day") or cand_day),
+                dl_time=str(updated.get("deadline_time") or "23:59"),
+                dur_min=int(updated.get("duration_min") or 60),
+                profile=work_profile,
+                tasks_raw=tasks_raw,
+                pinned_raw=pinned_raw,
+                t0=t0,
+                meta=meta,
+                intent="ADJUST_DEADLINE",
+            )
+            if h4_resp is not None:
+                return _rollback(h4_resp)
+
+            if upd.new_priority:
+                updated["priority"] = max(1, min(5, int(upd.new_priority)))
+            if upd.new_cognitive_load:
+                updated["cognitive_load"] = max(1, min(3, int(upd.new_cognitive_load)))
+            if upd.new_is_splittable is not None:
+                updated["is_splittable"] = bool(upd.new_is_splittable)
+                if not updated["is_splittable"]:
+                    dur_now = max(15, int(updated.get("duration_min") or 60))
+                    updated["min_chunk_min"] = dur_now
+                    updated["max_chunk_min"] = max(180, dur_now)
+            if upd.new_preferred_window and upd.new_preferred_window.upper() in _VALID_WINDOWS:
+                updated["preferred_window"] = upd.new_preferred_window.upper()
+            if upd.new_avoid_windows is not None:
+                updated["avoid_windows"] = [w.upper() for w in upd.new_avoid_windows if w.upper() in _VALID_WINDOWS]
+                if not has_win and updated["avoid_windows"]:
+                    tgt_day_up = str(updated.get("deadline_day") or cand_day)
+                    eff_sa_day_up = sa_day_norm
+                    eff_sa_time_up = _normalize_hhmm(upd.new_start_after_time)
+                    if not eff_sa_day_up and updated.get("start_after"):
+                        sa_m = re.match(
+                            r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})",
+                            str(updated.get("start_after") or ""),
+                        )
+                        if sa_m and sa_m.group(1) == _date_iso_for_weekday(work_profile, tgt_day_up):
+                            eff_sa_day_up = tgt_day_up
+                            eff_sa_time_up = eff_sa_time_up or f"{int(sa_m.group(2)):02d}:{int(sa_m.group(3)):02d}"
+                    pw_up, sa_d_up, dl_up, sa_t_up = apply_avoid_windows_safely(
+                        avoid_wins=updated["avoid_windows"],
+                        pref_win=updated.get("preferred_window"),
+                        target_day=tgt_day_up,
+                        sa_day_norm=eff_sa_day_up,
+                        sa_time=eff_sa_time_up,
+                        dl_time=str(updated.get("deadline_time") or "23:59"),
+                        duration_min=int(updated.get("duration_min") or 60),
+                        cognitive_load=int(updated.get("cognitive_load") or 2),
+                        profile=work_profile,
+                        pinned_raw=work_pins,
+                        now_day=now_day,
+                    )
+                    prev_dl_time = str(updated.get("deadline_time") or "23:59")
+                    updated["preferred_window"] = pw_up
+                    updated["deadline_time"] = dl_up
+                    if dl_up != prev_dl_time:
+                        updated["due"] = None
+                    if sa_d_up and sa_t_up:
+                        updated["start_after"] = f"{_date_iso_for_weekday(work_profile, sa_d_up)}T{sa_t_up}:00+07:00"
+                avoided_all.extend(w for w in updated["avoid_windows"] if w not in avoided_all)
+
+            updated = enrich_task_trace_metadata(updated)
+            work_tasks[target_idx] = updated
+            work_pins = [p for p in work_pins if p.get("task_id") != tid]
+            mutated_tid = tid
+            traced_task = {"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")}
+            notes_vi.append(f"Cập nhật công việc **{updated['title']}**.")
+            default_replies.append(f"Đã cập nhật **{updated['title']}** và sắp xếp lại lịch.")
+
+        elif act == "ADD_FIXED_EVENT":
+            ev = plan.fixed_event_to_add
+            if ev is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or "Bạn cho mình biết tên và khung giờ của lịch lặp lại này nhé?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            s_t = _normalize_hhmm(ev.start_time)
+            e_t = _normalize_hhmm(ev.end_time)
+            if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+
+            raw_days = [str(d).strip() for d in (ev.day_of_week or []) if str(d).strip()]
+            if not raw_days or any(d.upper() == "ALL" for d in raw_days):
+                day_val: Any = "ALL"
+                days_to_check = list(WEEKDAYS)
+            else:
+                valid_days = [w for d in raw_days for w in WEEKDAYS if w.lower() == d.lower()]
+                valid_days = list(dict.fromkeys(valid_days))
+                if not valid_days or len(valid_days) == 7:
+                    day_val = "ALL"
+                    days_to_check = list(WEEKDAYS)
+                elif len(valid_days) == 1:
+                    day_val = valid_days[0]
+                    days_to_check = [valid_days[0]]
+                else:
+                    day_val = valid_days
+                    days_to_check = list(valid_days)
+
+            span_ev = (_hhmm_to_min(e_t) - _hhmm_to_min(s_t)) % 1440
+            dur_ev = max(15, round_up_to_15(span_ev or 60))
+            overlap_resp = validate_fixed_interval_against_definition(
+                title=ev.title.strip(),
+                days_to_check=days_to_check,
+                start_time=s_t,
+                end_time=e_t,
+                duration_min=dur_ev,
+                profile=work_profile,
+                pinned_raw=work_pins,
+                now_day=now_day,
+                intent="ADD_RECURRING",
+                t0=t0,
+                meta=meta,
+                prompt_prefix=f"Lịch lặp {ev.title.strip()} hằng tuần ",
+            )
+            if overlap_resp is not None:
+                return _rollback(overlap_resp)
+
+            if _hhmm_to_min(e_t) < _hhmm_to_min(s_t):
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or "Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+
+            cat = str(ev.category or "ACADEMIC_CLASS").upper()
+            if cat not in _VALID_FIXED_CATEGORIES:
+                cat = "ACADEMIC_CLASS"
+            new_event = FixedEvent(
+                event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
+                title=ev.title.strip(),
+                day_of_week=day_val,
+                start_time=s_t,
+                end_time=e_t,
+                category=cat,
+            )
+            comm_updated = work_profile.model_dump(mode="json")
+            comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
+            work_profile = CommitmentsProfile.model_validate(comm_updated)
+            notes_vi.append(f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
+            default_replies.append(f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
+
+        elif act == "ADD_TASKS":
+            specs = list(plan.tasks_to_add or [])
+            if not specs:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_TASK",
+                        reply_vi=plan.reply_vi or "Bạn muốn thêm công việc gì và làm vào lúc nào nhỉ?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        pending_draft={"intent": "LLM_FOLLOWUP"},
+                        missing_fields=["title", "time_range"],
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+
+            base_ts = int(time.time() * 1000) % 100000
+            for idx_s, spec in enumerate(specs):
+                title = str(spec.title or "").strip()
+                if not title:
+                    continue
+
+                target_day = _normalize_day_label(spec.deadline_day, now_day)
+                sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None
+                if (target_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next "))) and int(
+                    getattr(work_profile, "horizon_days", 7) or 7
+                ) < 14:
+                    work_profile = work_profile.model_copy(update={"horizon_days": 14})
+
+                # DEF-1: strip hallucinated clock windows when raw_prompt didn't give clock times
+                s_time, e_time = _strip_hallucinated_explicit_times(
+                    raw_prompt,
+                    _normalize_hhmm(spec.start_time),
+                    _normalize_hhmm(spec.end_time),
+                    pending_draft,
+                )
+                has_explicit_window = bool(s_time and e_time and _hhmm_to_min(e_time) > _hhmm_to_min(s_time))
+                dl_time = e_time if has_explicit_window else (_normalize_hhmm(spec.deadline_time, "23:59") or "23:59")
+
+                past_resp = past_time_checker(
+                    intent="ADD_TASK",
+                    title=title,
+                    target_day=target_day,
+                    deadline_time=dl_time,
+                    start_time=s_time,
+                    end_time=e_time,
+                    has_explicit_window=has_explicit_window,
+                    profile=work_profile,
+                    now_day=now_day,
+                    draft={
+                        "intent": "ADD_TASK",
+                        "title": title,
+                        "duration_min": int(spec.duration_min or 60),
+                        "category": str(spec.category or "ASSIGNMENT"),
+                    },
+                    tasks_raw=tasks_raw,
+                    pinned_raw=pinned_raw,
+                    t0=t0,
+                )
+                if past_resp is not None:
+                    return _rollback(past_resp)
+
+                cat = str(spec.category or "ASSIGNMENT").upper()
+                if cat not in _VALID_CATEGORIES:
+                    cat = "ASSIGNMENT"
+                pref_win = str(spec.preferred_window or "").upper()
+                if pref_win not in _VALID_WINDOWS:
+                    pref_win = None
+
+                # Confirm avoid_windows via deterministic negation check when raw_prompt exists
+                spec_avoid = [str(w).upper() for w in (spec.avoid_windows or []) if str(w).upper() in _VALID_WINDOWS]
+                if raw_prompt:
+                    det_avoid = extract_avoid_windows(raw_prompt)
+                    if det_avoid:
+                        avoid_wins = list(dict.fromkeys(det_avoid + [w for w in spec_avoid if w not in det_avoid]))
+                    elif _NEGATION_HINT_RE.search(_strip_accents(raw_prompt)):
+                        avoid_wins = spec_avoid
+                    else:
+                        avoid_wins = []
+                else:
+                    avoid_wins = spec_avoid
+
+                if has_explicit_window and s_time and e_time:
+                    dur_min = max(15, round_up_to_15(_hhmm_to_min(e_time) - _hhmm_to_min(s_time)))
+                    overlap_resp = validate_fixed_interval_against_definition(
+                        title=title,
+                        days_to_check=[target_day],
+                        start_time=s_time,
+                        end_time=e_time,
+                        duration_min=dur_min,
+                        profile=work_profile,
+                        pinned_raw=work_pins,
+                        now_day=now_day,
+                        intent="ADD_TASK",
+                        t0=t0,
+                        meta=meta,
+                        pending_draft={
+                            "intent": "LLM_FOLLOWUP",
+                            "partial_task": {
+                                "title": title,
+                                "duration_min": dur_min,
+                                "deadline_day": target_day,
+                                "category": cat,
+                                "priority": int(spec.priority or 3),
+                                "cognitive_load": int(spec.cognitive_load or 2),
+                            },
+                        },
+                        prompt_prefix=f"{title} ",
+                    )
+                    if overlap_resp is not None:
+                        return _rollback(overlap_resp)
+
+                    day_iso = _date_iso_for_weekday(work_profile, target_day)
+                    start_after_iso = f"{day_iso}T{s_time}:00+07:00"
+                    buf_mode = "NONE"
+                    is_split = False
+                else:
+                    dur_min = max(15, round_up_to_15(int(spec.duration_min or 60)))
+                    cog_val = max(1, min(3, int(spec.cognitive_load or 2)))
+                    sa_time_norm = _normalize_hhmm(spec.start_after_time)
+                    if avoid_wins:
+                        pref_win, sa_day_norm, dl_time, sa_time_norm = apply_avoid_windows_safely(
+                            avoid_wins=avoid_wins,
+                            pref_win=pref_win,
+                            target_day=target_day,
+                            sa_day_norm=sa_day_norm,
+                            sa_time=sa_time_norm,
+                            dl_time=dl_time,
+                            duration_min=dur_min,
+                            cognitive_load=cog_val,
+                            profile=work_profile,
+                            pinned_raw=work_pins,
+                            now_day=now_day,
+                        )
+                    start_after_iso = None
+                    if sa_day_norm:
+                        sa_iso = _date_iso_for_weekday(work_profile, sa_day_norm)
+                        sa_t = sa_time_norm or "08:00"
+                        start_after_iso = f"{sa_iso}T{sa_t}:00+07:00"
+                    buf_mode = "COGNITIVE_LOAD"
+                    is_split = bool(spec.is_splittable) if spec.is_splittable is not None else (dur_min > 180)
+
+                h4_resp = _check_h4_window_feasibility(
+                    title=title,
+                    start_after_iso=start_after_iso,
+                    target_day=target_day,
+                    dl_time=dl_time,
+                    dur_min=dur_min,
+                    profile=work_profile,
+                    tasks_raw=tasks_raw,
+                    pinned_raw=pinned_raw,
+                    t0=t0,
+                    meta=meta,
+                    intent="ADD_TASK",
+                )
+                if h4_resp is not None:
+                    return _rollback(h4_resp)
+
+                if pref_win and pref_win in avoid_wins:
+                    pref_win = "ANYTIME"
+                avoided_all.extend(w for w in avoid_wins if w not in avoided_all)
+
+                deps: List[str] = []
+                if spec.depends_on_task_id and any(t.get("task_id") == spec.depends_on_task_id for t in work_tasks):
+                    deps = [str(spec.depends_on_task_id)]
+                    has_any_dag = True
+
+                new_tid = f"T_CHAT_{base_ts}_{len(work_tasks) + 1}_{idx_s + 1}"
+                min_c = 45 if is_split else dur_min
+                max_c = 90 if is_split else max(180, dur_min)
+                task_obj = Task(
+                    task_id=new_tid,
+                    title=title,
+                    duration_min=dur_min,
+                    deadline_day=target_day,
+                    deadline_time=dl_time,
+                    priority=max(1, min(5, int(spec.priority or 3))),
+                    category=cat,
+                    cognitive_load=max(1, min(3, int(spec.cognitive_load or 2))),
+                    is_splittable=is_split,
+                    work_rhythm=None if is_split else "FLOW",
+                    min_chunk_min=min_c,
+                    max_chunk_min=max_c,
+                    preferred_window=pref_win,
+                    avoid_windows=avoid_wins,
+                    start_after=start_after_iso,
+                    buffer_mode=buf_mode,
+                    depends_on=deps,
+                )
+                enriched = enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
+
+                if deps:
+                    cycle = find_dependency_cycle(work_tasks + [enriched], new_tid, deps[0])
+                    if cycle is not None:
+                        enriched["depends_on"] = []
+
+                work_tasks.append(enriched)
+                created_ids.append(new_tid)
+                mutated_tid = new_tid
+                traced_task = {
+                    "task_id": new_tid,
+                    "title": enriched.get("title"),
+                    "trace_hash": enriched.get("trace_hash"),
+                    "keyword_hashes": enriched.get("keyword_hashes"),
+                }
+            if not created_ids:
+                return None
+            if len(created_ids) > 1:
+                extra_fields["created_task_ids"] = created_ids
+            if has_any_dag and P10_RULE not in pattern_rules:
+                pattern_rules.append(P10_RULE)
+            notes_vi.append(f"[Gemini {model_used}] Thêm {len(created_ids)} công việc mới vào lịch.")
+            default_replies.append(f"Đã thêm {len(created_ids)} công việc vào lịch của bạn.")
+
+        elif act == "LINK_DEPENDENCY":
+            dl = plan.dependency_link
+            if dl is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="LINK_DEPENDENCY",
+                        reply_vi=plan.reply_vi or "Bạn muốn nối thứ tự trước–sau giữa hai công việc nào?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            pre_task = next((t for t in work_tasks if dl.prerequisite_task_id and t.get("task_id") == dl.prerequisite_task_id), None)
+            if pre_task is None and dl.prerequisite_title_hint:
+                tr_p = resolve_target_task_from_prompt(dl.prerequisite_title_hint, work_tasks)
+                if tr_p.get("matched") and float(tr_p.get("confidence") or 0.0) >= 0.45:
+                    pre_task = dict(tr_p.get("task") or {})
+            dep_task = next((t for t in work_tasks if dl.dependent_task_id and t.get("task_id") == dl.dependent_task_id), None)
+            if dep_task is None and dl.dependent_title_hint:
+                tr_d = resolve_target_task_from_prompt(dl.dependent_title_hint, work_tasks)
+                if tr_d.get("matched") and float(tr_d.get("confidence") or 0.0) >= 0.45:
+                    dep_task = dict(tr_d.get("task") or {})
+
+            if pre_task is None or dep_task is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="LINK_DEPENDENCY",
+                        reply_vi=plan.reply_vi or "Mình chưa tìm thấy đủ 2 công việc để nối thứ tự phụ thuộc.",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            pre_id, dep_id = str(pre_task["task_id"]), str(dep_task["task_id"])
+            cycle = find_dependency_cycle(work_tasks, dep_id, pre_id)
+            if cycle is not None:
+                return _rollback(
+                    {
+                        **_non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="LINK_DEPENDENCY",
+                            reply_vi=f"Không thể nối vì sẽ tạo **vòng lặp phụ thuộc** giữa **{pre_task.get('title')}** và **{dep_task.get('title')}** (H5).",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            missing_fields=["dependency_order"],
+                            meta=meta,
+                        ),
+                        "conflict": "CIRCULAR_DEPENDENCY",
+                        "cycle_task_ids": cycle,
+                    }
+                )
+            for idx_t, t in enumerate(work_tasks):
+                if t.get("task_id") == dep_id:
+                    deps_now = [str(d) for d in (t.get("depends_on") or [])]
+                    if pre_id not in deps_now:
+                        deps_now.append(pre_id)
+                    nt = dict(t)
+                    nt["depends_on"] = deps_now
+                    work_tasks[idx_t] = nt
+                    break
+            work_pins = [p for p in work_pins if p.get("task_id") != dep_id]
+            mutated_tid = dep_id
+            has_any_dag = True
+            if P10_RULE not in pattern_rules:
+                pattern_rules.append(P10_RULE)
+            notes_vi.append(f"Nối thứ tự phụ thuộc **{pre_task.get('title')}** → **{dep_task.get('title')}** (P10).")
+            default_replies.append(f"Đã nối thứ tự: xong **{pre_task.get('title')}** rồi mới làm **{dep_task.get('title')}**.")
+
+        elif act == "UPDATE_PROFILE":
+            pu = plan.profile_update
+            if pu is None:
+                return None
+            comm = work_profile.model_dump(mode="json")
+            s_start = _normalize_hhmm(pu.sleep_start) or comm["sleep_schedule"]["daily_start_time"]
+            s_end = _normalize_hhmm(pu.sleep_end) or comm["sleep_schedule"]["daily_end_time"]
+            diff_min = (_hhmm_to_min(s_end) - _hhmm_to_min(s_start)) % 1440 or 1440
+            if diff_min < 360:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="UPDATE_PROFILE_HABIT",
+                        reply_vi=(
+                            f"⚠️ Giờ ngủ {s_start}–{s_end} chỉ có {diff_min / 60:.1f} tiếng — "
+                            "hệ thống bảo vệ sức khỏe yêu cầu tối thiểu 6 tiếng (360 phút) mỗi đêm."
+                        ),
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        meta=meta,
+                    )
+                )
+            comm["sleep_schedule"] = SleepSchedule(
+                daily_start_time=s_start,
+                daily_end_time=s_end,
+                is_hard_lock=True,
+            ).model_dump(mode="json")
+
+            if pu.focus_preference and pu.focus_preference.upper() in _VALID_FOCUS:
+                comm["focus_preference"] = pu.focus_preference.upper()
+            if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
+                comm["estimate_habit"] = pu.estimate_habit.upper()
+
+            habits_list = list(comm.get("personal_habits") or [])
+            if pu.remove_habit_name:
+                rem_norm = _strip_accents(pu.remove_habit_name).lower()
+                habits_list = [h for h in habits_list if rem_norm not in _strip_accents(h.get("name", "")).lower()]
+            if pu.add_habit_name:
+                win = str(pu.add_habit_window or "ANYTIME").upper()
+                if win not in _VALID_WINDOWS:
+                    win = "ANYTIME"
+                new_h = PersonalHabit(
+                    habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
+                    name=pu.add_habit_name.strip(),
+                    preferred_window=win,
+                    frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
+                    duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
+                    category="HABIT",
+                    cognitive_load=1,
+                ).model_dump(mode="json")
+                habits_list.append(new_h)
+            comm["personal_habits"] = habits_list
+            work_profile = CommitmentsProfile.model_validate(comm)
+            notes_vi.append("Cập nhật giờ ngủ / nhịp sinh học / thói quen cá nhân.")
+            default_replies.append("Đã cập nhật hồ sơ cá nhân và sắp xếp lại lịch theo nhịp sinh học mới.")
+
+    # Flush SQLite completion logs ONLY after all compound steps succeeded (Fix A5 atomic rollback)
+    if pending_completion_logs:
+        last_log = None
+        for log_kwargs in pending_completion_logs:
+            try:
+                last_log = append_completion_log(**log_kwargs)
+            except Exception:
+                last_log = None
+        extra_fields["completion_log"] = last_log
+
+    # Single-task ADD_TASKS gets exact task id on mutated_tid; batch stays None unless 1 task
+    if action == "ADD_TASKS" and len(created_ids) > 1 and len(ordered_actions) == 1:
+        effective_mutated = None
+    else:
+        effective_mutated = mutated_tid
+
+    return finalize_fn(
+        intent=primary_intent,
+        profile=work_profile,
+        tasks_raw=work_tasks,
+        pinned_raw=work_pins,
+        completed_blocks=work_completed,
+        mutated_task_id=effective_mutated,
+        context_note_vi=plan.thinking_summary_vi or " · ".join(notes_vi),
+        reply_vi=plan.reply_vi or " ".join(default_replies),
+        traced_task=traced_task,
+        pattern_rules=pattern_rules or None,
+        has_dag=has_any_dag,
+        avoided_windows=avoided_all or None,
+        parser_engine_used=model_used,
+        parse_ms=parse_ms,
+        extra_fields=extra_fields or None,
+    )
