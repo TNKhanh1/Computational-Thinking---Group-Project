@@ -64,6 +64,7 @@ from smartschedule.core.task_tracer import (
 )
 from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
 from smartschedule.nlp.chat_brain import (
+    BrainFixedEventSpec,
     BrainTaskSpec,
     ChatBrainPlan,
     get_chat_brain_status,
@@ -589,17 +590,96 @@ def _maybe_offline_smalltalk_reply(
 
 
 _FAST_PATH_PURE_DURATION_RE = re.compile(
-    r"^\s*(?:⏱\s*)?(?:khoang\s*|tam\s*|chung\s*|mat\s*)?\d+(?:[.,]\d+)?\s*"
-    r"(?:phut|p|mins?|minutes?|m|tieng|gio|hours?|h)(?:\s*ruoi|\s*\d+\s*(?:phut|p)?)?\s*$",
+    r"^\s*(?:⏱\s*)?"
+    r"(?:(?:thoi\s*gian|thoi\s*luong|hoc|lam|dai|keo\s*dai)(?:\s+(?:la|trong|khoang|tam|chung|khoang\s*tam))?\s+|"
+    r"(?:khoang|tam|chung|mat|la)\s+)?"
+    r"(?:\d+(?:[.,]\d+)?\s*(?:phut|p|mins?|minutes?|m|tieng|gio|hours?|h)(?:\s*ruoi|\s*\d+\s*(?:phut|p)?)?|"
+    r"nua\s*(?:tieng|gio))"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 _FAST_PATH_PURE_RANGE_RE = re.compile(
     r"^\s*(?:tu\s*|from\s*)?\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)?"
     r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*(?:-|–|—|\bden\b|\btoi\b|\bto\b)\s*"
     r"\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2}|\s*gio(?:\s*\d{1,2})?)"
-    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?\s*$",
+    r"\s*(?:sang|trua|chieu|toi|dem|am|pm)?"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
+_FAST_PATH_END_TIME_RE = re.compile(
+    r"^\s*(?:den|toi|ket\s*thuc(?:\s+luc)?|het(?:\s+luc)?)\s*(\d{1,2})\s*(?::|h|g)?\s*(\d{1,2})?"
+    r"\s*(sang|trua|chieu|toi|dem|am|pm)?"
+    r"(?:\s+(?:nhe|nha|a|di|ban|nhe\s*ban|giup\s*minh|giup|voi))*\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _extract_fast_path_end_clock(clean_norm: str) -> Optional[str]:
+    m = _FAST_PATH_END_TIME_RE.match(clean_norm)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2)) if m.group(2) is not None else 0
+    mer = str(m.group(3) or "").lower()
+    if mer in ("chieu", "toi", "dem", "pm") and 1 <= hh < 12:
+        hh += 12
+    elif mer in ("sang", "am") and hh == 12:
+        hh = 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return f"{hh:02d}:{mm:02d}"
+
+
+def _resolve_fast_path_window(
+    *,
+    clean_norm: str,
+    norm_prompt: str,
+    existing_start: Optional[str],
+) -> Optional[Tuple[Optional[str], Optional[str], int]]:
+    """
+    Resolve `(start_time, end_time, duration_min)` for short follow-ups (pure range, end-clock, or duration).
+    Returns `None` if input is not a pure follow-up or overflows midnight.
+    """
+    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
+    if is_pure_range:
+        s_t, e_t = _extract_time_range(clean_norm)
+        if not (s_t and e_t):
+            return None
+        sh, sm = map(int, s_t.split(":"))
+        eh, em = map(int, e_t.split(":"))
+        if (eh * 60 + em) <= (sh * 60 + sm):
+            return None
+        return s_t, e_t, max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
+
+    start_clean = str(existing_start or "").strip()
+    has_start = bool(re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", start_clean))
+    end_clock = _extract_fast_path_end_clock(clean_norm) if has_start else None
+    if end_clock and has_start:
+        sh, sm = map(int, start_clean.split(":"))
+        eh, em = map(int, end_clock.split(":"))
+        if (eh * 60 + em) <= (sh * 60 + sm):
+            return None
+        return f"{sh:02d}:{sm:02d}", end_clock, max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
+
+    is_pure_dur = bool(_FAST_PATH_PURE_DURATION_RE.match(norm_prompt) or _FAST_PATH_PURE_DURATION_RE.match(clean_norm))
+    if not is_pure_dur:
+        return None
+    if "nua tieng" in clean_norm or "nua gio" in clean_norm:
+        dur_min, dur_inf = 30, False
+    else:
+        dur_min, dur_inf = _extract_flexible_duration_min(clean_norm)
+    if dur_inf or not dur_min or dur_min <= 0:
+        return None
+    rounded_dur = max(15, round_up_to_15(int(dur_min)))
+    if has_start:
+        sh, sm = map(int, start_clean.split(":"))
+        start_min = sh * 60 + sm
+        end_min = start_min + rounded_dur
+        if end_min >= 1440:
+            return None
+        end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
+        return f"{sh:02d}:{sm:02d}", end_hhmm, rounded_dur
+    return None, None, rounded_dur
 
 
 def _try_fast_path_draft_completion(
@@ -621,72 +701,80 @@ def _try_fast_path_draft_completion(
     payload: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """
-    Chốt 7 / Lỗi 5: Complete an `LLM_FOLLOWUP` clarification draft with 0 LLM calls
-    ONLY when the user enters a pure duration (`'1 tiếng'`) or pure clock range (`'19:00-20:30'`).
+    Chốt 7 / Lỗi 5: Complete an `LLM_FOLLOWUP` clarification draft (task OR recurring fixed event)
+    with 0 LLM calls when the user replies with a short duration, end clock, or range.
     """
     if not isinstance(pending_draft, dict) or pending_draft.get("intent") != "LLM_FOLLOWUP":
         return None
-    partial = pending_draft.get("partial_task")
-    if not isinstance(partial, dict) or not partial.get("title"):
-        return None
 
     clean_norm = re.sub(r"^[^\w\d]+", "", norm_prompt).strip()
-    is_pure_dur = bool(_FAST_PATH_PURE_DURATION_RE.match(norm_prompt) or _FAST_PATH_PURE_DURATION_RE.match(clean_norm))
-    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
-    if not (is_pure_dur or is_pure_range):
-        return None
-
-    task_data = dict(partial)
     exec_payload = dict(payload)
-    if is_pure_range:
-        s_t, e_t = _extract_time_range(clean_norm)
-        if not (s_t and e_t):
+
+    partial_fe = pending_draft.get("partial_fixed_event")
+    if isinstance(partial_fe, dict) and partial_fe.get("title"):
+        resolved_fe = _resolve_fast_path_window(
+            clean_norm=clean_norm,
+            norm_prompt=norm_prompt,
+            existing_start=partial_fe.get("start_time"),
+        )
+        if resolved_fe is None or not resolved_fe[0] or not resolved_fe[1]:
             return None
-        task_data["start_time"] = s_t
-        task_data["end_time"] = e_t
-        task_data["deadline_time"] = e_t
-        sh, sm = map(int, s_t.split(":"))
-        eh, em = map(int, e_t.split(":"))
-        if (eh * 60 + em) <= (sh * 60 + sm):
+        s_fe, e_fe, _ = resolved_fe
+        fe_days = partial_fe.get("day_of_week") or ["ALL"]
+        if isinstance(fe_days, str):
+            fe_days = [fe_days]
+        try:
+            fe_spec = BrainFixedEventSpec(
+                title=str(partial_fe["title"]).strip(),
+                day_of_week=list(fe_days),
+                start_time=s_fe,
+                end_time=e_fe,
+                category=str(partial_fe.get("category") or "ACADEMIC_CLASS"),
+            )
+        except Exception:
             return None
-        task_data["duration_min"] = max(15, round_up_to_15((eh * 60 + em) - (sh * 60 + sm)))
-        # Ensure executor sees explicit range so DEF-1 preserves chip selection
-        exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
+        exec_payload["prompt"] = f"{fe_spec.title} từ {s_fe} đến {e_fe}"
+        plan = ChatBrainPlan(
+            action="ADD_FIXED_EVENT",
+            reply_vi=f"Đã thêm lịch cố định **{fe_spec.title}** ({s_fe}–{e_fe}).",
+            fixed_event_to_add=fe_spec,
+            thinking_summary_vi="Hoàn tất lịch lặp từ câu trả lời ngắn (0 API call).",
+        )
     else:
-        dur_min, dur_inf = _extract_flexible_duration_min(clean_norm)
-        if dur_inf or not dur_min or dur_min <= 0:
+        partial = pending_draft.get("partial_task")
+        if not isinstance(partial, dict) or not partial.get("title"):
             return None
-        rounded_dur = max(15, round_up_to_15(int(dur_min)))
-        task_data["duration_min"] = rounded_dur
-        existing_start = str(partial.get("start_time") or "").strip()
-        if re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", existing_start):
-            sh, sm = map(int, existing_start.split(":"))
-            start_min = sh * 60 + sm
-            end_min = min(23 * 60 + 59, start_min + rounded_dur)
-            if end_min > start_min:
-                end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
-                task_data["start_time"] = f"{sh:02d}:{sm:02d}"
-                task_data["end_time"] = end_hhmm
-                task_data["deadline_time"] = end_hhmm
-                exec_payload["prompt"] = f"{partial['title']} từ {task_data['start_time']} đến {end_hhmm}"
-            else:
-                task_data["start_time"] = None
-                task_data["end_time"] = None
+        resolved_t = _resolve_fast_path_window(
+            clean_norm=clean_norm,
+            norm_prompt=norm_prompt,
+            existing_start=partial.get("start_time") or partial.get("start_after_time"),
+        )
+        if resolved_t is None:
+            return None
+        s_t, e_t, dur_t = resolved_t
+        task_data = dict(partial)
+        task_data["duration_min"] = dur_t
+        if s_t and e_t:
+            task_data["start_time"] = s_t
+            task_data["end_time"] = e_t
+            task_data["deadline_time"] = e_t
+            exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
         else:
             task_data["start_time"] = None
             task_data["end_time"] = None
 
-    try:
-        spec = BrainTaskSpec.model_validate(task_data)
-    except Exception:
-        return None
+        try:
+            spec = BrainTaskSpec.model_validate(task_data)
+        except Exception:
+            return None
 
-    plan = ChatBrainPlan(
-        action="ADD_TASKS",
-        reply_vi=f"Đã lên lịch **{spec.title}** ({spec.duration_min} phút).",
-        tasks_to_add=[spec],
-        thinking_summary_vi="Hoàn tất bản nháp từ câu trả lời ngắn (0 API call).",
-    )
+        plan = ChatBrainPlan(
+            action="ADD_TASKS",
+            reply_vi=f"Đã lên lịch **{spec.title}** ({spec.duration_min} phút).",
+            tasks_to_add=[spec],
+            thinking_summary_vi="Hoàn tất bản nháp từ câu trả lời ngắn (0 API call).",
+        )
+
     dis_fn = (
         (lambda d: _normalize_delegated_response(_m5_disruption_turn(d), algorithm))
         if _m5_disruption_turn is not None

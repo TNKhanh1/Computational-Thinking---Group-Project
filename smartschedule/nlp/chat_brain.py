@@ -133,9 +133,27 @@ class BrainFixedEventSpec(BaseModel):
         default_factory=lambda: ["ALL"],
         description="['ALL'] or subset of Monday..Sunday",
     )
-    start_time: str = Field(description="HH:MM (24h)")
-    end_time: str = Field(description="HH:MM (24h)")
+    start_time: Optional[str] = Field(default=None, description="HH:MM (24h); keep null if user did not specify")
+    end_time: Optional[str] = Field(default=None, description="HH:MM (24h); keep null if user did not specify")
     category: str = Field(default="ACADEMIC_CLASS")
+
+
+class BrainFixedEventUpdateSpec(BaseModel):
+    """Update specification for an existing fixed recurring event."""
+
+    target_event_id: Optional[str] = None
+    target_title_hint: Optional[str] = None
+    new_title: Optional[str] = None
+    new_day_of_week: Optional[List[str]] = None
+    new_start_time: Optional[str] = None
+    new_end_time: Optional[str] = None
+    new_duration_min: Optional[int] = Field(
+        default=None,
+        ge=15,
+        le=720,
+        description="Duration in minutes to recompute end_time from start_time.",
+    )
+    new_category: Optional[str] = None
 
 
 class BrainTaskUpdateSpec(BaseModel):
@@ -227,6 +245,7 @@ class ChatBrainPlan(BaseModel):
     action: Literal[
         "ADD_TASKS",
         "ADD_FIXED_EVENT",
+        "UPDATE_FIXED_EVENT",
         "UPDATE_TASK",
         "DELETE_ITEM",
         "COMPLETE_TASK",
@@ -240,6 +259,7 @@ class ChatBrainPlan(BaseModel):
     reply_vi: str
     tasks_to_add: List[BrainTaskSpec] = Field(default_factory=list)
     fixed_event_to_add: Optional[BrainFixedEventSpec] = None
+    fixed_event_update: Optional[BrainFixedEventUpdateSpec] = None
     task_update: Optional[BrainTaskUpdateSpec] = None
     delete_target: Optional[BrainDeleteSpec] = None
     complete_target: Optional[BrainCompleteSpec] = None
@@ -250,11 +270,16 @@ class ChatBrainPlan(BaseModel):
         default=None,
         description="When action is ASK_CLARIFICATION for an incomplete task, preserve all understood task fields here.",
     )
+    clarification_fixed_event: Optional[BrainFixedEventSpec] = Field(
+        default=None,
+        description="When action is ASK_CLARIFICATION for an incomplete recurring event (e.g. start time given without duration/end time), preserve understood fields here.",
+    )
     additional_actions: List[
         Literal[
             "DELETE_ITEM",
             "COMPLETE_TASK",
             "UPDATE_TASK",
+            "UPDATE_FIXED_EVENT",
             "ADD_FIXED_EVENT",
             "ADD_TASKS",
             "LINK_DEPENDENCY",
@@ -379,6 +404,14 @@ def assess_prompt_complexity(
         folded,
     ):
         signals += 1
+    if len(raw) <= 55 and (
+        pending_draft
+        or re.match(
+            r"^\s*(?:thoi\s*gian|thoi\s*luong|doi\s*(?:thanh|sang)|chuyen\s*(?:thanh|sang)|den\b|toi\b)",
+            folded,
+        )
+    ):
+        return "COMPLEX"
 
     return "COMPLEX" if signals >= 2 else "SIMPLE"
 
@@ -969,6 +1002,9 @@ def build_chat_brain_system_instruction() -> str:
         "=== MANDATORY DEFINITION & ANTI-HALLUCINATION RULES ===\n"
         "A. **DEF-1 (NEVER INVENT FIXED CLOCK TIMES)**: Do NOT populate `start_time`/`end_time` (or `new_start_time`/`new_end_time`) "
         "unless the user EXPLICITLY wrote specific clock hours (e.g. '19h-21h', 'từ 14:00 đến 15:30', or start+duration 'lúc 14h làm 2 tiếng' -> 14:00-16:00). "
+        "This applies to BOTH `ADD_TASKS` and `ADD_FIXED_EVENT`! For a recurring event where the user gave ONLY a start time without duration or end time "
+        "(e.g. 'Tôi cần đi học tiếng Anh vào 19h40 mỗi tối'), NEVER guess a 60-minute `end_time`: return `ASK_CLARIFICATION` with "
+        "`clarification_fixed_event` populated (`start_time='19:40'`, `end_time=null`, `day_of_week=['ALL']`) plus duration `quick_chips`. "
         "When user gives only duration + day/session (e.g. 'học Giải tích 2 tiếng tối mai', 'ôn tập 60p trước T6'), "
         "KEEP `start_time=null` and `end_time=null`, set `preferred_window` ('MORNING'/'AFTERNOON'/'EVENING'/'ANYTIME') so the Python solver picks optimal slots with cognitive buffers and Bio-Sync! "
         "For negative windows (e.g. 'không học buổi sáng', 'tránh buổi tối', 'né chiều'), set `avoid_windows=['MORNING']` / `['EVENING']` / `['AFTERNOON']`.\n"
@@ -989,11 +1025,15 @@ def build_chat_brain_system_instruction() -> str:
         "- **Splittability**: 'làm liền 1 mạch'/'không chia nhỏ'/'1 lèo' -> `is_splittable=false`; 'chia nhỏ'/'tách buổi'/'rải ra' -> `is_splittable=true`.\n"
         "- **Cross-day span**: 'từ chiều mai đến tối thứ 6 làm xong X 3 tiếng' -> `start_after_day`, `start_after_time='13:00'`, `deadline_day='Friday'`, `deadline_time='22:00'`, `start_time=null`, `end_time=null`.\n"
         "- **Anaphora & pronouns**: When user says 'nó', 'cái đó', 'việc đó', 'việc vừa tạo', 'task vừa thêm', check `Last interacted task` and `RECENT CONVERSATION HISTORY` to fill exact `target_task_id` / `target_id`.\n"
+        "- **SHORT FOLLOW-UP & RECENCY ANCHOR RULE**: For short replies or corrections ('Thời gian là 90 phút', '2 tiếng', 'đến 21h10', 'đổi sang thứ 6'), "
+        "ALWAYS anchor strictly to (1) `Pending follow-up draft` if present, or (2) `IMMEDIATELY PREVIOUS TURN` + `Last interacted fixed event` / `Last interacted task`. "
+        "NEVER jump back to older unrelated topics (such as an earlier PDF/task in `EARLIER CONVERSATION`).\n"
         "- **Intent disambiguation**:\n"
         "  * `QUERY_OR_CHAT`: Treat `Scheduled blocks preview` and `Unplaced / stuck tasks` as ground truth over chat history! NEVER claim an unplaced task is scheduled — only mention unplaced tasks if the user EXPLICITLY asks about their schedule or about that task. For greetings/casual Q&A, reply naturally in Vietnamese and do NOT create tasks.\n"
         "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline.\n"
-        "  * `ADD_FIXED_EVENT`: repeated weekly/daily fixed clock hours (classes, meals, part-time shifts, recurring gym at fixed hours).\n"
-        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều').\n"
+        "  * `ADD_FIXED_EVENT`: ANY repeated weekly/daily activity WITH BOTH start and end clock hours (or start + duration, e.g. 'Học bài mỗi ngày vào 21h, kéo dài 2 tiếng' -> `start_time='21:00'`, `end_time='23:00'`, `day_of_week=['ALL']`; classes, meals, shifts, daily study/gym at fixed hours). NEVER put fixed-clock recurring activities into `UPDATE_PROFILE.add_habit_name`. If ONLY start time is given without duration or end time, return `ASK_CLARIFICATION` with `clarification_fixed_event`!\n"
+        "  * `UPDATE_FIXED_EVENT`: modify an existing fixed recurring event's duration (`new_duration_min`), start/end time, days, title, or category (including short follow-ups right after adding one, e.g. 'Thời gian là 90 phút').\n"
+        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều').\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
         "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
         "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS.\n"
@@ -1025,6 +1065,10 @@ def build_chat_brain_system_instruction() -> str:
         "-> {\"thinking_summary_vi\":\"Câu ghép: xóa Đọc sách (T_READ) và thêm Ôn thi 120 phút trước T6 làm sau Bài tập Toán (T_MATH).\",\"action\":\"DELETE_ITEM\",\"additional_actions\":[\"ADD_TASKS\"],\"reply_vi\":\"Đã xóa **Đọc sách** và thêm **Ôn thi**.\",\"delete_target\":{\"target_type\":\"TASK\",\"target_id\":\"T_READ\",\"target_title_hint\":\"Đọc sách\"},\"tasks_to_add\":[{\"title\":\"Ôn thi\",\"duration_min\":120,\"deadline_day\":\"Friday\",\"deadline_time\":\"23:59\",\"category\":\"EXAM\",\"cognitive_load\":3,\"depends_on_task_id\":\"T_MATH\"}]}\n"
         "Ex10 (Complete + Past guard): 'Làm xong bài lab rồi, mất 75 phút' -> COMPLETE_TASK(target_task_id='T_LAB', actual_min=75); "
         "'Xếp học Toán 6h30 sáng nay' (khi now=08:00) -> ASK_CLARIFICATION với quick_chips trong Verified free windows.\n"
+        "Ex11 (Recurring start-time only, missing duration): 'Tôi cần đi học tiếng Anh vào 19h40 mỗi tối'\n"
+        "-> {\"thinking_summary_vi\":\"Lịch lặp Học tiếng Anh hằng ngày lúc 19:40 nhưng thiếu thời lượng hoặc giờ kết thúc.\",\"action\":\"ASK_CLARIFICATION\",\"reply_vi\":\"Bạn học tiếng Anh lúc 19:40 trong bao lâu?\",\"missing_fields\":[\"duration_min\"],\"clarification_fixed_event\":{\"title\":\"Học tiếng Anh\",\"day_of_week\":[\"ALL\"],\"start_time\":\"19:40\",\"end_time\":null,\"category\":\"ACADEMIC_CLASS\"},\"quick_chips\":[{\"label\":\"⏱ 60 phút\",\"prompt\":\"Thời gian là 60 phút\"},{\"label\":\"⏱ 90 phút\",\"prompt\":\"Thời gian là 90 phút\"},{\"label\":\"⏱ 2 tiếng\",\"prompt\":\"Thời gian là 2 tiếng\"}]}\n"
+        "Ex12 (Short follow-up after adding fixed event FE_ENG, ignoring older PDF topic): 'Thời gian là 90 phút' (IMMEDIATELY PREVIOUS TURN added Học tiếng Anh 19:40-20:40)\n"
+        "-> {\"thinking_summary_vi\":\"Câu trả lời ngắn bổ sung thời lượng 90 phút cho lịch Học tiếng Anh vừa tạo ở lượt trước, không liên quan hội thoại cũ.\",\"action\":\"UPDATE_FIXED_EVENT\",\"reply_vi\":\"Đã cập nhật **Học tiếng Anh** thành 90 phút.\",\"fixed_event_update\":{\"target_event_id\":\"FE_ENG\",\"target_title_hint\":\"Học tiếng Anh\",\"new_duration_min\":90}}\n"
     )
 
 
@@ -1176,14 +1220,46 @@ def build_chat_brain_user_context(
         if isinstance(u, dict)
     ]
 
-    hist_lines: List[str] = []
-    for m in (chat_history or [])[-10:]:
-        if not isinstance(m, dict):
-            continue
+    valid_history = [m for m in (chat_history or [])[-10:] if isinstance(m, dict) and str(m.get("text") or "").strip()]
+    earlier_msgs = valid_history[:-2] if len(valid_history) > 2 else []
+    recent_msgs = valid_history[-2:]
+
+    def _fmt_hist_line(m: Dict[str, Any], limit: int) -> str:
         role = "User" if m.get("role") == "user" else "Assistant"
-        txt = str(m.get("text") or "").strip().replace("\n", " ")[:400]
-        if txt:
-            hist_lines.append(f"  - {role}: {txt}")
+        txt = str(m.get("text") or "").strip().replace("\n", " ")[:limit]
+        return f"  - {role}: {txt}"
+
+    earlier_lines = [_fmt_hist_line(m, 220) for m in earlier_msgs]
+    recent_lines = [_fmt_hist_line(m, 400) for m in recent_msgs]
+
+    # Identify the most recently interacted FixedEvent from the immediately previous turn
+    last_fixed_ev = None
+    last_assist_txt = next(
+        (_strip_accents(str(m.get("text") or "")).lower() for m in reversed(recent_msgs) if m.get("role") != "user"),
+        "",
+    )
+    if last_assist_txt and (profile.fixed_events or []):
+        fe_matches = [
+            ev
+            for ev in (profile.fixed_events or [])
+            if (ev.event_id and _strip_accents(ev.event_id).lower() in last_assist_txt)
+            or (ev.title and len(_strip_accents(ev.title).strip()) >= 3 and _strip_accents(ev.title).lower() in last_assist_txt)
+        ]
+        if fe_matches:
+            chat_fe = [ev for ev in fe_matches if str(ev.event_id or "").startswith("FE_CHAT_")]
+            last_fixed_ev = chat_fe[-1] if chat_fe else fe_matches[-1]
+    last_fixed_summary = (
+        {
+            "event_id": last_fixed_ev.event_id,
+            "title": last_fixed_ev.title,
+            "day_of_week": last_fixed_ev.day_of_week,
+            "start_time": last_fixed_ev.start_time,
+            "end_time": last_fixed_ev.end_time,
+            "category": last_fixed_ev.category,
+        }
+        if last_fixed_ev is not None
+        else None
+    )
 
     day_map_txt = "\n".join(_build_14day_lookup(profile, now_day))
     sleep = profile.sleep_schedule
@@ -1192,6 +1268,13 @@ def build_chat_brain_user_context(
     att_line = (
         f"Attachment digest (P14a): {json.dumps(attachment_digest, ensure_ascii=False)}\n"
         if attachment_digest
+        else ""
+    )
+
+    earlier_section = (
+        "=== EARLIER CONVERSATION (BACKGROUND ONLY — DO NOT HIJACK SHORT FOLLOW-UPS) ===\n"
+        f"{chr(10).join(earlier_lines)}\n\n"
+        if earlier_lines
         else ""
     )
 
@@ -1210,13 +1293,16 @@ def build_chat_brain_user_context(
         f"Last interacted task (pronouns \"nó\"/\"cái đó\"/\"việc vừa tạo\"): "
         f"{json.dumps(last_task_summary, ensure_ascii=False) if last_task_summary else 'None'}\n"
         f"Fixed recurring events ({len(profile.fixed_events or [])}): {json.dumps(fixed_summary, ensure_ascii=False)}\n"
+        f"Last interacted fixed event (for follow-ups like \"Thời gian là 90 phút\", \"đổi sang T2,4,6\"): "
+        f"{json.dumps(last_fixed_summary, ensure_ascii=False) if last_fixed_summary else 'None'}\n"
         f"Personal habits ({len(profile.personal_habits or [])}): {json.dumps(habits_summary, ensure_ascii=False)}\n"
         f"Scheduled blocks preview: {json.dumps(blocks_summary, ensure_ascii=False)}\n"
         f"Unplaced / stuck tasks ({len(unplaced_summary)}): {json.dumps(unplaced_summary, ensure_ascii=False)}\n"
         f"{att_line}"
         f"Pending follow-up draft: {json.dumps(pending_draft, ensure_ascii=False) if pending_draft else 'None'}\n\n"
-        "=== RECENT CONVERSATION HISTORY ===\n"
-        f"{chr(10).join(hist_lines) if hist_lines else '  (Chua co lich su hoi thoai)'}\n\n"
+        f"{earlier_section}"
+        "=== IMMEDIATELY PREVIOUS TURN (PRIMARY ANCHOR FOR SHORT FOLLOW-UPS) ===\n"
+        f"{chr(10).join(recent_lines) if recent_lines else '  (Chua co lich su hoi thoai)'}\n\n"
         "=== USER MESSAGE RIGHT NOW ===\n"
         f"{prompt}\n"
     )
@@ -1332,6 +1418,11 @@ _ACTION_ALIASES = {
     "ADD_RECURRING": "ADD_FIXED_EVENT",
     "ADD_EVENT": "ADD_FIXED_EVENT",
     "ADD_FIXED": "ADD_FIXED_EVENT",
+    "UPDATE_RECURRING": "UPDATE_FIXED_EVENT",
+    "EDIT_FIXED_EVENT": "UPDATE_FIXED_EVENT",
+    "MODIFY_FIXED_EVENT": "UPDATE_FIXED_EVENT",
+    "MODIFY_RECURRING": "UPDATE_FIXED_EVENT",
+    "CHANGE_FIXED_EVENT": "UPDATE_FIXED_EVENT",
     "MODIFY_TASK": "UPDATE_TASK",
     "EDIT_TASK": "UPDATE_TASK",
     "ADJUST_DEADLINE": "UPDATE_TASK",
@@ -1360,6 +1451,7 @@ _ACTION_ALIASES = {
 _VALID_PRIMARY_ACTIONS = {
     "ADD_TASKS",
     "ADD_FIXED_EVENT",
+    "UPDATE_FIXED_EVENT",
     "UPDATE_TASK",
     "DELETE_ITEM",
     "COMPLETE_TASK",
@@ -1374,6 +1466,7 @@ _VALID_ADDITIONAL_ACTIONS = {
     "DELETE_ITEM",
     "COMPLETE_TASK",
     "UPDATE_TASK",
+    "UPDATE_FIXED_EVENT",
     "ADD_FIXED_EVENT",
     "ADD_TASKS",
     "LINK_DEPENDENCY",
@@ -1585,6 +1678,29 @@ def _sanitize_task_spec_dict(raw_item: Dict[str, Any], *, is_clarification: bool
     return t
 
 
+def _coerce_day_list(dow: Any, *, default_all: bool = False) -> Optional[List[str]]:
+    if dow is None:
+        return ["ALL"] if default_all else None
+    if isinstance(dow, str):
+        parts = [p.strip() for p in re.split(r"[,;/]+", dow) if p.strip()]
+        return [str(_coerce_day_token(p)) for p in parts] if parts else (["ALL"] if default_all else None)
+    if isinstance(dow, list):
+        cleaned = [str(_coerce_day_token(p)) for p in dow if str(p or "").strip()]
+        return cleaned or (["ALL"] if default_all else None)
+    return ["ALL"] if default_all else None
+
+
+def _sanitize_fixed_event_spec_dict(raw_fe: Dict[str, Any]) -> Dict[str, Any]:
+    fe = dict(raw_fe)
+    fe["day_of_week"] = _coerce_day_list(fe.get("day_of_week"), default_all=True)
+    if fe.get("start_time") is not None:
+        fe["start_time"] = _coerce_clock_hhmm(fe["start_time"])
+    if fe.get("end_time") is not None:
+        fe["end_time"] = _coerce_clock_hhmm(fe["end_time"])
+    fe["category"] = _coerce_fixed_category(fe.get("category"), default="ACADEMIC_CLASS")
+    return fe
+
+
 def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize optional `None` fields and softly coerce common non-schema LLM JSON quirks."""
     out = dict(data)
@@ -1617,21 +1733,23 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
         ]
 
     if isinstance(out.get("fixed_event_to_add"), dict):
-        fe = dict(out["fixed_event_to_add"])
-        dow = fe.get("day_of_week")
-        if dow is None:
-            fe["day_of_week"] = ["ALL"]
-        elif isinstance(dow, str):
-            parts = [p.strip() for p in re.split(r"[,;/]+", dow) if p.strip()]
-            fe["day_of_week"] = [_coerce_day_token(p) for p in parts] if parts else ["ALL"]
-        elif isinstance(dow, list):
-            fe["day_of_week"] = [_coerce_day_token(p) for p in dow if str(p or "").strip()] or ["ALL"]
-        if fe.get("start_time") is not None:
-            fe["start_time"] = _coerce_clock_hhmm(fe["start_time"])
-        if fe.get("end_time") is not None:
-            fe["end_time"] = _coerce_clock_hhmm(fe["end_time"])
-        fe["category"] = _coerce_fixed_category(fe.get("category"), default="ACADEMIC_CLASS")
-        out["fixed_event_to_add"] = fe
+        out["fixed_event_to_add"] = _sanitize_fixed_event_spec_dict(out["fixed_event_to_add"])
+
+    if isinstance(out.get("fixed_event_update"), dict):
+        fu = dict(out["fixed_event_update"])
+        if fu.get("new_duration_min") is not None:
+            fu["new_duration_min"] = _coerce_minutes(fu["new_duration_min"], lo=15, hi=720, default=None)
+        if fu.get("new_day_of_week") is not None:
+            fu["new_day_of_week"] = _coerce_day_list(fu["new_day_of_week"], default_all=False)
+        for k in ("new_start_time", "new_end_time"):
+            if fu.get(k) is not None:
+                fu[k] = _coerce_clock_hhmm(fu[k])
+        if fu.get("new_category") is not None:
+            fu["new_category"] = _coerce_fixed_category(fu["new_category"], default="ACADEMIC_CLASS")
+        out["fixed_event_update"] = fu
+
+    if isinstance(out.get("clarification_fixed_event"), dict):
+        out["clarification_fixed_event"] = _sanitize_fixed_event_spec_dict(out["clarification_fixed_event"])
 
     if isinstance(out.get("task_update"), dict):
         tu = dict(out["task_update"])

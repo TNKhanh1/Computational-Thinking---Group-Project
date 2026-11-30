@@ -101,10 +101,25 @@ CASES: List[BenchmarkCase] = [
     BenchmarkCase("delete_and_complete", "Mình vừa làm xong bài lab rồi, mất 90 phút", "COMPLETE_TASK", {"complete.target_task_id": "T_LAB", "complete.actual_min": 90}),
     BenchmarkCase("delete_and_complete", "Hủy lịch cố định học tiếng Anh đi", "DELETE_ITEM", {"delete.target_type": "FIXED_EVENT", "delete.target_id": "FE_ENG"}),
 
-    # 7. recurring_vs_habit (3)
+    # 7. recurring_vs_habit (7)
     BenchmarkCase("recurring_vs_habit", "Mỗi thứ 2, 4, 6 mình học thêm từ 17h30 đến 19h00", "ADD_FIXED_EVENT", {"fixed.start_time": "17:30", "fixed.end_time": "19:00"}),
     BenchmarkCase("recurring_vs_habit", "Thêm lịch ăn tối cố định hằng ngày từ 18h30 đến 19h15", "ADD_FIXED_EVENT", {"fixed.start_time": "18:30", "fixed.end_time": "19:15", "fixed.category": "MEAL"}),
     BenchmarkCase("recurring_vs_habit", "Đổi giờ ngủ thành 23h đến 6h30 và ưu tiên tập trung buổi sáng", "UPDATE_PROFILE", {"profile.sleep_start": "23:00", "profile.sleep_end": "06:30", "profile.focus_preference": "MORNING"}),
+    BenchmarkCase("recurring_vs_habit", "Tôi cần đi học tiếng anh vào 19h40 mỗi tối", "ASK_CLARIFICATION", {"clarification_fe.start_time": "19:40"}),
+    BenchmarkCase(
+        "recurring_vs_habit",
+        "Thời gian là 90 phút",
+        "UPDATE_FIXED_EVENT",
+        {"fixed_update.new_duration_min": 90},
+        chat_history=[
+            {"role": "user", "text": "Hãy tạo giúp mình đề thi trong file PDF này"},
+            {"role": "assistant", "text": "Bạn cho mình biết rõ hơn: đây là môn/đề gì và hạn hoàn thành nhé?"},
+            {"role": "user", "text": "Tôi cần đi học tiếng anh vào 19h40 mỗi tối"},
+            {"role": "assistant", "text": "Đã ghi nhận lớp Học tiếng Anh cố định hằng ngày lúc 19:40–20:40."},
+        ],
+    ),
+    BenchmarkCase("recurring_vs_habit", "Đổi lịch học tiếng Anh sang 20h đến 21h30 thứ 2, 4, 6", "UPDATE_FIXED_EVENT", {"fixed_update.new_start_time": "20:00", "fixed_update.new_end_time": "21:30"}),
+    BenchmarkCase("recurring_vs_habit", "Kéo dài lịch học tiếng Anh thành 2 tiếng giúp mình", "UPDATE_FIXED_EVENT", {"fixed_update.new_duration_min": 120}),
 
     # 8. disruption (3)
     BenchmarkCase("disruption", "Chiều nay 15h đến 17h mình bị kẹt việc nhà đột xuất", "REPORT_DISRUPTION", {"disruption.start_time": "15:00", "disruption.end_time": "17:00"}),
@@ -254,10 +269,12 @@ def _score(plan: Any, expected_action_or_case: Any, checks: Optional[Dict[str, A
         "delete": getattr(plan, "delete_target", None),
         "complete": getattr(plan, "complete_target", None),
         "fixed": getattr(plan, "fixed_event_to_add", None),
+        "fixed_update": getattr(plan, "fixed_event_update", None),
         "disruption": getattr(plan, "disruption", None),
         "profile": getattr(plan, "profile_update", None),
         "dependency": getattr(plan, "dependency_link", None),
         "clarification": getattr(plan, "clarification_draft", None),
+        "clarification_fe": getattr(plan, "clarification_fixed_event", None),
     }
 
     for key, expected_val in checks_dict.items():

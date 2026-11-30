@@ -44,7 +44,10 @@ from smartschedule.nlp.chat_brain import ChatBrainPlan
 from smartschedule.nlp.clause_condenser import (
     _WEEKDAY_VI_MAP,
     _date_iso_for_weekday,
+    _extract_flexible_duration_min,
+    _extract_recurring_days,
     _extract_time_range,
+    _parse_clock_token,
     _resolve_day_token,
 )
 from smartschedule.nlp.free_context_engine import extract_avoid_windows
@@ -78,6 +81,7 @@ _ACTION_EXEC_ORDER = {
     "DELETE_ITEM": 0,
     "COMPLETE_TASK": 1,
     "UPDATE_TASK": 2,
+    "UPDATE_FIXED_EVENT": 2,
     "ADD_FIXED_EVENT": 3,
     "ADD_TASKS": 4,
     "LINK_DEPENDENCY": 5,
@@ -722,6 +726,131 @@ def apply_avoid_windows_safely(
     return clean_pref, set_sa_day, set_dl_time, set_sa_time
 
 
+def _normalize_fixed_event_days(raw_days_in: Optional[List[str]]) -> Tuple[Any, List[str]]:
+    raw_days = [str(d).strip() for d in (raw_days_in or []) if str(d).strip()]
+    if not raw_days or any(d.upper() == "ALL" for d in raw_days):
+        return "ALL", list(WEEKDAYS)
+    valid_days = [w for d in raw_days for w in WEEKDAYS if w.lower() == d.lower()]
+    valid_days = list(dict.fromkeys(valid_days))
+    if not valid_days or len(valid_days) == 7:
+        return "ALL", list(WEEKDAYS)
+    if len(valid_days) == 1:
+        return valid_days[0], [valid_days[0]]
+    return valid_days, list(valid_days)
+
+
+def _prompt_has_duration_or_time_range(raw_prompt: str, pending_draft: Optional[Dict[str, Any]] = None) -> bool:
+    """DEF-1 check for recurring events: ensure user gave either an explicit range, end clock, or duration."""
+    if not str(raw_prompt or "").strip():
+        return True
+    if isinstance(pending_draft, dict):
+        part = pending_draft.get("partial_fixed_event") or pending_draft.get("partial_task") or pending_draft
+        if isinstance(part, dict) and (part.get("end_time") or part.get("duration_min")):
+            return True
+    norm = _strip_accents(raw_prompt).lower().strip()
+    s_t, e_t = _extract_time_range(norm)
+    if s_t and e_t:
+        return True
+    dur_val, dur_inf = _extract_flexible_duration_min(norm)
+    if not dur_inf and dur_val:
+        return True
+    if re.search(r"\b(?:nua\s*(?:tieng|gio)|(?:den|toi|ket\s*thuc|het\s*luc)\s*\d{1,2}(?::\d{2}|h|g)?)\b", norm):
+        return True
+    return False
+
+
+def _build_fixed_event_duration_chips(
+    start_time: str,
+    days_to_check: List[str],
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+) -> List[Dict[str, str]]:
+    """Build quick duration chips (`60p`, `90p`, `2h`) filtering out intervals that collide with sleep/fixed events."""
+    s_min = _hhmm_to_min(start_time)
+    eff_days = 14 if (any(d.startswith("Next ") for d in days_to_check) or int(getattr(profile, "horizon_days", 7) or 7) >= 14) else 7
+    gm, _, _ = _build_grid_with_pins(profile, pinned_raw, horizon_days=eff_days)
+    candidates = [(30, "⏱ 30 phút", "Thời gian là 30 phút"), (60, "⏱ 60 phút", "Thời gian là 60 phút"), (90, "⏱ 90 phút", "Thời gian là 90 phút"), (120, "⏱ 2 tiếng", "Thời gian là 2 tiếng")]
+    chips: List[Dict[str, str]] = []
+    for dur, label, chip_prompt in candidates:
+        e_min = s_min + dur
+        if e_min >= 1440:
+            continue
+        end_hhmm = f"{e_min // 60:02d}:{e_min % 60:02d}"
+        try:
+            s_off = parse_time_to_slot_offset(start_time, is_end_or_deadline=False)
+            e_off = parse_time_to_slot_offset(end_hhmm, is_end_or_deadline=True)
+        except Exception:
+            continue
+        ok = True
+        for d_lbl in days_to_check:
+            try:
+                d_idx = parse_day_to_index(d_lbl)
+            except Exception:
+                continue
+            if 0 <= d_idx < eff_days:
+                base = d_idx * SLOTS_PER_DAY
+                if any(gm.grid[idx] != gm.STATE_FREE for idx in range(base + s_off, min(gm.total_slots, base + e_off))):
+                    ok = False
+                    break
+        if ok:
+            chips.append({"label": label, "prompt": chip_prompt})
+    return chips[:3] or [
+        {"label": "⏱ 60 phút", "prompt": "Thời gian là 60 phút"},
+        {"label": "⏱ 90 phút", "prompt": "Thời gian là 90 phút"},
+    ]
+
+
+def _resolve_target_fixed_event(
+    fe_upd: Any,
+    fixed_events: List[FixedEvent],
+    raw_prompt: str,
+    chat_history: Any,
+) -> Optional[FixedEvent]:
+    if not fixed_events:
+        return None
+    if getattr(fe_upd, "target_event_id", None):
+        by_id = next((ev for ev in fixed_events if ev.event_id == fe_upd.target_event_id), None)
+        if by_id is not None:
+            return by_id
+
+    for candidate_txt in (getattr(fe_upd, "target_title_hint", None), raw_prompt):
+        norm = _strip_accents(str(candidate_txt or "")).lower().strip()
+        if len(norm) >= 2:
+            exact = [ev for ev in fixed_events if _strip_accents(ev.title).lower().strip() == norm]
+            if exact:
+                return exact[-1]
+            sub = [
+                ev
+                for ev in fixed_events
+                if len(_strip_accents(ev.title).strip()) >= 3
+                and (_strip_accents(ev.title).lower() in norm or norm in _strip_accents(ev.title).lower())
+            ]
+            if sub:
+                chat_sub = [ev for ev in sub if str(ev.event_id or "").startswith("FE_CHAT_")]
+                return chat_sub[-1] if chat_sub else sub[-1]
+
+    # Recency fallback: check immediately preceding assistant/user turns
+    if isinstance(chat_history, list):
+        for msg in reversed(chat_history[-2:]):
+            if not isinstance(msg, dict):
+                continue
+            m_norm = _strip_accents(str(msg.get("text") or "")).lower()
+            if not m_norm:
+                continue
+            by_hist_id = [ev for ev in fixed_events if ev.event_id and _strip_accents(ev.event_id).lower() in m_norm]
+            if by_hist_id:
+                return by_hist_id[-1]
+            by_hist_title = [
+                ev
+                for ev in fixed_events
+                if ev.title and len(_strip_accents(ev.title).strip()) >= 3 and _strip_accents(ev.title).lower() in m_norm
+            ]
+            if by_hist_title:
+                chat_hist = [ev for ev in by_hist_title if str(ev.event_id or "").startswith("FE_CHAT_")]
+                return chat_hist[-1] if chat_hist else by_hist_title[-1]
+    return None
+
+
 def _non_applied(
     *,
     status: str,
@@ -960,6 +1089,11 @@ def _execute_brain_plan_inner(
             "missing_fields": list(plan.missing_fields or ["duration_min"]),
         }
         src_draft = plan.clarification_draft or (plan.tasks_to_add[0] if plan.tasks_to_add else None)
+        src_fe = plan.clarification_fixed_event or (
+            plan.fixed_event_to_add
+            if plan.fixed_event_to_add is not None and not _normalize_hhmm(plan.fixed_event_to_add.end_time)
+            else None
+        )
         if src_draft is not None and str(src_draft.title or "").strip():
             s_t, e_t = _strip_hallucinated_explicit_times(
                 raw_prompt,
@@ -983,9 +1117,27 @@ def _execute_brain_plan_inner(
                 "end_time": e_t,
             }
             draft_payload["partial_task"] = {k: v for k, v in partial.items() if v is not None and v != []}
+        elif src_fe is not None and str(src_fe.title or "").strip():
+            day_val, days_to_check = _normalize_fixed_event_days(src_fe.day_of_week)
+            fe_s = _normalize_hhmm(src_fe.start_time)
+            fe_e = _normalize_hhmm(src_fe.end_time)
+            fe_cat = str(src_fe.category or "ACADEMIC_CLASS").upper()
+            if fe_cat not in _VALID_FIXED_CATEGORIES:
+                fe_cat = "ACADEMIC_CLASS"
+            partial_fe: Dict[str, Any] = {
+                "title": str(src_fe.title).strip(),
+                "day_of_week": day_val,
+                "start_time": fe_s,
+                "end_time": fe_e,
+                "category": fe_cat,
+            }
+            draft_payload["target_kind"] = "FIXED_EVENT"
+            draft_payload["partial_fixed_event"] = {k: v for k, v in partial_fe.items() if v is not None}
+            if not chips and fe_s:
+                chips = _build_fixed_event_duration_chips(fe_s, days_to_check, profile, pinned_raw)
         return _non_applied(
             status="NEEDS_CLARIFICATION",
-            intent="ADD_TASK",
+            intent="ADD_RECURRING" if draft_payload.get("target_kind") == "FIXED_EVENT" else "ADD_TASK",
             reply_vi=plan.reply_vi or "Bạn cho mình biết thêm thời gian hoặc hạn chót nhé?",
             profile=profile,
             tasks_raw=tasks_raw,
@@ -1070,6 +1222,7 @@ def _execute_brain_plan_inner(
     mutating_actions = {
         "ADD_TASKS",
         "ADD_FIXED_EVENT",
+        "UPDATE_FIXED_EVENT",
         "UPDATE_TASK",
         "DELETE_ITEM",
         "COMPLETE_TASK",
@@ -1100,6 +1253,7 @@ def _execute_brain_plan_inner(
     primary_intent = {
         "ADD_TASKS": "ADD_TASK",
         "ADD_FIXED_EVENT": "ADD_RECURRING",
+        "UPDATE_FIXED_EVENT": "ADD_RECURRING",
         "UPDATE_TASK": "ADJUST_DEADLINE",
         "DELETE_ITEM": "DELETE_ITEM",
         "COMPLETE_TASK": "COMPLETE_TASK",
@@ -1560,6 +1714,161 @@ def _execute_brain_plan_inner(
             notes_vi.append(f"Cập nhật công việc **{updated['title']}**.")
             default_replies.append(f"Đã cập nhật **{updated['title']}**.")
 
+        elif act == "UPDATE_FIXED_EVENT":
+            fe_upd = plan.fixed_event_update
+            if fe_upd is None:
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or "Bạn muốn sửa lịch cố định nào?",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+            existing_events = list(work_profile.fixed_events or [])
+            target_ev = _resolve_target_fixed_event(
+                fe_upd,
+                existing_events,
+                raw_prompt,
+                payload.get("chat_history"),
+            )
+            if target_ev is None:
+                ev_chips = [
+                    {"label": f"🔁 {e.title} ({e.start_time}–{e.end_time})", "prompt": f"Sửa lịch {e.title}"}
+                    for e in existing_events[:4]
+                    if e.title
+                ]
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or "Mình chưa xác định được lịch cố định nào cần sửa. Bạn chọn bên dưới nhé:",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips or ev_chips,
+                        meta=meta,
+                    )
+                )
+
+            new_title = fe_upd.new_title.strip() if fe_upd.new_title and fe_upd.new_title.strip() else target_ev.title
+            new_start = _normalize_hhmm(fe_upd.new_start_time) or target_ev.start_time
+            explicit_end = _normalize_hhmm(fe_upd.new_end_time)
+            if explicit_end is not None:
+                new_end = explicit_end
+            elif fe_upd.new_duration_min is not None:
+                dur_upd = max(15, round_up_to_15(int(fe_upd.new_duration_min)))
+                end_m = _hhmm_to_min(new_start) + dur_upd
+                if end_m >= 1440:
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="ADD_RECURRING",
+                            reply_vi=f"Không thể kéo dài **{new_title}** từ **{new_start}** thêm {dur_upd} phút vì sẽ vượt qua nửa đêm.",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            quick_chips=chips,
+                            meta=meta,
+                        )
+                    )
+                new_end = f"{end_m // 60:02d}:{end_m % 60:02d}"
+            elif fe_upd.new_start_time and new_start != target_ev.start_time:
+                orig_span = (_hhmm_to_min(target_ev.end_time) - _hhmm_to_min(target_ev.start_time)) % 1440 or 60
+                end_m = _hhmm_to_min(new_start) + orig_span
+                if end_m >= 1440:
+                    return _rollback(
+                        _non_applied(
+                            status="NEEDS_CLARIFICATION",
+                            intent="ADD_RECURRING",
+                            reply_vi=f"Khung giờ bắt đầu **{new_start}** cho **{new_title}** bị tràn sang ngày hôm sau.",
+                            profile=profile,
+                            tasks_raw=tasks_raw,
+                            pinned_raw=pinned_raw,
+                            t0=t0,
+                            quick_chips=chips,
+                            meta=meta,
+                        )
+                    )
+                new_end = f"{end_m // 60:02d}:{end_m % 60:02d}"
+            else:
+                new_end = target_ev.end_time
+
+            if _hhmm_to_min(new_end) <= _hhmm_to_min(new_start):
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi="Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        quick_chips=chips,
+                        meta=meta,
+                    )
+                )
+
+            if fe_upd.new_day_of_week is not None:
+                new_day_val, days_to_check = _normalize_fixed_event_days(fe_upd.new_day_of_week)
+            else:
+                new_day_val = target_ev.day_of_week
+                days_to_check = (
+                    list(WEEKDAYS)
+                    if new_day_val == "ALL"
+                    else (list(new_day_val) if isinstance(new_day_val, list) else [str(new_day_val)])
+                )
+
+            new_cat = str(fe_upd.new_category or target_ev.category or "ACADEMIC_CLASS").upper()
+            if new_cat not in _VALID_FIXED_CATEGORIES:
+                new_cat = target_ev.category or "ACADEMIC_CLASS"
+
+            # Validate DEF-2 against a temp profile with the target event itself removed (avoid self-conflict)
+            temp_comm = work_profile.model_dump(mode="json")
+            temp_comm["fixed_events"] = [e.model_dump(mode="json") for e in existing_events if e.event_id != target_ev.event_id]
+            temp_profile = CommitmentsProfile.model_validate(temp_comm)
+            dur_ev_upd = max(15, round_up_to_15(_hhmm_to_min(new_end) - _hhmm_to_min(new_start)))
+            overlap_upd = validate_fixed_interval_against_definition(
+                title=new_title,
+                days_to_check=days_to_check,
+                start_time=new_start,
+                end_time=new_end,
+                duration_min=dur_ev_upd,
+                profile=temp_profile,
+                pinned_raw=work_pins,
+                now_day=now_day,
+                intent="ADD_RECURRING",
+                t0=t0,
+                meta=meta,
+                prompt_prefix=f"Lịch lặp {new_title} hằng tuần ",
+            )
+            if overlap_upd is not None:
+                return _rollback(overlap_upd)
+
+            updated_ev = FixedEvent(
+                event_id=target_ev.event_id,
+                title=new_title,
+                day_of_week=new_day_val,
+                start_time=new_start,
+                end_time=new_end,
+                category=new_cat,
+            )
+            comm_updated = work_profile.model_dump(mode="json")
+            comm_updated["fixed_events"] = [
+                (updated_ev if e.event_id == target_ev.event_id else e).model_dump(mode="json")
+                for e in existing_events
+            ]
+            work_profile = CommitmentsProfile.model_validate(comm_updated)
+            notes_vi.append(f"Cập nhật lịch lặp **{updated_ev.title}** ({new_start}–{new_end}).")
+            default_replies.append(f"Đã cập nhật **{updated_ev.title}** ({new_start}–{new_end}).")
+
         elif act == "ADD_FIXED_EVENT":
             ev = plan.fixed_event_to_add
             if ev is None:
@@ -1578,37 +1887,70 @@ def _execute_brain_plan_inner(
                 )
             s_t = _normalize_hhmm(ev.start_time)
             e_t = _normalize_hhmm(ev.end_time)
-            if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
+            day_val, days_to_check = _normalize_fixed_event_days(ev.day_of_week)
+            cat = str(ev.category or "ACADEMIC_CLASS").upper()
+            if cat not in _VALID_FIXED_CATEGORIES:
+                cat = "ACADEMIC_CLASS"
+
+            if ev.title and s_t and not _prompt_has_duration_or_time_range(raw_prompt, pending_draft):
+                # DEF-1: user only specified start time without duration or end time -> ask instead of guessing 60m!
+                fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins)
                 return _rollback(
                     _non_applied(
                         status="NEEDS_CLARIFICATION",
                         intent="ADD_RECURRING",
-                        reply_vi=plan.reply_vi or "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?",
+                        reply_vi=f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?",
                         profile=profile,
                         tasks_raw=tasks_raw,
                         pinned_raw=pinned_raw,
                         t0=t0,
-                        quick_chips=chips,
+                        pending_draft={
+                            "intent": "LLM_FOLLOWUP",
+                            "target_kind": "FIXED_EVENT",
+                            "partial_fixed_event": {
+                                "title": ev.title.strip(),
+                                "day_of_week": day_val,
+                                "start_time": s_t,
+                                "category": cat,
+                            },
+                        },
+                        missing_fields=["duration_min"],
+                        quick_chips=fe_chips,
                         meta=meta,
+                        plan_summary_vi="DEF-1: Chặn tự đoán thời lượng lịch lặp khi user chỉ nêu giờ bắt đầu.",
                     )
                 )
 
-            raw_days = [str(d).strip() for d in (ev.day_of_week or []) if str(d).strip()]
-            if not raw_days or any(d.upper() == "ALL" for d in raw_days):
-                day_val: Any = "ALL"
-                days_to_check = list(WEEKDAYS)
-            else:
-                valid_days = [w for d in raw_days for w in WEEKDAYS if w.lower() == d.lower()]
-                valid_days = list(dict.fromkeys(valid_days))
-                if not valid_days or len(valid_days) == 7:
-                    day_val = "ALL"
-                    days_to_check = list(WEEKDAYS)
-                elif len(valid_days) == 1:
-                    day_val = valid_days[0]
-                    days_to_check = [valid_days[0]]
-                else:
-                    day_val = valid_days
-                    days_to_check = list(valid_days)
+            if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
+                fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins) if (ev.title and s_t) else chips
+                return _rollback(
+                    _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_RECURRING",
+                        reply_vi=plan.reply_vi or (f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?" if (ev.title and s_t) else "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?"),
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        pending_draft=(
+                            {
+                                "intent": "LLM_FOLLOWUP",
+                                "target_kind": "FIXED_EVENT",
+                                "partial_fixed_event": {
+                                    "title": ev.title.strip(),
+                                    "day_of_week": day_val,
+                                    "start_time": s_t,
+                                    "category": cat,
+                                },
+                            }
+                            if (ev.title and s_t)
+                            else None
+                        ),
+                        missing_fields=["duration_min"] if (ev.title and s_t) else ["time_range"],
+                        quick_chips=fe_chips,
+                        meta=meta,
+                    )
+                )
 
             span_ev = (_hhmm_to_min(e_t) - _hhmm_to_min(s_t)) % 1440
             dur_ev = max(15, round_up_to_15(span_ev or 60))
@@ -1644,9 +1986,6 @@ def _execute_brain_plan_inner(
                     )
                 )
 
-            cat = str(ev.category or "ACADEMIC_CLASS").upper()
-            if cat not in _VALID_FIXED_CATEGORIES:
-                cat = "ACADEMIC_CLASS"
             new_event = FixedEvent(
                 event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
                 title=ev.title.strip(),
@@ -2033,23 +2372,74 @@ def _execute_brain_plan_inner(
                 comm["estimate_habit"] = pu.estimate_habit.upper()
 
             habits_list = list(comm.get("personal_habits") or [])
+            fixed_from_habit_msg: Optional[str] = None
             if pu.remove_habit_name:
                 rem_norm = _strip_accents(pu.remove_habit_name).lower()
                 habits_list = [h for h in habits_list if rem_norm not in _strip_accents(h.get("name", "")).lower()]
             if pu.add_habit_name:
-                win = str(pu.add_habit_window or "ANYTIME").upper()
-                if win not in _VALID_WINDOWS:
-                    win = "ANYTIME"
-                new_h = PersonalHabit(
-                    habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
-                    name=pu.add_habit_name.strip(),
-                    preferred_window=win,
-                    frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
-                    duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
-                    category="HABIT",
-                    cognitive_load=1,
-                ).model_dump(mode="json")
-                habits_list.append(new_h)
+                # If the user gave an explicit clock hour (e.g. "Học bài mỗi ngày vào 21h, kéo dài 2 tiếng"),
+                # store it as a FixedEvent at that exact clock interval instead of a flexible PersonalHabit!
+                norm_raw = _strip_accents(raw_prompt).lower()
+                ev_s, ev_e = _extract_time_range(norm_raw)
+                if not (ev_s and ev_e):
+                    m_clk = _EXPLICIT_CLOCK_RE.search(norm_raw)
+                    if m_clk:
+                        s_parsed = _parse_clock_token(m_clk.group(0))
+                        if s_parsed:
+                            dur_p, dur_inf = _extract_flexible_duration_min(norm_raw)
+                            dur_use = int(dur_p) if (dur_p and not dur_inf) else int(pu.add_habit_dur or 60)
+                            dur_use = max(15, round_up_to_15(dur_use))
+                            s_min = _hhmm_to_min(s_parsed)
+                            e_min = min(23 * 60 + 59, s_min + dur_use)
+                            if e_min > s_min:
+                                ev_s = s_parsed
+                                ev_e = f"{e_min // 60:02d}:{e_min % 60:02d}"
+                if ev_s and ev_e and _hhmm_to_min(ev_e) > _hhmm_to_min(ev_s):
+                    rec_days = _extract_recurring_days(norm_raw)
+                    day_val: Any = "ALL" if (not rec_days or rec_days == "ALL" or len(rec_days) == 7) else rec_days
+                    days_to_check = list(WEEKDAYS) if day_val == "ALL" else list(day_val)
+                    tmp_prof = CommitmentsProfile.model_validate(comm)
+                    overlap_resp = validate_fixed_interval_against_definition(
+                        profile=tmp_prof,
+                        pinned_raw=work_pins,
+                        title=pu.add_habit_name.strip(),
+                        days_to_check=days_to_check,
+                        start_time=ev_s,
+                        end_time=ev_e,
+                        now_day=now_day,
+                        intent="ADD_RECURRING",
+                        t0=t0,
+                        meta=meta,
+                        prompt_prefix=f"Thêm lịch lặp {pu.add_habit_name.strip()}",
+                    )
+                    if overlap_resp is not None:
+                        overlap_resp["updated_tasks"] = tasks_raw
+                        return _rollback(overlap_resp)
+                    new_ev = FixedEvent(
+                        event_id=f"EV_{int(time.time() * 1000) % 100000}",
+                        title=pu.add_habit_name.strip(),
+                        day_of_week=day_val,
+                        start_time=ev_s,
+                        end_time=ev_e,
+                        category="ACADEMIC_CLASS",
+                    ).model_dump(mode="json")
+                    comm["fixed_events"] = list(comm.get("fixed_events") or []) + [new_ev]
+                    fixed_from_habit_msg = f"Đã thêm lịch lặp **{pu.add_habit_name.strip()}** ({ev_s}–{ev_e})."
+                    primary_intent = "ADD_RECURRING"
+                else:
+                    win = str(pu.add_habit_window or "ANYTIME").upper()
+                    if win not in _VALID_WINDOWS:
+                        win = "ANYTIME"
+                    new_h = PersonalHabit(
+                        habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
+                        name=pu.add_habit_name.strip(),
+                        preferred_window=win,
+                        frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),
+                        duration_min=max(15, round_up_to_15(int(pu.add_habit_dur or 30))),
+                        category="HABIT",
+                        cognitive_load=1,
+                    ).model_dump(mode="json")
+                    habits_list.append(new_h)
             comm["personal_habits"] = habits_list
             work_profile = CommitmentsProfile.model_validate(comm)
             profile_changes: List[str] = []
@@ -2059,12 +2449,16 @@ def _execute_brain_plan_inner(
                 profile_changes.append("khung giờ tập trung")
             if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
                 profile_changes.append("thói quen ước lượng")
-            if pu.add_habit_name:
+            if pu.add_habit_name and not fixed_from_habit_msg:
                 profile_changes.append(f"thêm thói quen **{pu.add_habit_name.strip()}**")
             if pu.remove_habit_name:
                 profile_changes.append(f"xóa thói quen **{pu.remove_habit_name.strip()}**")
             notes_vi.append("Cập nhật giờ ngủ / thói quen cá nhân.")
-            if profile_changes:
+            if fixed_from_habit_msg and not profile_changes:
+                default_replies.append(fixed_from_habit_msg)
+            elif fixed_from_habit_msg and profile_changes:
+                default_replies.append(f"{fixed_from_habit_msg} Đã cập nhật {', '.join(profile_changes)}.")
+            elif profile_changes:
                 default_replies.append(f"Đã cập nhật {', '.join(profile_changes)}.")
             else:
                 default_replies.append("Đã cập nhật cài đặt cá nhân.")

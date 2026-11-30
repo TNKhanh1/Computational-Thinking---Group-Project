@@ -40,6 +40,8 @@ from smartschedule.nlp import chat_brain
 from smartschedule.nlp.chat_brain import (
     BrainCompleteSpec,
     BrainDeleteSpec,
+    BrainFixedEventSpec,
+    BrainFixedEventUpdateSpec,
     BrainTaskSpec,
     BrainTaskUpdateSpec,
     ChatBrainPlan,
@@ -510,3 +512,256 @@ def test_benchmark_suite_has_40_plus_cases_and_scorer_covers_all_actions():
         tasks_to_add=[BrainTaskSpec(title="Ôn Lý", duration_min=60, deadline_day="Friday")],
     )
     assert llm_diagnose._score(ok_comp_plan, comp_case) == (True, True)
+
+    fe_upd_case = next(c for c in llm_diagnose.CASES if c.expected_action == "UPDATE_FIXED_EVENT" and "fixed_update.new_duration_min" in c.checks)
+    ok_fe_upd = ChatBrainPlan(
+        thinking_summary_vi="ok",
+        action="UPDATE_FIXED_EVENT",
+        reply_vi="Đã cập nhật.",
+        fixed_event_update=BrainFixedEventUpdateSpec(target_event_id="FE_ENG", new_duration_min=90),
+    )
+    assert llm_diagnose._score(ok_fe_upd, fe_upd_case) == (True, True)
+
+
+def test_two_turn_fixed_event_start_only_intercept_and_fast_path_completion(monkeypatch):
+    """Turn 1: LLM guesses 60m for '19h40 mỗi tối' -> DEF-1 intercepts; Turn 2: 'Thời gian là 90 phút' -> 19:40-21:10 (0 API calls)."""
+    monkeypatch.setattr(
+        "smartschedule.api.chat.handlers.plan_chat_turn_with_llm",
+        lambda **kw: (
+            ChatBrainPlan(
+                thinking_summary_vi="Thêm lịch lặp Học tiếng Anh 19:40-20:40.",
+                action="ADD_FIXED_EVENT",
+                reply_vi="Đã thêm Học tiếng Anh.",
+                fixed_event_to_add=BrainFixedEventSpec(
+                    title="Học tiếng Anh",
+                    day_of_week=["ALL"],
+                    start_time="19:40",
+                    end_time="20:40",
+                    category="ACADEMIC_CLASS",
+                ),
+            ),
+            {"model_used": "deepseek-chat", "parse_ms": 20.0, "provider": "deepseek"},
+        ),
+    )
+    monkeypatch.setattr("smartschedule.api.chat.handlers.get_chat_brain_status", lambda **kw: {"llm_active": True})
+
+    t1 = process_chat_turn(
+        {
+            "prompt": "Tôi cần đi học tiếng anh vào 19h40 mỗi tối",
+            "commitments": _profile().model_dump(mode="json"),
+            "tasks": [],
+            "auto_save": False,
+        }
+    )
+    assert t1["status"] == "NEEDS_CLARIFICATION"
+    assert t1["pending_draft"]["target_kind"] == "FIXED_EVENT"
+    assert t1["pending_draft"]["partial_fixed_event"]["start_time"] == "19:40"
+    assert t1["updated_commitments"]["fixed_events"][-1]["title"] != "Học tiếng Anh"
+
+    # Turn 2 must succeed deterministically with 0 LLM calls even if LLM would fail
+    monkeypatch.setattr(
+        "smartschedule.api.chat.handlers.plan_chat_turn_with_llm",
+        lambda **kw: (_ for _ in ()).throw(AssertionError("LLM must not be called on fast-path follow-up")),
+    )
+    t2 = process_chat_turn(
+        {
+            "prompt": "Thời gian là 90 phút",
+            "commitments": t1["updated_commitments"],
+            "tasks": [],
+            "pending_draft": t1["pending_draft"],
+            "auto_save": False,
+        }
+    )
+    assert t2["status"] == "APPLIED"
+    added_ev = next(e for e in t2["updated_commitments"]["fixed_events"] if e["title"] == "Học tiếng Anh")
+    assert added_ev["start_time"] == "19:40"
+    assert added_ev["end_time"] == "21:10"
+
+
+def test_update_fixed_event_recency_and_def2_sleep_guard():
+    prof = _profile().model_copy(
+        update={
+            "fixed_events": [
+                FixedEvent(event_id="MEAL_LUNCH", title="Ăn trưa", day_of_week="ALL", start_time="12:00", end_time="12:45", category="MEAL"),
+                FixedEvent(event_id="FE_CHAT_99", title="Học tiếng Anh", day_of_week="ALL", start_time="19:40", end_time="20:40", category="ACADEMIC_CLASS"),
+            ]
+        }
+    )
+    t0 = time.perf_counter()
+    finalize = functools.partial(
+        _finalize_solve_and_package,
+        algorithm="SCORED_GREEDY",
+        workspace_id="fe_upd_ws",
+        auto_save=False,
+        t0=t0,
+    )
+    # Even without target_event_id and with an earlier PDF turn in chat_history, recency resolves FE_CHAT_99
+    res = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Cập nhật thời lượng lịch vừa thêm thành 90 phút.",
+            action="UPDATE_FIXED_EVENT",
+            reply_vi="Đã cập nhật **Học tiếng Anh** (19:40–21:10).",
+            fixed_event_update=BrainFixedEventUpdateSpec(new_duration_min=90),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 15.0, "provider": "deepseek"},
+        profile=prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="fe_upd_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={
+            "prompt": "Thời gian là 90 phút",
+            "chat_history": [
+                {"role": "user", "text": "Đọc file PDF đề thi giúp mình"},
+                {"role": "assistant", "text": "Bạn cho mình biết tên môn để xếp lịch làm đề PDF nhé."},
+                {"role": "user", "text": "Tôi cần đi học tiếng anh vào 19h40 mỗi tối"},
+                {"role": "assistant", "text": "Đã ghi nhận lớp Học tiếng Anh cố định hằng ngày lúc 19:40–20:40."},
+            ],
+        },
+    )
+    assert res is not None and res["status"] == "APPLIED"
+    eng = next(e for e in res["updated_commitments"]["fixed_events"] if e["event_id"] == "FE_CHAT_99")
+    assert eng["start_time"] == "19:40" and eng["end_time"] == "21:10"
+
+    # DEF-2 safety: extending a late event (22:30-23:00) by 90m -> 24:00 / overlaps 23:30 sleep -> blocked
+    late_prof = _profile().model_copy(
+        update={
+            "fixed_events": [
+                FixedEvent(event_id="FE_LATE", title="Đọc sách tối", day_of_week="ALL", start_time="22:30", end_time="23:00", category="ACADEMIC_CLASS"),
+            ]
+        }
+    )
+    res_late = execute_brain_plan(
+        plan=ChatBrainPlan(
+            thinking_summary_vi="Kéo dài lên 90 phút.",
+            action="UPDATE_FIXED_EVENT",
+            reply_vi="Ok",
+            fixed_event_update=BrainFixedEventUpdateSpec(target_event_id="FE_LATE", new_duration_min=90),
+        ),
+        meta={"model_used": "deepseek-chat", "parse_ms": 10.0},
+        profile=late_prof,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="fe_upd_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=t0,
+        last_task_id=None,
+        finalize_fn=finalize,
+        past_time_checker=_build_past_time_clarification,
+        disruption_handler=None,
+        payload={"prompt": "Kéo dài Đọc sách tối thành 90 phút"},
+    )
+    assert res_late is not None and res_late["status"] == "NEEDS_CLARIFICATION"
+
+
+def test_user_context_recency_split_and_fixed_event_sanitization():
+    prof = _profile().model_copy(
+        update={
+            "fixed_events": [
+                FixedEvent(event_id="MEAL_LUNCH", title="Ăn trưa", day_of_week="ALL", start_time="12:00", end_time="12:45", category="MEAL"),
+                FixedEvent(event_id="FE_CHAT_12", title="Học tiếng Anh", day_of_week="ALL", start_time="19:40", end_time="20:40", category="ACADEMIC_CLASS"),
+            ]
+        }
+    )
+    ctx = build_chat_brain_user_context(
+        prompt="Thời gian là 90 phút",
+        profile=prof,
+        tasks_raw=[],
+        chat_history=[
+            {"role": "user", "text": "Tách file PDF đề thi Toán"},
+            {"role": "assistant", "text": "Bạn muốn đặt tên gì cho đề PDF?"},
+            {"role": "user", "text": "Tôi cần đi học tiếng anh vào 19h40 mỗi tối"},
+            {"role": "assistant", "text": "Đã ghi nhận lớp Học tiếng Anh lúc 19:40–20:40."},
+        ],
+    )
+    assert "EARLIER CONVERSATION (BACKGROUND ONLY" in ctx
+    assert "IMMEDIATELY PREVIOUS TURN (PRIMARY ANCHOR" in ctx
+    assert "Last interacted fixed event" in ctx and "FE_CHAT_12" in ctx
+
+    # Coercion for UPDATE_FIXED_EVENT aliases and messy fields
+    parsed = chat_brain._parse_plan_from_text(
+        json.dumps(
+            {
+                "action": "edit_fixed_event",
+                "reply_vi": "Đã cập nhật.",
+                "fixed_event_update": {
+                    "target_title_hint": "Học tiếng Anh",
+                    "new_duration_min": "90 phút",
+                    "new_day_of_week": "T2, T4, T6",
+                    "new_start_time": "19h40",
+                    "new_category": "class",
+                },
+            },
+            ensure_ascii=False,
+        )
+    )
+    assert parsed is not None
+    assert parsed.action == "UPDATE_FIXED_EVENT"
+    assert parsed.fixed_event_update.new_duration_min == 90
+    assert parsed.fixed_event_update.new_day_of_week == ["Monday", "Wednesday", "Friday"]
+    assert parsed.fixed_event_update.new_start_time == "19:40"
+    assert parsed.fixed_event_update.new_category == "ACADEMIC_CLASS"
+
+
+def test_short_polite_followups_complete_task_and_end_clock_drafts(monkeypatch):
+    monkeypatch.setattr(
+        "smartschedule.api.chat.handlers.plan_chat_turn_with_llm",
+        lambda **kw: (_ for _ in ()).throw(AssertionError("Fast-path should handle polite follow-up without LLM")),
+    )
+    # 1. Fixed event completed via end-clock follow-up ("đến 21h10 nhé")
+    fe_draft = {
+        "intent": "LLM_FOLLOWUP",
+        "target_kind": "FIXED_EVENT",
+        "partial_fixed_event": {
+            "title": "Học tiếng Anh",
+            "day_of_week": "ALL",
+            "start_time": "19:40",
+            "category": "ACADEMIC_CLASS",
+        },
+    }
+    res_end = process_chat_turn(
+        {
+            "prompt": "đến 21h10 nhé",
+            "commitments": _profile().model_dump(mode="json"),
+            "tasks": [],
+            "pending_draft": fe_draft,
+            "auto_save": False,
+        }
+    )
+    assert res_end["status"] == "APPLIED"
+    eng = next(e for e in res_end["updated_commitments"]["fixed_events"] if e["title"] == "Học tiếng Anh")
+    assert eng["start_time"] == "19:40" and eng["end_time"] == "21:10"
+
+    # 2. Task draft completed via polite duration ("tầm 1 tiếng rưỡi nhé")
+    task_draft = {
+        "intent": "LLM_FOLLOWUP",
+        "partial_task": {
+            "title": "Đi bơi",
+            "deadline_day": "Monday",
+            "start_after_day": "Monday",
+            "start_after_time": "19:00",
+            "category": "HABIT",
+        },
+    }
+    res_task = process_chat_turn(
+        {
+            "prompt": "tầm 1 tiếng rưỡi nhé",
+            "commitments": _profile().model_dump(mode="json"),
+            "tasks": [],
+            "pending_draft": task_draft,
+            "auto_save": False,
+        }
+    )
+    assert res_task["status"] == "APPLIED"
+    assert res_task["updated_tasks"][0]["duration_min"] == 90
