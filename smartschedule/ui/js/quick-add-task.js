@@ -1,0 +1,482 @@
+/**
+ * User-First Quick Add Task Modal:
+ *  - Clean 3-field form: Title, Duration (minutes), and Deadline (date/time or flexible).
+ *  - If any field is omitted (or user clicks "Gợi ý AI"), calls POST /api/tasks/suggest-options
+ *    and renders 3 selectable AI options grounded in real free slots.
+ */
+
+import { api } from "./api.js";
+import { state } from "./state.js";
+import {
+  CATEGORY_LABELS,
+  USER_LOAD_LABELS,
+  addDays,
+  dateAndTimeToDeadlineDay,
+  esc,
+  fmtDDMM,
+  fmtISODate,
+  parseWeekStartDate,
+  resolveNowSlot,
+  slotToDayIndex,
+} from "./utils.js";
+
+function parseLocalDateTime(ymd, hhmm) {
+  const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const t = String(hhmm || "23:59").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m || !t) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(t[1]), Number(t[2]), 0, 0);
+}
+
+function resolveNowDate() {
+  const nowMatch = String(state.commitments?.now || "").match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/
+  );
+  if (nowMatch) {
+    return new Date(
+      Number(nowMatch[1]),
+      Number(nowMatch[2]) - 1,
+      Number(nowMatch[3]),
+      Number(nowMatch[4]),
+      Number(nowMatch[5]),
+      0,
+      0
+    );
+  }
+  return new Date();
+}
+
+export function renderQuickAddTaskModal(modalRoot, callbacks) {
+  const bodyEl = modalRoot.querySelector("#quickAddTaskModalBody");
+  if (!bodyEl) return;
+
+  const horizonDays = Math.max(7, Math.min(14, Number(state.commitments?.horizon_days) || 7));
+  const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
+  const nowSlot = resolveNowSlot(state.commitments);
+  const todayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
+
+  const todayDateObj = addDays(wsDate, todayIdx);
+  const tomorrowDateObj = addDays(wsDate, Math.min(horizonDays - 1, todayIdx + 1));
+  const weekendIdx = Math.min(horizonDays - 1, Math.max(todayIdx, 6));
+  const weekendDateObj = addDays(wsDate, weekendIdx);
+
+  const minDate = fmtISODate(todayDateObj);
+  const maxDate = fmtISODate(addDays(wsDate, horizonDays - 1));
+  const todayIso = fmtISODate(todayDateObj);
+  const tomorrowIso = fmtISODate(tomorrowDateObj);
+  const weekendIso = fmtISODate(weekendDateObj);
+
+  let explicitNoDeadline = false;
+  let lastOptions = [];
+  let selectedOptionId = null;
+  let selectedMeta = null;
+  let busySuggest = false;
+
+  bodyEl.innerHTML = `
+    <form id="frmQuickAddTask" class="quick-add-form" novalidate>
+      <div class="field">
+        <label for="inpQuickTaskTitle">1. Tên công việc</label>
+        <input
+          type="text"
+          id="inpQuickTaskTitle"
+          class="input"
+          placeholder="VD: Ôn thi Giải tích, Làm Lab 04, Đọc tài liệu..."
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="field">
+        <label for="inpQuickTaskDuration">2. Thời lượng dự kiến (phút, bội số 15p)</label>
+        <div class="quick-add-duration-row">
+          <input
+            type="number"
+            id="inpQuickTaskDuration"
+            class="input mono"
+            min="15"
+            max="360"
+            step="15"
+            placeholder="Để trống để AI gợi ý"
+            style="width:185px;"
+          />
+          <div class="pill-choices" id="quickDurationPills">
+            ${[30, 45, 60, 90, 120]
+              .map(
+                (m) =>
+                  `<button type="button" class="pill-choice mono" data-quick-dur="${m}">${m}p</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="inpQuickTaskDueDate">3. Hạn chót (Deadline)</label>
+        <div class="quick-add-deadline-row">
+          <input
+            type="date"
+            id="inpQuickTaskDueDate"
+            class="input mono"
+            min="${minDate}"
+            max="${maxDate}"
+            value=""
+            aria-label="Ngày hạn chót"
+          />
+          <input
+            type="time"
+            id="inpQuickTaskDueTime"
+            class="input mono"
+            value=""
+            aria-label="Giờ hạn chót"
+          />
+          <button type="button" class="btn btn-sm btn-ghost" id="btnQuickClearDeadline" title="Xóa hạn chót để AI gợi ý" hidden>
+            Xóa hạn
+          </button>
+        </div>
+        <div class="pill-choices" id="quickDeadlineChips" style="margin-top:4px;">
+          <button type="button" class="pill-choice" data-quick-dl="today">Hôm nay (${fmtDDMM(todayDateObj)})</button>
+          <button type="button" class="pill-choice" data-quick-dl="tomorrow">Ngày mai (${fmtDDMM(tomorrowDateObj)})</button>
+          <button type="button" class="pill-choice" data-quick-dl="weekend">Cuối tuần (${fmtDDMM(weekendDateObj)})</button>
+          <button type="button" class="pill-choice" data-quick-dl="none">Không hạn (linh hoạt)</button>
+        </div>
+      </div>
+
+      <div id="quickTaskAiPanel" class="quick-add-ai-panel" hidden></div>
+
+      <div class="quick-add-actions">
+        <button type="button" class="btn btn-tonal" id="btnQuickTaskSuggest">
+          ✨ Gợi ý AI
+        </button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-ghost" data-close-modal="quickAddTaskModal">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnQuickTaskSubmit">
+            ➕ Thêm &amp; Xếp lịch
+          </button>
+        </div>
+      </div>
+    </form>
+  `;
+
+  const formEl = bodyEl.querySelector("#frmQuickAddTask");
+  const titleEl = bodyEl.querySelector("#inpQuickTaskTitle");
+  const durEl = bodyEl.querySelector("#inpQuickTaskDuration");
+  const dueDateEl = bodyEl.querySelector("#inpQuickTaskDueDate");
+  const dueTimeEl = bodyEl.querySelector("#inpQuickTaskDueTime");
+  const clearDlBtn = bodyEl.querySelector("#btnQuickClearDeadline");
+  const aiPanelEl = bodyEl.querySelector("#quickTaskAiPanel");
+  const suggestBtn = bodyEl.querySelector("#btnQuickTaskSuggest");
+
+  const syncDurationPills = () => {
+    const val = Number(durEl.value);
+    bodyEl.querySelectorAll("[data-quick-dur]").forEach((btn) => {
+      btn.classList.toggle("active", Boolean(durEl.value) && Number(btn.getAttribute("data-quick-dur")) === val);
+    });
+  };
+
+  const syncDeadlineChips = () => {
+    const dVal = dueDateEl.value;
+    clearDlBtn.hidden = !dVal && !dueTimeEl.value && !explicitNoDeadline;
+    bodyEl.querySelectorAll("[data-quick-dl]").forEach((btn) => {
+      const kind = btn.getAttribute("data-quick-dl");
+      let active = false;
+      if (kind === "none") active = explicitNoDeadline;
+      else if (kind === "today") active = !explicitNoDeadline && dVal === todayIso;
+      else if (kind === "tomorrow") active = !explicitNoDeadline && dVal === tomorrowIso;
+      else if (kind === "weekend") active = !explicitNoDeadline && dVal === weekendIso;
+      btn.classList.toggle("active", active);
+    });
+  };
+
+  // Wire duration pills (toggle off if clicked twice)
+  bodyEl.querySelectorAll("[data-quick-dur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-quick-dur");
+      if (durEl.value === target) {
+        durEl.value = "";
+      } else {
+        durEl.value = target;
+      }
+      syncDurationPills();
+    });
+  });
+  durEl.addEventListener("input", syncDurationPills);
+
+  // Wire deadline chips & inputs
+  bodyEl.querySelectorAll("[data-quick-dl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.getAttribute("data-quick-dl");
+      if (kind === "none") {
+        if (explicitNoDeadline) {
+          explicitNoDeadline = false;
+        } else {
+          explicitNoDeadline = true;
+          dueDateEl.value = "";
+          dueTimeEl.value = "";
+        }
+      } else {
+        explicitNoDeadline = false;
+        if (kind === "today") {
+          dueDateEl.value = todayIso;
+          dueTimeEl.value = dueTimeEl.value || "23:59";
+        } else if (kind === "tomorrow") {
+          dueDateEl.value = tomorrowIso;
+          dueTimeEl.value = dueTimeEl.value || "21:00";
+        } else if (kind === "weekend") {
+          dueDateEl.value = weekendIso;
+          dueTimeEl.value = dueTimeEl.value || "23:59";
+        }
+      }
+      syncDeadlineChips();
+    });
+  });
+
+  dueDateEl.addEventListener("change", () => {
+    if (dueDateEl.value) {
+      explicitNoDeadline = false;
+      if (!dueTimeEl.value) dueTimeEl.value = "23:59";
+    }
+    syncDeadlineChips();
+  });
+  dueTimeEl.addEventListener("change", () => {
+    if (dueTimeEl.value && !dueDateEl.value) {
+      dueDateEl.value = todayIso;
+      explicitNoDeadline = false;
+    }
+    syncDeadlineChips();
+  });
+  clearDlBtn.addEventListener("click", () => {
+    explicitNoDeadline = false;
+    dueDateEl.value = "";
+    dueTimeEl.value = "";
+    syncDeadlineChips();
+  });
+
+  const applyOptionToForm = (opt) => {
+    if (!opt) return;
+    selectedOptionId = opt.id;
+    selectedMeta = opt;
+    if (opt.title) titleEl.value = opt.title;
+    if (opt.duration_min) durEl.value = String(opt.duration_min);
+    if (opt.deadline_date) {
+      explicitNoDeadline = false;
+      dueDateEl.value = opt.deadline_date;
+      dueTimeEl.value = opt.deadline_time || "23:59";
+    } else {
+      explicitNoDeadline = true;
+      dueDateEl.value = "";
+      dueTimeEl.value = "";
+    }
+    syncDurationPills();
+    syncDeadlineChips();
+    aiPanelEl.querySelectorAll(".quick-add-option-card").forEach((card) => {
+      card.classList.toggle("selected", card.getAttribute("data-opt-id") === selectedOptionId);
+    });
+  };
+
+  const buildNewTaskAndSubmit = ({ forceDefaults = false } = {}) => {
+    const title = titleEl.value.trim();
+    if (!title) {
+      callbacks.onToast?.("Bạn hãy nhập tên công việc hoặc chọn 1 gợi ý AI nhé.", "warn");
+      titleEl.focus();
+      return;
+    }
+
+    const rawDurNum = Number(durEl.value);
+    const durMin =
+      rawDurNum > 0
+        ? Math.max(15, Math.min(360, Math.ceil(rawDurNum / 15) * 15))
+        : forceDefaults
+          ? 60
+          : null;
+
+    if (!durMin) return;
+
+    const useNoDl = explicitNoDeadline || (forceDefaults && !dueDateEl.value);
+    const dueDate = useNoDl ? "" : dueDateEl.value;
+    const dueTime = useNoDl ? "" : dueTimeEl.value || "23:59";
+
+    if (dueDate) {
+      const nowDt = resolveNowDate();
+      const dueDt = parseLocalDateTime(dueDate, dueTime);
+      if (dueDt && dueDt.getTime() <= nowDt.getTime()) {
+        callbacks.onToast?.(
+          "⏰ Hạn chót bạn chọn đã qua thời gian hiện tại rồi. Vui lòng chọn ngày/giờ ở tương lai.",
+          "danger"
+        );
+        return;
+      }
+    }
+
+    const isSplit =
+      selectedMeta && typeof selectedMeta.is_splittable === "boolean"
+        ? selectedMeta.is_splittable
+        : durMin >= 90;
+
+    const newTask = {
+      task_id: `T${Date.now().toString().slice(-5)}`,
+      title,
+      duration_min: durMin,
+      deadline_day: dueDate ? dateAndTimeToDeadlineDay(dueDate, state.commitments?.planning_week_start) : null,
+      deadline_time: dueDate ? dueTime : null,
+      due: dueDate ? `${dueDate}T${dueTime}:00+07:00` : null,
+      priority: Number(selectedMeta?.priority) || 3,
+      category: selectedMeta?.category || "ASSIGNMENT",
+      cognitive_load: Number(selectedMeta?.cognitive_load) || 2,
+      preferred_window: selectedMeta?.preferred_window || "ANYTIME",
+      is_splittable: isSplit,
+      work_rhythm: isSplit ? "BALANCED" : null,
+      min_chunk_min: isSplit ? 45 : durMin,
+      max_chunk_min: isSplit ? 90 : durMin,
+      start_after: null,
+      depends_on: [],
+      buffer_mode: state.commitments?.buffer_mode || "HABIT",
+    };
+
+    callbacks.onAddTask?.(newTask);
+  };
+
+  const renderAiOptionsPanel = (res, { autoTriggered = false, missingLabels = [] } = {}) => {
+    lastOptions = Array.isArray(res?.options) ? res.options : [];
+    const isGemini = res?.source === "gemini";
+    const sourceBadge = isGemini
+      ? `<span class="badge badge-ok">✨ Gemini AI${res?.model ? ` (${esc(res.model)})` : ""}</span>`
+      : `<span class="badge badge-info">⚡ Gợi ý từ lịch trống</span>`;
+
+    const missingNotice =
+      autoTriggered && missingLabels.length
+        ? `<div class="quick-add-ai-notice">
+             <span>Bạn đang bỏ trống <strong>${esc(missingLabels.join(", "))}</strong> — chọn 1 phương án AI gợi ý bên dưới để chốt nhanh:</span>
+             ${
+               titleEl.value.trim()
+                 ? `<button type="button" class="btn btn-sm btn-ghost" id="btnQuickTaskForceAdd">Bỏ qua &amp; thêm mặc định (60p · linh hoạt)</button>`
+                 : ""
+             }
+           </div>`
+        : "";
+
+    aiPanelEl.hidden = false;
+    aiPanelEl.innerHTML = `
+      <div class="quick-add-ai-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${sourceBadge}
+          <span style="font-size:12px;color:var(--p-muted);">${esc(res?.schedule_context_vi || "")}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="btnQuickRefreshSuggest" title="Tạo lại gợi ý khác">↻ Làm mới</button>
+      </div>
+      ${missingNotice}
+      <div class="quick-add-options-list">
+        ${lastOptions
+          .map(
+            (opt) => `
+            <div class="quick-add-option-card ${selectedOptionId === opt.id ? "selected" : ""}" data-opt-id="${esc(opt.id)}" role="button" tabindex="0">
+              <div class="quick-add-option-top">
+                <div style="min-width:0;">
+                  <span class="badge badge-neutral" style="margin-bottom:4px;">${esc(opt.label)}</span>
+                  <div class="quick-add-option-title">${esc(opt.title)}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" data-apply-option="${esc(opt.id)}">Chọn &amp; Thêm</button>
+              </div>
+              <div class="quick-add-option-meta">
+                <span class="mono">⏱️ ${Number(opt.duration_min || 60)}p</span>
+                <span>📅 ${esc(opt.deadline_label_vi || "Linh hoạt")}</span>
+                <span>🎯 ${esc(USER_LOAD_LABELS[opt.cognitive_load] || "Mức vừa")}</span>
+                <span>📂 ${esc(CATEGORY_LABELS[opt.category] || opt.category)}</span>
+              </div>
+              <div class="quick-add-option-reason">${esc(opt.reason_vi || "")}</div>
+            </div>`
+          )
+          .join("")}
+      </div>
+    `;
+
+    aiPanelEl.querySelector("#btnQuickTaskForceAdd")?.addEventListener("click", () => {
+      buildNewTaskAndSubmit({ forceDefaults: true });
+    });
+    aiPanelEl.querySelector("#btnQuickRefreshSuggest")?.addEventListener("click", () => {
+      fetchAiSuggestions({ autoTriggered: false });
+    });
+
+    aiPanelEl.querySelectorAll(".quick-add-option-card").forEach((card) => {
+      const optId = card.getAttribute("data-opt-id");
+      const opt = lastOptions.find((o) => o.id === optId);
+      if (!opt) return;
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-apply-option]")) return;
+        applyOptionToForm(opt);
+      });
+      card.addEventListener("keydown", (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          applyOptionToForm(opt);
+        }
+      });
+    });
+
+    aiPanelEl.querySelectorAll("[data-apply-option]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const optId = btn.getAttribute("data-apply-option");
+        const opt = lastOptions.find((o) => o.id === optId);
+        if (!opt) return;
+        applyOptionToForm(opt);
+        buildNewTaskAndSubmit({ forceDefaults: false });
+      });
+    });
+  };
+
+  const fetchAiSuggestions = async ({ autoTriggered = false, missingLabels = [] } = {}) => {
+    if (busySuggest) return;
+    busySuggest = true;
+    suggestBtn.disabled = true;
+    aiPanelEl.hidden = false;
+    aiPanelEl.innerHTML = `<div class="quick-add-ai-loading">✨ Đang phân tích công việc &amp; quét lịch trống để gợi ý 3 phương án...</div>`;
+
+    try {
+      const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
+      const durNum = Number(durEl.value);
+      const res = await api.suggestTaskOptions({
+        title: titleEl.value.trim(),
+        duration_min: durNum > 0 ? durNum : null,
+        deadline_date: explicitNoDeadline ? null : dueDateEl.value || null,
+        deadline_time: explicitNoDeadline ? null : dueTimeEl.value || null,
+        commitments: state.commitments,
+        tasks: state.tasks,
+        pinned_blocks: state.pinnedBlocks,
+        current_schedule: state.currentSchedule,
+        gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
+      });
+      renderAiOptionsPanel(res, { autoTriggered, missingLabels });
+    } catch (err) {
+      aiPanelEl.innerHTML = `<div class="quick-add-ai-notice" style="color:var(--st-danger);">Không tải được gợi ý AI: ${esc(err.message)}</div>`;
+    } finally {
+      busySuggest = false;
+      suggestBtn.disabled = false;
+    }
+  };
+
+  suggestBtn.addEventListener("click", () => fetchAiSuggestions({ autoTriggered: false }));
+
+  // Close buttons inside this modal
+  modalRoot.querySelectorAll('[data-close-modal="quickAddTaskModal"]').forEach((btn) => {
+    btn.addEventListener("click", () => modalRoot.classList.remove("open"));
+  });
+
+  formEl.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const title = titleEl.value.trim();
+    const durNum = Number(durEl.value);
+    const hasDur = Boolean(durEl.value) && durNum > 0;
+    const hasDl = Boolean(dueDateEl.value) || explicitNoDeadline;
+
+    const missingLabels = [];
+    if (!title) missingLabels.push("tên việc");
+    if (!hasDur) missingLabels.push("thời lượng");
+    if (!hasDl) missingLabels.push("hạn chót");
+
+    if (missingLabels.length > 0) {
+      fetchAiSuggestions({ autoTriggered: true, missingLabels });
+      return;
+    }
+
+    buildNewTaskAndSubmit({ forceDefaults: false });
+  });
+}

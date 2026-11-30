@@ -94,8 +94,50 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  suggestTaskOptions: (payload) =>
+    request("/api/tasks/suggest-options", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   chatTurn: (payload) =>
     request("/api/chat/turn", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  regenerateChatOptions: (payload) =>
+    request("/api/chat/regenerate-options", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  workbenchDropPlace: (payload) =>
+    request("/api/workbench/drop-place", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  workbenchChatTool: (payload) =>
+    request("/api/workbench/chat-tool", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  evaluateBioQuiz: (payload) =>
+    request("/api/biorhythm/quiz-evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  evaluateWeeklyBioReview: (payload) =>
+    request("/api/biorhythm/weekly-review", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  rescheduleUnconfirmedTask: (payload) =>
+    request("/api/tasks/reschedule-unconfirmed", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

@@ -18,13 +18,19 @@ export const state = {
     buffer_mode: "COGNITIVE_LOAD",
     alpha_light: 1.2,
     alpha_heavy: 1.35,
-    horizon_days: 7,
+    horizon_days: 14,
     personal_habits: [],
   },
   tasks: [],
   pinnedBlocks: [],
   completedBlocks: {}, // block_id -> { actual_min, completed_at }
-  completedHistory: [], // persisted log of completed tasks shown in "Quá khứ" tab
+  completedHistory: [], // persisted log of completed tasks
+  unconfirmedPastBlocks: [], // past blocks awaiting user confirmation (frozen in past, red highlight)
+  incompletePastLogs: [], // missed past windows logged when user clicks 'Chưa hoàn thành'
+  pastDrawerExpanded: false, // bottom-left '^' bar expanded state
+  bioQuizCompletedOnce: Boolean(localStorage.getItem("smartschedule_bio_quiz_done")),
+  weeklyReviewPendingCount: 0,
+  countedSundayKeys: [],
   disruptionPreset: null,
   overrunPreset: null,
 
@@ -85,6 +91,7 @@ export const state = {
   hideSleepHours: true,
   showEnergyBackdrop: true,
   showTechMetaOnBlocks: false,
+  smartTriageMode: localStorage.getItem("smartschedule_smart_triage") !== "0",
 
   // List view controls
   listFilter: "all", // all | study | past | today | future | warning
@@ -131,6 +138,7 @@ export function serializeChatMessages(messages, maxCount = 30) {
     attachmentDigest: m.attachmentDigest || null,
     adaptation: m.adaptation || null,
     chatEngine: m.chatEngine || null,
+    proposalBundle: m.proposalBundle || null,
   }));
 }
 

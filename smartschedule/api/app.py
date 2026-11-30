@@ -47,6 +47,7 @@ from smartschedule.core.models import (
     Task,
 )
 from smartschedule.nlp.chat_brain import (
+    _clean_api_key_input,
     get_chat_brain_status,
     save_deepseek_api_key_to_env,
     save_gemini_api_key_to_env,
@@ -54,6 +55,7 @@ from smartschedule.nlp.chat_brain import (
     verify_deepseek_api_key,
     verify_gemini_api_key,
 )
+from smartschedule.nlp.llm_rate_guard import get_rate_guard
 from smartschedule.nlp.parser_controller import parse_natural_language_task
 from smartschedule.core.solvers.local_repair import LocalRepairEngine
 from smartschedule.core.storage import (
@@ -72,8 +74,19 @@ from smartschedule.api.auth import (
     issue_access_token,
     resolve_workspace_id,
 )
+from smartschedule.api.biorhythm_advisor import (
+    evaluate_biorhythm_quiz,
+    evaluate_weekly_biorhythm_review,
+    reschedule_unconfirmed_past_task,
+)
 from smartschedule.api.chat import process_chat_turn
 from smartschedule.api.chat.disruption_chat import handle_disruption_chat_turn, is_disruption_intent
+from smartschedule.api.chat.schedule_options import (
+    execute_workbench_chat_tool,
+    execute_workbench_drop_place,
+    generate_schedule_proposal_options,
+    intercept_chat_turn_for_options,
+)
 from smartschedule.api.health_v21 import evaluate_schedule_v21
 from smartschedule.api.test_showcase import get_showcase_case, list_showcase
 from smartschedule.api.v3_services import (
@@ -786,6 +799,22 @@ def api_natural_language_add(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/tasks/suggest-options")
+def api_suggest_task_options(payload: Dict[str, Any] = Body(...)):
+    """
+    Generate 3 tailored task options for omitted fields (title, duration, deadline)
+    using Gemini AI when configured, with automatic free-slot heuristic fallback.
+    """
+    try:
+        from smartschedule.nlp.task_suggester import suggest_task_options
+
+        return suggest_task_options(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/chat/turn")
 def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
     """
@@ -801,30 +830,25 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
         enriched_payload["workspace_id"] = resolve_workspace_id(
             request, str(payload.get("workspace_id") or "default")
         )
-        prompt_str = str(enriched_payload.get("prompt") or enriched_payload.get("text") or "").strip()
-        mode_hint = str(enriched_payload.get("mode_hint") or "AUTO")
-        pending_draft = (
-            enriched_payload.get("pending_draft")
-            if isinstance(enriched_payload.get("pending_draft"), dict)
-            else None
-        )
-        api_key_override = str(enriched_payload.get("gemini_api_key") or "").strip() or None
-        deepseek_key_override = str(enriched_payload.get("deepseek_api_key") or "").strip() or None
-        provider_override = str(enriched_payload.get("llm_provider") or "").strip() or None
-        llm_active = (
-            not enriched_payload.get("attachments")
-            and mode_hint.upper() in ("", "AUTO")
-            and bool(
-                get_chat_brain_status(
-                    api_key_override=api_key_override,
-                    deepseek_api_key_override=deepseek_key_override,
-                    provider_override=provider_override,
-                ).get("llm_active")
+        def _run_core_turn(turn_pl: Dict[str, Any]) -> Dict[str, Any]:
+            p_str = str(turn_pl.get("prompt") or turn_pl.get("text") or "").strip()
+            m_hint = str(turn_pl.get("mode_hint") or "AUTO")
+            p_draft = turn_pl.get("pending_draft") if isinstance(turn_pl.get("pending_draft"), dict) else None
+            key_ov = str(turn_pl.get("gemini_api_key") or "").strip() or None
+            is_llm = (
+                not turn_pl.get("attachments")
+                and m_hint.upper() in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
+                and bool(get_chat_brain_status(api_key_override=key_ov).get("llm_active"))
             )
+            if not is_llm and is_disruption_intent(p_str, mode_hint=m_hint, pending_draft=p_draft):
+                return handle_disruption_chat_turn(turn_pl)
+            return process_chat_turn(turn_pl)
+
+        return intercept_chat_turn_for_options(
+            enriched_payload,
+            run_inner_turn=_run_core_turn,
+            enrich_fn=_enrich_response,
         )
-        if not llm_active and is_disruption_intent(prompt_str, mode_hint=mode_hint, pending_draft=pending_draft):
-            return handle_disruption_chat_turn(enriched_payload)
-        return process_chat_turn(enriched_payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -839,41 +863,96 @@ def api_chat_status():
 
 @app.post("/api/chat/config")
 def api_chat_config(payload: Dict[str, Any] = Body(...)):
-    """Save or clear `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` in `environments/.env`, verify live, and return status."""
+    """Verify a new `GEMINI_API_KEY` or `DEEPSEEK_API_KEY` before saving to `environments/.env` and return status."""
     provider = str(payload.get("provider") or "").strip().lower()
     has_ds_field = "deepseek_api_key" in payload
     has_gem_field = "gemini_api_key" in payload
+    force_save = bool(payload.get("force_save"))
 
     if provider == "deepseek" or (has_ds_field and not has_gem_field):
-        key = str(payload.get("deepseek_api_key") if has_ds_field else payload.get("api_key") or "").strip()
-        save_deepseek_api_key_to_env(key)
+        key = _clean_api_key_input(str(payload.get("deepseek_api_key") if has_ds_field else payload.get("api_key") or ""))
         if not key:
+            save_deepseek_api_key_to_env("")
             save_llm_provider_to_env("auto")
-        status = get_chat_brain_status(provider_override="deepseek" if key else None)
-        if key:
-            check = verify_deepseek_api_key(key)
+            get_rate_guard().invalidate_key_cache()
+            status = get_chat_brain_status()
+            status.update({"saved": True, "key_valid": None, "error_code": None, "error_vi": None})
+            return status
+
+        check = verify_deepseek_api_key(key)
+        if check.get("key_valid") is False or (check.get("key_valid") is None and not force_save):
+            status = get_chat_brain_status()
             status.update(check)
+            status["saved"] = False
             if check.get("key_valid") is False:
                 status["llm_active"] = False
                 status["provider"] = "offline"
-        else:
-            status.update({"key_valid": None, "error_code": None, "error_vi": None})
+            return status
+
+        save_deepseek_api_key_to_env(key)
+        get_rate_guard().invalidate_key_cache()
+        status = get_chat_brain_status(provider_override="deepseek")
+        status.update(check)
+        status["saved"] = True
         return status
 
-    key = str(payload.get("gemini_api_key") if has_gem_field else payload.get("api_key") or "").strip()
-    save_gemini_api_key_to_env(key)
+    key = _clean_api_key_input(str(payload.get("gemini_api_key") if has_gem_field else payload.get("api_key") or ""))
     if not key:
+        save_gemini_api_key_to_env("")
         save_llm_provider_to_env("auto")
-    status = get_chat_brain_status(provider_override="gemini" if key else None)
-    if key:
-        check = verify_gemini_api_key(key)
+        get_rate_guard().invalidate_key_cache()
+        status = get_chat_brain_status()
+        status.update({"saved": True, "key_valid": None, "error_code": None, "error_vi": None})
+        return status
+
+    check = verify_gemini_api_key(key)
+    if check.get("key_valid") is False or (check.get("key_valid") is None and not force_save):
+        status = get_chat_brain_status()
         status.update(check)
+        status["saved"] = False
         if check.get("key_valid") is False:
             status["llm_active"] = False
             status["provider"] = "offline"
-    else:
-        status.update({"key_valid": None, "error_code": None, "error_vi": None})
+        return status
+
+    # Persist the verified model only when it is the primary choice, never a temporary -lite fallback
+    save_gemini_api_key_to_env(key, verified_model=None if check.get("fallback") else check.get("model"))
+    save_llm_provider_to_env("gemini")
+    status = get_chat_brain_status()
+    status.update(check)
+    status["saved"] = True
     return status
+
+
+@app.post("/api/biorhythm/quiz-evaluate")
+def api_biorhythm_quiz_evaluate(payload: Dict[str, Any] = Body(...)):
+    """Evaluate 6-question Biorhythm Quiz into solver weights + 100% human-language summary (`M5_more02` Q3)."""
+    try:
+        return evaluate_biorhythm_quiz(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/biorhythm/weekly-review")
+def api_biorhythm_weekly_review(payload: Dict[str, Any] = Body(...), request: Request = None):
+    """Evaluate weekly Sunday feeling answers + past-week missed/overrun telemetry (`M5_more02` Q3)."""
+    try:
+        enriched = dict(payload)
+        enriched["workspace_id"] = resolve_workspace_id(
+            request, str(payload.get("workspace_id") or "default")
+        )
+        return evaluate_weekly_biorhythm_review(enriched)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tasks/reschedule-unconfirmed")
+def api_reschedule_unconfirmed_past_task(payload: Dict[str, Any] = Body(...)):
+    """Reschedule an unconfirmed past block into present/future or return 3-option deadline rescue (`M5_more02` Q1-Q2)."""
+    try:
+        return reschedule_unconfirmed_past_task(payload, enrich_fn=_enrich_response)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/tasks/complete")
@@ -2022,4 +2101,52 @@ def api_simulate_multi_week(payload: Dict[str, Any] = Body(default={})):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/chat/regenerate-options")
+def api_regenerate_chat_options(payload: Dict[str, Any] = Body(...)):
+    """Generate 1-3 fresh non-repeating schedule proposal options without calling external LLMs."""
+    try:
+        cand_profile = CommitmentsProfile.model_validate(
+            payload.get("candidate_commitments") or payload.get("commitments") or {}
+        )
+        options = generate_schedule_proposal_options(
+            candidate_profile=cand_profile,
+            baseline_tasks_raw=list(payload.get("baseline_tasks") or []),
+            candidate_tasks_raw=list(payload.get("candidate_tasks") or []),
+            baseline_pinned_raw=list(payload.get("baseline_pinned_blocks") or []),
+            candidate_pinned_raw=list(payload.get("candidate_pinned_blocks") or []),
+            baseline_blocks_raw=list(payload.get("baseline_blocks") or []),
+            mutated_task_id=payload.get("mutated_task_id"),
+            primary_schedule_dict=None,
+            excluded_signatures=list(payload.get("excluded_signatures") or []),
+            algorithm=str(payload.get("algorithm") or "SCORED_GREEDY"),
+            max_options=int(payload.get("max_options") or 3),
+            enrich_fn=_enrich_response,
+        )
+        return {
+            "options": options,
+            "shown_signatures": [opt["slot_signature"] for opt in options],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/workbench/drop-place")
+def api_workbench_drop_place(payload: Dict[str, Any] = Body(...)):
+    """Validate and place/relocate cells on the Manual 2/3+1/3 Workbench with Q3 collision detection."""
+    try:
+        return execute_workbench_drop_place(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/workbench/chat-tool")
+def api_workbench_chat_tool(payload: Dict[str, Any] = Body(...)):
+    """Execute direct cell manipulation tools (`SPLIT`, `MERGE`, `RESIZE`, `PLACE`) in Workbench Mini-Chat."""
+    try:
+        return execute_workbench_chat_tool(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 

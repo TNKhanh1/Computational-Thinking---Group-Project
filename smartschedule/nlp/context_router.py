@@ -10,12 +10,13 @@ to the deterministic Clause-Level Condenser when offline or during unit tests.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
 from smartschedule.nlp.clause_condenser import _clean_conversational_title
 from smartschedule.nlp.free_context_engine import extract_context_free_model
+from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
 from smartschedule.nlp.parser_controller import _load_local_env, genai, genai_types
 
 _ONLINE_CONTEXT_MODELS = (
@@ -27,6 +28,29 @@ _ONLINE_CONTEXT_MODELS = (
     "gemini-3.1-flash-lite",
 )
 _UNAVAILABLE_CONTEXT_MODELS: set[str] = set()
+_CONTEXT_CLIENT_CACHE: Dict[Tuple[str, bool], Any] = {}
+
+
+def _get_context_client(api_key: str) -> Any:
+    use_vertex = os.getenv("GEMINI_USE_VERTEX", "").strip() == "1"
+    fp = key_fingerprint("vertex" if use_vertex else "gemini", api_key)
+    cache_key = (fp, use_vertex)
+    cached = _CONTEXT_CLIENT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    if len(_CONTEXT_CLIENT_CACHE) >= 8:
+        _CONTEXT_CLIENT_CACHE.pop(next(iter(_CONTEXT_CLIENT_CACHE)))
+    kwargs: Dict[str, Any] = {"api_key": api_key}
+    if use_vertex:
+        kwargs["vertexai"] = True
+    if genai_types is not None and hasattr(genai_types, "HttpOptions"):
+        http_kwargs: Dict[str, Any] = {"timeout": 12000}
+        if hasattr(genai_types, "HttpRetryOptions"):
+            http_kwargs["retry_options"] = genai_types.HttpRetryOptions(attempts=1)
+        kwargs["http_options"] = genai_types.HttpOptions(**http_kwargs)
+    client = genai.Client(**kwargs)
+    _CONTEXT_CLIENT_CACHE[cache_key] = client
+    return client
 
 
 class ChatContextExtractionSchema(BaseModel):
@@ -69,6 +93,7 @@ def parse_context_with_online_model(
     prompt: str,
     now_day: str,
     api_key_override: Optional[str] = None,
+    allow_online_llm: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """
     Invoke the online lightweight Gemini context model if available, merged with
@@ -95,12 +120,28 @@ def parse_context_with_online_model(
             }
         return None
 
+    if not allow_online_llm:
+        return _offline_free_result()
+
     _load_local_env()
     if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_ONLINE_CONTEXT_MODEL_IN_TESTS") != "1":
         return _offline_free_result()
 
     api_key = (api_key_override or os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key or genai is None or genai_types is None:
+        return _offline_free_result()
+
+    use_vertex = os.getenv("GEMINI_USE_VERTEX", "").strip() == "1"
+    fp = key_fingerprint("vertex" if use_vertex else "gemini", api_key)
+    rate_guard = get_rate_guard()
+    cached_models = rate_guard.get_cached_models(fp)
+    raw_candidates = [m for m in (cached_models or list(_ONLINE_CONTEXT_MODELS)) if m not in _UNAVAILABLE_CONTEXT_MODELS]
+    uncooled = [m for m in raw_candidates if not rate_guard.is_model_cooled_down(fp, m)]
+    cooled = [m for m in raw_candidates if rate_guard.is_model_cooled_down(fp, m)]
+    candidates = uncooled + cooled
+    first_model = candidates[0] if candidates else _ONLINE_CONTEXT_MODELS[0]
+    can_call, _, _ = rate_guard.check_can_call(fp, active_model=first_model, check_dedupe=False)
+    if not can_call:
         return _offline_free_result()
 
     sys_prompt = (
@@ -117,13 +158,9 @@ def parse_context_with_online_model(
     )
 
     try:
-        client = (
-            genai.Client(vertexai=True, api_key=api_key)
-            if os.getenv("GEMINI_USE_VERTEX", "").strip() == "1"
-            else genai.Client(api_key=api_key)
-        )
+        client = _get_context_client(api_key)
     except Exception:
-        return None
+        return _offline_free_result()
 
     cfg_kwargs: Dict[str, Any] = {
         "response_mime_type": "application/json",
@@ -134,11 +171,14 @@ def parse_context_with_online_model(
     try:
         gen_config = genai_types.GenerateContentConfig(**cfg_kwargs)
     except Exception:
-        return None
+        return _offline_free_result()
 
-    for model_name in _ONLINE_CONTEXT_MODELS:
+    attempts_made = 0
+    for model_name in candidates:
         if model_name in _UNAVAILABLE_CONTEXT_MODELS:
             continue
+        attempts_made += 1
+        rate_guard.record_attempt(fp)
         try:
             resp = client.models.generate_content(
                 model=model_name,
@@ -149,8 +189,9 @@ def parse_context_with_online_model(
             if parsed is None and getattr(resp, "text", None):
                 parsed = ChatContextExtractionSchema.model_validate_json(resp.text)
             if parsed is None:
-                continue
+                break
 
+            rate_guard.record_success(fp, model_name)
             data = parsed.model_dump()
             raw_title = str(data.get("concise_title") or "").strip()
             if raw_title:
@@ -169,8 +210,44 @@ def parse_context_with_online_model(
             return data
         except Exception as exc:
             err_msg = str(exc).lower()
-            if "404" in err_msg or "not_found" in err_msg or "no longer available" in err_msg:
+            is_not_found = "404" in err_msg or "not_found" in err_msg or "no longer available" in err_msg
+            if is_not_found and "api_key_invalid" not in err_msg:
                 _UNAVAILABLE_CONTEXT_MODELS.add(model_name)
-            continue
+                if attempts_made < 2:
+                    continue
+                break
+            if any(tok in err_msg for tok in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
+                rate_guard.record_rate_or_server_failure(
+                    fp,
+                    model_name,
+                    "QUOTA_EXCEEDED",
+                    "Gemini API đang tạm giới hạn tốc độ (429).",
+                    exc,
+                    unavailable=_UNAVAILABLE_CONTEXT_MODELS,
+                )
+            elif type(exc).__name__.lower() == "readtimeout" or any(
+                tok in err_msg
+                for tok in (
+                    "503",
+                    "504",
+                    "unavailable",
+                    "high demand",
+                    "overloaded",
+                    "deadline_exceeded",
+                    "deadline expired",
+                    "readtimeout",
+                    "read timed out",
+                    "read operation timed out",
+                )
+            ):
+                rate_guard.record_rate_or_server_failure(
+                    fp,
+                    model_name,
+                    "MODEL_BUSY",
+                    "Gemini API đang quá tải hoặc phản hồi chậm (503/504).",
+                    exc,
+                    unavailable=_UNAVAILABLE_CONTEXT_MODELS,
+                )
+            break
 
     return _offline_free_result()

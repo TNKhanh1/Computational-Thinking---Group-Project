@@ -612,5 +612,5 @@ def test_deepseek_chat_brain_plan_mocked_http(monkeypatch):
         disruption_handler=None,
         payload={},
     )
-    assert out["chat_engine"]["mode"] == "deepseek"
+    assert out["chat_engine"]["provider"] == "deepseek"
     assert out["chat_engine"]["model"] == "deepseek-chat"

@@ -92,6 +92,13 @@ _QUERY_RE = re.compile(
     r"what(?:'s|\s+is)?\s+(?:on\s+)?(?:my\s+)?schedule|show\s+(?:my\s+)?schedule)\b"
     r"|\?\s*$"
 )
+_TASK_LIST_QUERY_RE = re.compile(
+    r"(?:\b(?:danh\s*sach|liet\s*ke|xem|hien\s*thi|cho\s+(?:xem|biet)|nhung\s+(?:viec|cong\s*viec|task|nhiem\s*vu|bai)|"
+    r"(?:viec|cong\s*viec|task|nhiem\s*vu|bai)\s+nao|bao\s+nhieu|show|list)\b.*\b(?:da\s+xong|da\s+hoan\s*thanh|"
+    r"chua\s+(?:xong|lam|hoan\s*thanh)|hoan\s*thanh|finished|unfinished|completed|pending|progress)\b"
+    r"|\b(?:finished|unfinished|completed|pending)\s+tasks?\b"
+    r"|\btien\s*do\s+(?:cong\s*viec|lam\s*viec|viec|task)\b)"
+)
 _ADD_SIGNAL_RE = re.compile(r"^\s*(?:them|tao|add|create|len\s*lich|dat\s*lich)\b")
 
 _ADAPT_RE = re.compile(
@@ -223,6 +230,9 @@ def classify_intent(
             return IntentResult("ADD_TASK", 0.85, ["prerequisite_chain", "prereq_exists"], prerequisite=split, prerequisite_task_id=pre_id)
         # dependent exists but prerequisite is new -> add the new prerequisite and link the existing dependent
         return IntentResult("BATCH_ADD_TASKS", 0.75, ["prerequisite_chain", "dependent_exists"], prerequisite=split, dependent_task_id=dep_id)
+
+    if _TASK_LIST_QUERY_RE.search(norm) and not _ADD_SIGNAL_RE.match(norm):
+        return IntentResult("QUERY_SCHEDULE", 0.9, ["task_progress_list_query"])
 
     if _COMPLETE_RE.search(norm) and not _PARTIAL_PROGRESS_RE.search(norm):
         return IntentResult("COMPLETE_TASK", 0.85, ["completion_cue"])
