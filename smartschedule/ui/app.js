@@ -1806,8 +1806,7 @@ function renderAll() {
       persistWorkspace(true);
     },
     onEditTask: (taskId) => {
-      state.editingTaskId = taskId;
-      openInputModal("tasks");
+      openQuickEditTaskModal(taskId);
     },
     onDeleteTask: (taskId) => handleDeleteTask(taskId),
     onDeleteCompletedHistory: (entryId) => handleDeleteCompletedHistory(entryId),
@@ -2500,6 +2499,67 @@ function openQuickAddTaskModal() {
   });
 }
 
+function openQuickEditTaskModal(taskId) {
+  const modal = document.getElementById("quickAddTaskModal");
+  const task = (state.tasks || []).find((t) => t.task_id === taskId);
+  if (!modal || !task) return;
+  closeModal("blockModal");
+  renderQuickAddTaskModal(
+    modal,
+    {
+      onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
+      onToast: (msg, tone) => showToast(msg, tone),
+    },
+    { editingTask: task }
+  );
+  openModal("quickAddTaskModal");
+  window.requestAnimationFrame(() => {
+    modal.querySelector("#inpQuickTaskTitle")?.focus();
+  });
+}
+
+async function handleQuickEditTask(updatedTask) {
+  if (!updatedTask) return;
+  const idx = (state.tasks || []).findIndex((t) => t.task_id === updatedTask.task_id);
+  if (idx < 0) return;
+  pushUndoSnapshot(state, `sửa việc "${updatedTask.title}"`);
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  state.tasks[idx] = updatedTask;
+  state.lastMutatedTaskId = updatedTask.task_id;
+  closeModal("quickAddTaskModal");
+  invalidateSolverCaches();
+
+  if (state.activeView === "chat") {
+    setActiveView("calendar", false);
+  }
+  await solveActiveSolver(true);
+
+  const nextBlocks = state.currentSchedule?.blocks || [];
+  const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+  state.lastScheduleDiff = {
+    ...diff,
+    finalizedAt: Date.now(),
+    finalizedMessage: `✅ Đã cập nhật "${updatedTask.title}" vào lịch!`,
+  };
+  await persistWorkspace(true);
+  renderAll();
+
+  const isUnplaced = (state.currentSchedule?.unplaced_tasks || []).some(
+    (u) => u.task_id === updatedTask.task_id
+  );
+  if (isUnplaced) {
+    showToast(
+      `⚠️ Đã cập nhật "${updatedTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
+      "warn",
+      { onUndo: handleUndo }
+    );
+  } else {
+    showToast(`✅ Đã cập nhật "${updatedTask.title}" (${updatedTask.duration_min}p) vào lịch!`, "ok", {
+      onUndo: handleUndo,
+    });
+  }
+}
+
 async function handleQuickAddTask(newTask) {
   if (!newTask) return;
   pushUndoSnapshot(state, `thêm việc "${newTask.title}"`);
@@ -2549,8 +2609,7 @@ function openBlockModal(blockId, focusSection = null) {
     onTogglePin: (bid) => handleTogglePin(bid),
     onStartLiveFocus: (blk) => ensureLiveFocusController()?.start(blk),
     onEditTask: (tid) => {
-      state.editingTaskId = tid;
-      openInputModal("tasks");
+      openQuickEditTaskModal(tid);
     },
     onDeleteTask: (tid) => handleDeleteTask(tid),
     onCheckinBlock: (blk, mins) => handleCheckinBlock(blk, mins),
@@ -3118,7 +3177,17 @@ function wireStaticListeners() {
 
   // Close modals & popovers on backdrop/button/Escape
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
-    btn.addEventListener("click", () => closeModal(btn.getAttribute("data-close-modal")));
+    btn.addEventListener("click", () => {
+      const targetModalId = btn.getAttribute("data-close-modal");
+      if (btn.id === "btnInputModalDone" && targetModalId === "inputModal" && state.editingTaskId) {
+        const pendingForm = document.querySelector("#inputModal #frmTaskV3");
+        if (pendingForm) {
+          pendingForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+          if (state.editingTaskId) return;
+        }
+      }
+      closeModal(targetModalId);
+    });
   });
   document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     bg.addEventListener("click", (e) => {

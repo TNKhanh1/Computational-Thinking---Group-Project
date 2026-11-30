@@ -145,7 +145,7 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
     </div>
 
     <!-- Cách A: Biểu mẫu đầy đủ mặc định mở sẵn -->
-    <form id="frmTaskV3" style="display:flex;flex-direction:column;gap:14px;">
+    <form id="frmTaskV3" novalidate style="display:flex;flex-direction:column;gap:14px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
         <h3>${editing ? `Đang sửa: ${esc(editing.title)}` : "Thêm công việc mới (4 trường cốt lõi)"}</h3>
         ${editing ? `<button type="button" class="btn btn-sm" id="btnCancelEditTask">Hủy sửa</button>` : ""}
@@ -172,7 +172,7 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
       <div class="form-grid-3">
         <div class="field">
           <label for="inpTaskDueDate">Ngày hạn chót (DD/MM/YYYY)</label>
-          <input type="date" id="inpTaskDueDate" class="input mono" min="${minDate}" max="${maxDate}" value="${editDateVal}" ${editNoDeadline ? "disabled" : ""} />
+          <input type="date" id="inpTaskDueDate" class="input mono" value="${editDateVal}" ${editNoDeadline ? "disabled" : ""} />
           <label class="toggle-label" style="margin-top:4px;font-weight:400;">
             <input type="checkbox" id="chkTaskNoDeadline" ${editNoDeadline ? "checked" : ""} />
             <span>Không có hạn chót (việc linh hoạt)</span>
