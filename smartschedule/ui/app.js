@@ -474,6 +474,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       tracedTaskId: res.traced_task?.task_id || res.mutated_task_id || null,
       conflict: res.conflict || null,
       attachmentDigest: res.attachment_digest || null,
+      attachmentPlan: res.attachment_plan || null,
       adaptation: res.adaptation || null,
       chatEngine: res.chat_engine || null,
     });
@@ -1786,6 +1787,7 @@ function renderAll() {
     onOpenHabitsTab: () => openInputModal("profile"),
     onOpenTaskTracker: (tab = "unfinished") => openTaskTrackerModal(tab, sharedCallbacks),
     onCompleteTaskFromTracker: (item) => handleCompleteTaskFromTracker(item),
+    onCommitAttachmentSubtasks: (pl) => handleCommitAttachmentSubtasks(pl),
     onUndo: () => handleUndo(),
     onToggleCopilotDrawer: () => setCopilotCollapsed(!state.copilotCollapsed),
     onPreviewOverloadOption: (optId, code, tid) => handlePreviewOverload(optId, code, tid),
@@ -2434,12 +2436,81 @@ function openQuickAddTaskModal() {
   if (!modal) return;
   renderQuickAddTaskModal(modal, {
     onAddTask: (newTask) => handleQuickAddTask(newTask),
+    onCommitAttachmentSubtasks: (pl) => handleCommitAttachmentSubtasks(pl),
     onToast: (msg, tone) => showToast(msg, tone),
   });
   openModal("quickAddTaskModal");
   window.requestAnimationFrame(() => {
     modal.querySelector("#inpQuickTaskTitle")?.focus();
   });
+}
+
+async function handleCommitAttachmentSubtasks({
+  msgId = null,
+  subtasks = [],
+  doc_title = "",
+  deadline_date = null,
+  deadline_time = "23:59",
+  suggested_priority = 4,
+  source = "chat",
+} = {}) {
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return;
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  pushUndoSnapshot(state, `xếp ${subtasks.length} bước từ tệp đính kèm`);
+
+  try {
+    const res = await api.commitAttachmentSubtasks({
+      subtasks,
+      doc_title,
+      deadline_date,
+      deadline_time,
+      suggested_priority,
+      commitments: state.commitments,
+      tasks: state.tasks,
+      pinned_blocks: state.pinnedBlocks,
+      algorithm: state.activeSolver || "SCORED_GREEDY",
+      workspace_id: state.workspaceId,
+      auto_save: true,
+    });
+
+    if (res.updated_commitments) state.commitments = res.updated_commitments;
+    if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
+    if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
+
+    if (msgId) {
+      const targetMsg = (state.chatMessages || []).find((m) => m.id === msgId);
+      if (targetMsg?.attachmentPlan) {
+        targetMsg.attachmentPlan.committed = true;
+        targetMsg.attachmentPlan.committedCount = res.added_count || subtasks.length;
+      }
+    }
+
+    if (res.schedule) {
+      const diff = computeScheduleDiff(prevBlocks, res.schedule.blocks || []);
+      const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
+      res.schedule.evaluation = evalReport;
+      invalidateSolverCaches();
+      state.schedulesBySolver[state.activeSolver] = res.schedule;
+      state.currentSchedule = res.schedule;
+      state.currentEvaluation = evalReport;
+      state.lastScheduleDiff = {
+        ...diff,
+        finalizedAt: Date.now(),
+        finalizedMessage: `✅ Đã tách và xếp ${res.added_count || subtasks.length} bước từ tệp vào lịch!`,
+      };
+    }
+
+    if (source === "quick_add") {
+      closeModal("quickAddTaskModal");
+    }
+    await persistWorkspace(true);
+    renderAll();
+    showToast(`✨ Đã xếp ${res.added_count || subtasks.length} bước từ tài liệu vào lịch!`, "ok", {
+      onUndo: handleUndo,
+    });
+  } catch (err) {
+    showToast(`Lỗi xếp các bước từ tệp: ${err.message}`, "danger");
+  }
 }
 
 async function handleQuickAddTask(newTask) {

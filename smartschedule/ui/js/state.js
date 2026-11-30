@@ -136,6 +136,7 @@ export function serializeChatMessages(messages, maxCount = 30) {
     tracedTaskId: m.tracedTaskId || null,
     conflict: m.conflict || null,
     attachmentDigest: m.attachmentDigest || null,
+    attachmentPlan: m.attachmentPlan || null,
     adaptation: m.adaptation || null,
     chatEngine: m.chatEngine || null,
     proposalBundle: m.proposalBundle || null,

@@ -240,6 +240,45 @@ function _renderMessageBubble(msg) {
       `<div class="chat-meta-card">📄 <strong>Đề bài đính kèm:</strong> ${esc(msg.attachmentDigest.filename)} (${msCount} phần · gợi ý ~<strong>${esc(msg.attachmentDigest.suggested_total_min || 0)}p</strong>)</div>`
     );
   }
+  if (msg.attachmentPlan?.ok && Array.isArray(msg.attachmentPlan.subtasks) && msg.attachmentPlan.subtasks.length) {
+    const plan = msg.attachmentPlan;
+    if (plan.committed) {
+      metaParts.push(
+        `<div class="chat-meta-card" style="background:var(--p-ok-bg);border-color:rgba(46,111,64,.35);">✅ Đã xếp <strong>${plan.committedCount || plan.subtasks.length} bước</strong> từ tệp <strong>${esc(plan.filename)}</strong> vào lịch trình!</div>`
+      );
+    } else {
+      const stepRows = plan.subtasks
+        .map(
+          (st, idx) => `
+        <div class="doc-plan-row">
+          <input type="checkbox" data-doc-plan-chk="${esc(msg.id)}:${idx}" ${st.checked !== false ? "checked" : ""} />
+          <div class="doc-plan-row-title">
+            ${idx + 1}. ${esc(st.title)}
+            ${st.depends_on_prev ? `<span class="badge badge-info" style="font-size:10px;padding:1px 5px;margin-left:4px;">Sau #${idx}</span>` : ""}
+          </div>
+          <span class="badge badge-neutral" style="font-size:10px;">${st.cognitive_load === 3 ? "Sâu" : st.cognitive_load === 1 ? "Nhẹ" : "Vừa"}</span>
+          <input type="number" class="input mono doc-plan-dur" data-doc-plan-dur="${esc(msg.id)}:${idx}" min="15" max="240" step="15" value="${Number(st.estimated_min || 60)}" />
+          <span style="font-size:11px;color:var(--p-muted);">p</span>
+        </div>`
+        )
+        .join("");
+      metaParts.push(`
+        <div class="doc-plan-card" data-doc-plan-wrap="${esc(msg.id)}">
+          <div class="doc-plan-head">
+            <strong>📋 Checklist các bước từ ${esc(plan.filename)}</strong>
+            <span style="font-size:11px;color:var(--p-muted);">${plan.engine === "gemini" ? "✨ AI phân tích" : "⚙️ Tự động cục bộ"}</span>
+          </div>
+          <div class="doc-plan-list">${stepRows}</div>
+          <div class="doc-plan-footer">
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;">
+              <span>Hạn chót:</span>
+              <input type="date" class="input mono" data-doc-plan-date="${esc(msg.id)}" value="${esc(plan.detected_deadline_date || "")}" style="min-height:28px;padding:2px 6px;font-size:11.5px;" />
+            </label>
+            <button type="button" class="btn btn-sm btn-primary" data-commit-doc-plan="${esc(msg.id)}">✨ Xếp lịch các bước đã chọn</button>
+          </div>
+        </div>`);
+    }
+  }
   if (msg.conflict === "USER_VS_DOC_UNDERESTIMATE") {
     metaParts.push(
       `<div class="chat-meta-card is-warn">⚠️ Thời lượng bạn nhập đang thấp hơn đáng kể so với phân tích từ file đính kèm — hãy chọn một phương án bên dưới.</div>`
@@ -602,6 +641,38 @@ function _wireChatContainer(container, callbacks) {
   container.querySelectorAll("[data-undo-accepted-option]").forEach((btn) => {
     btn.addEventListener("click", () => {
       callbacks.onUndo?.();
+    });
+  });
+
+  container.querySelectorAll("[data-commit-doc-plan]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mId = btn.getAttribute("data-commit-doc-plan");
+      const targetMsg = (state.chatMessages || []).find((m) => m.id === mId);
+      const plan = targetMsg?.attachmentPlan;
+      if (!plan || !Array.isArray(plan.subtasks)) return;
+
+      const selectedSubtasks = plan.subtasks
+        .map((st, idx) => {
+          const chk = container.querySelector(`[data-doc-plan-chk="${mId}:${idx}"]`)?.checked;
+          const durVal = Number(container.querySelector(`[data-doc-plan-dur="${mId}:${idx}"]`)?.value) || st.estimated_min || 60;
+          return { ...st, checked: Boolean(chk), estimated_min: Math.max(15, Math.ceil(durVal / 15) * 15) };
+        })
+        .filter((s) => s.checked);
+
+      if (selectedSubtasks.length === 0) {
+        callbacks.onToast?.("Hãy chọn ít nhất 1 bước công việc để xếp lịch.", "warn");
+        return;
+      }
+      const dateVal = container.querySelector(`[data-doc-plan-date="${mId}"]`)?.value || plan.detected_deadline_date || null;
+      await callbacks.onCommitAttachmentSubtasks?.({
+        msgId: mId,
+        subtasks: selectedSubtasks,
+        doc_title: plan.doc_title,
+        deadline_date: dateVal,
+        deadline_time: plan.detected_deadline_time || "23:59",
+        suggested_priority: plan.suggested_priority || 4,
+        source: "chat",
+      });
     });
   });
 
