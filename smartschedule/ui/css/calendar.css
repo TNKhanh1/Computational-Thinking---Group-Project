@@ -223,6 +223,7 @@
   right: 0;
   z-index: 15;
   border-top: 2px solid var(--now-red);
+  transform: translateY(-1px);
   pointer-events: none;
 }
 .now-line::before {
@@ -237,14 +238,23 @@
 }
 .now-line-pill {
   position: absolute;
-  right: 6px;
-  top: -10px;
+  right: 4px;
+  top: -9px;
   background: var(--now-red);
   color: #ffffff;
-  font-size: 10px;
+  font-size: 9.5px;
+  line-height: 1.25;
   font-weight: 600;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: var(--r-pill);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.now-line.is-sample {
+  border-top-style: dashed;
+  opacity: 0.78;
+}
+.now-line.is-sample .now-line-pill {
+  background: var(--p-ink-soft);
 }
 
 /* Soft Organic Event Cards */

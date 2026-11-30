@@ -27,6 +27,7 @@ import {
   getSleepSegmentsForDay,
   minToHHMM,
   parseWeekStartDate,
+  resolveNowDayOffset,
   resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
@@ -40,7 +41,8 @@ export function renderCalendarView(container, callbacks) {
   const horizonDays = Math.max(7, Math.min(14, Number(state.commitments.horizon_days) || 7));
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
-  const todayDayIdx = Math.min(horizonDays - 1, Math.max(0, slotToDayIndex(nowSlot)));
+  const rawNowDayOffset = resolveNowDayOffset(state.commitments);
+  const todayDayIdx = rawNowDayOffset !== null ? rawNowDayOffset : slotToDayIndex(nowSlot);
   const nowMinInDay = resolveNowExactMinute(state.commitments);
 
   const isNarrow = window.innerWidth < 768;
@@ -461,9 +463,14 @@ export function renderCalendarView(container, callbacks) {
       let nowLineHtml = "";
       if (isToday && nowMinInDay >= startHour * 60 && nowMinInDay <= endHour * 60) {
         const nowTop = (nowMinInDay - startHour * 60) * pxPerMin;
+        const isSampleClock = Boolean(state.isDevSample);
+        const nowLabel = isSampleClock ? `Mẫu · ${minToHHMM(nowMinInDay)}` : minToHHMM(nowMinInDay);
+        const nowTitle = isSampleClock
+          ? `Giờ mốc của bộ dữ liệu mẫu (${minToHHMM(nowMinInDay)})`
+          : `Giờ thực hiện tại (${minToHHMM(nowMinInDay)})`;
         nowLineHtml = `
-          <div class="now-line" data-live-now-line="${d}" data-start-hour="${startHour}" data-px-per-min="${pxPerMin}" style="top:${nowTop}px;">
-            <span class="now-line-pill mono" data-live-now-pill>${minToHHMM(nowMinInDay)}</span>
+          <div class="now-line ${isSampleClock ? "is-sample" : ""}" data-live-now-line="${d}" data-start-hour="${startHour}" data-px-per-min="${pxPerMin}" style="top:${nowTop}px;" title="${esc(nowTitle)}">
+            <span class="now-line-pill mono" data-live-now-pill>${esc(nowLabel)}</span>
           </div>`;
       }
 

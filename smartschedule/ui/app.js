@@ -50,12 +50,14 @@ import {
   esc,
   fmtDDMM,
   fmtISODate,
+  formatLocalIsoWithOffset,
   getCurrentRealWeekAnchors,
   getVerdictBadge,
   humanizeWeekdaysVi,
   minToHHMM,
   normalizeEvaluation,
   parseWeekStartDate,
+  resolveNowDayOffset,
   resolveNowExactMinute,
   resolveNowSlot,
   slotToDayIndex,
@@ -82,44 +84,79 @@ function ensureLiveFocusController() {
 
 function updateLiveNowIndicatorInPlace() {
   const nowMinInDay = resolveNowExactMinute(state.commitments);
-  document.querySelectorAll("[data-live-now-line]").forEach((lineEl) => {
+  const nowDayOffset = resolveNowDayOffset(state.commitments);
+  const lines = document.querySelectorAll("[data-live-now-line]");
+  const isSampleClock = Boolean(state.isDevSample);
+  if (state.activeView === "calendar" && lines.length === 0 && !isSampleClock) {
+    // Line may have just entered visible hours (e.g. 05:59 -> 06:00)
+    const startHour = state.hideSleepHours ? 6 : 0;
+    if (nowMinInDay >= startHour * 60 && nowMinInDay <= 1440) {
+      renderAll();
+      return;
+    }
+  }
+  lines.forEach((lineEl) => {
+    const renderedDay = Number(lineEl.getAttribute("data-live-now-line"));
+    if (nowDayOffset !== null && Number.isFinite(renderedDay) && renderedDay !== nowDayOffset) {
+      renderAll();
+      return;
+    }
     const startHour = Number(lineEl.getAttribute("data-start-hour") || 6);
     const pxPerMin = Number(lineEl.getAttribute("data-px-per-min") || 58 / 60);
     lineEl.style.top = `${Math.max(0, (nowMinInDay - startHour * 60) * pxPerMin)}px`;
     const pill = lineEl.querySelector("[data-live-now-pill]");
-    if (pill) pill.textContent = minToHHMM(nowMinInDay);
+    if (pill) {
+      pill.textContent = isSampleClock ? `Mẫu · ${minToHHMM(nowMinInDay)}` : minToHHMM(nowMinInDay);
+    }
   });
   renderDailyProgressBar();
 }
 
 function syncCommitmentsToRealTime() {
-  if (!state.commitments) return { weekChanged: false, minuteChanged: false };
+  if (!state.commitments) return { weekChanged: false, dayChanged: false, minuteChanged: false };
   const anchors = getCurrentRealWeekAnchors();
+  const prevDay = resolveNowDayOffset(state.commitments);
   const weekChanged = state.commitments.planning_week_start !== anchors.planning_week_start;
   const minuteChanged = state.commitments.now !== anchors.now;
   state.commitments.planning_week_start = anchors.planning_week_start;
   state.commitments.now = anchors.now;
-  return { weekChanged, minuteChanged };
+  const nextDay = resolveNowDayOffset(state.commitments);
+  const dayChanged = prevDay !== nextDay;
+  return { weekChanged, dayChanged, minuteChanged };
+}
+
+async function _tickRealTimeClock() {
+  if (state.isDevSample || state.chatBusy) return;
+  const { weekChanged, dayChanged, minuteChanged } = syncCommitmentsToRealTime();
+  if (weekChanged) {
+    invalidateSolverCaches();
+    await solveActiveSolver(true);
+    await persistWorkspace(true);
+  } else if (dayChanged) {
+    harvestUnconfirmedPastBlocks();
+    await persistWorkspace(true);
+    renderAll();
+  } else if (minuteChanged) {
+    if (harvestUnconfirmedPastBlocks()) {
+      await persistWorkspace(true);
+      renderAll();
+    } else {
+      updateLiveNowIndicatorInPlace();
+    }
+  }
 }
 
 function startRealTimeClockTicker() {
   if (realTimeTickerId !== null) return;
-  realTimeTickerId = window.setInterval(async () => {
-    if (state.developerMode || state.isDevSample || state.chatBusy) return;
-    const { weekChanged, minuteChanged } = syncCommitmentsToRealTime();
-    if (weekChanged) {
-      invalidateSolverCaches();
-      await solveActiveSolver(true);
-      await persistWorkspace(true);
-    } else if (minuteChanged) {
-      if (harvestUnconfirmedPastBlocks()) {
-        await persistWorkspace(true);
-        renderAll();
-      } else {
-        updateLiveNowIndicatorInPlace();
-      }
-    }
-  }, 30000);
+  realTimeTickerId = window.setInterval(() => {
+    _tickRealTimeClock();
+  }, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") _tickRealTimeClock();
+  });
+  window.addEventListener("focus", () => {
+    _tickRealTimeClock();
+  });
 }
 
 async function initRealTimeEmptyWeek({
@@ -432,7 +469,12 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
     }
 
     if (!isProposedOptions) {
-      if (res.updated_commitments) state.commitments = res.updated_commitments;
+      if (res.updated_commitments) {
+        state.commitments = res.updated_commitments;
+        if (!state.isDevSample) {
+          state.commitments.now = formatLocalIsoWithOffset(new Date());
+        }
+      }
       if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
       if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
       if (res.mutated_task_id) state.lastMutatedTaskId = res.mutated_task_id;
@@ -802,7 +844,9 @@ async function shiftWeek(deltaDays) {
   const ws = parseWeekStartDate(state.commitments.planning_week_start);
   const nextWs = addDays(ws, deltaDays);
   state.commitments.planning_week_start = `${fmtISODate(nextWs)}T00:00:00+07:00`;
-  state.commitments.now = `${fmtISODate(nextWs)}T08:00:00+07:00`;
+  state.commitments.now = state.isDevSample
+    ? `${fmtISODate(nextWs)}T08:00:00+07:00`
+    : formatLocalIsoWithOffset(new Date());
   state.scrubberStartDay = 0;
   state.viewWeekOffset = 0;
   invalidateSolverCaches();
@@ -1969,7 +2013,9 @@ function renderCalendarRangePopover() {
     const val = e.target.value;
     if (!val) return;
     state.commitments.planning_week_start = `${val}T00:00:00+07:00`;
-    state.commitments.now = `${val}T08:00:00+07:00`;
+    state.commitments.now = state.isDevSample
+      ? `${val}T08:00:00+07:00`
+      : formatLocalIsoWithOffset(new Date());
     state.scrubberStartDay = 0;
     closeAllPopovers();
     invalidateSolverCaches();
