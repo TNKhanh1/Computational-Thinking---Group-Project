@@ -544,3 +544,81 @@ def test_prov3_generic_openai_compatible_endpoint(monkeypatch):
     assert out is not None and out[0].action == "QUERY_OR_CHAT"
     assert out[1]["provider"] == "openai_compat" and out[1]["model_used"] == "some-open-model"
     assert seen["url"] == "https://example.invalid/openai/v1/chat/completions"
+
+
+# --------------------------------------------------------------------------------------------
+# Part D — scheduling-only scope (SCOPE-*)
+# --------------------------------------------------------------------------------------------
+
+from smartschedule.api.chat.scope_guard import (  # noqa: E402
+    OUT_OF_SCOPE_REPLY_VI,
+    is_out_of_scope_request,
+    reply_is_out_of_scope,
+)
+
+_OFF_TOPIC = [
+    "giải x^2-4=0",
+    "Giải phương trình 2x + 3 = 7",
+    "đạo hàm của sin x là gì",
+    "tính 15*23 bằng bao nhiêu",
+    "viết code python sắp xếp mảng",
+    "dịch câu này sang tiếng Anh: tôi yêu bạn",
+    "thủ đô của Pháp là gì",
+    "làm một bài thơ về mùa thu",
+    "thời tiết Sài Gòn thế nào",
+    "lịch sử Việt Nam thời Lý là ai lập ra",
+]
+_IN_SCOPE = [
+    "Làm bài tập giải phương trình bậc 2 trong 1 tiếng trước thứ 5",
+    "Ôn đạo hàm 2 tiếng tối mai",
+    "Viết code đồ án 3 tiếng trước chủ nhật",
+    "Thêm việc học tiếng Anh 60 phút trước thứ 6",
+    "dời lịch thi cuối kỳ sang thứ 7",
+    "Hôm nay có lịch gì?",
+    "Bạn là ai",
+    "chào bạn",
+    "cảm ơn",
+    "Mai muốn tập gym",
+]
+
+
+@pytest.mark.parametrize("prompt", _OFF_TOPIC)
+def test_scope_off_topic_prompts_refused_without_any_api_call(monkeypatch, prompt):
+    def behaviour(model, config, n):
+        return SimpleNamespace(parsed=ChatBrainPlan(action="QUERY_OR_CHAT", reply_vi=r"Phương trình có nghiệm $x=\pm 2$"))
+
+    fake = _install_fake_gemini(monkeypatch, behaviour)
+    assert is_out_of_scope_request(prompt)
+    res = _turn(prompt)
+    assert fake.calls == []
+    assert res["reply_vi"] == OUT_OF_SCOPE_REPLY_VI
+    assert res["status"] == "ANSWERED" and res["updated_tasks"] == []
+
+
+@pytest.mark.parametrize("prompt", _IN_SCOPE)
+def test_scope_scheduling_prompts_are_not_blocked(prompt):
+    assert not is_out_of_scope_request(prompt)
+
+
+def test_scope_post_llm_off_topic_answer_is_replaced(monkeypatch):
+    screenshot_reply = (
+        r"Phương trình $x^2 - 4 = 0$ có thể được giải như sau: $x^2 = 4$ $\Rightarrow x = \pm 2$ "
+        "Vậy phương trình có hai nghiệm là $x = 2$ và $x = -2$."
+    )
+
+    def behaviour(model, config, n):
+        return SimpleNamespace(parsed=ChatBrainPlan(action="QUERY_OR_CHAT", reply_vi=screenshot_reply))
+
+    fake = _install_fake_gemini(monkeypatch, behaviour)
+    res = _turn("giúp mình bài này với")  # pre-filter cannot tell -> LLM is called, its answer is not relayed
+    assert len(fake.calls) == 1
+    assert res["reply_vi"] == OUT_OF_SCOPE_REPLY_VI
+    assert "$" not in res["reply_vi"]
+    # normal schedule answers are untouched
+    assert not reply_is_out_of_scope("Hôm nay bạn có lớp DSA 09:00–11:00 và rảnh từ 14:00.", "Hôm nay có lịch gì?")
+    assert not reply_is_out_of_scope("Chào bạn! Mình giúp bạn xếp lịch nhé.", "chào bạn")
+
+
+def test_scope_system_instruction_states_scope():
+    sys_inst = chat_brain.build_chat_brain_system_instruction()
+    assert "SCOPE (STRICT)" in sys_inst and "Never output LaTeX" in sys_inst

@@ -21,6 +21,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     find_dependency_cycle,
     handle_adapt_next_week,
 )
+from smartschedule.api.chat.scope_guard import OUT_OF_SCOPE_CHIPS, OUT_OF_SCOPE_REPLY_VI, reply_is_out_of_scope
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import (
@@ -908,6 +909,22 @@ def _execute_brain_plan_inner(
     model_used = str(meta.get("model_used") or "gemini-flash")
     parse_ms = float(meta.get("parse_ms") or 0.0)
     action = plan.action
+
+    if action in ("QUERY_OR_CHAT", "ASK_CLARIFICATION") and reply_is_out_of_scope(plan.reply_vi, raw_prompt):
+        # Scope guard (post-LLM): never relay off-topic answers (math, code, general knowledge)
+        return _non_applied(
+            status="ANSWERED",
+            intent="QUERY_SCHEDULE",
+            reply_vi=OUT_OF_SCOPE_REPLY_VI,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            t0=t0,
+            pending_draft=pending_draft,
+            quick_chips=[dict(c) for c in OUT_OF_SCOPE_CHIPS],
+            meta=meta,
+            plan_summary_vi="Câu hỏi ngoài phạm vi xếp lịch — không trả lời nội dung.",
+        ) | {"out_of_scope": True}
 
     if action in ("QUERY_OR_CHAT", "ASK_CLARIFICATION") and plan.reply_vi:
         # DEF-5: advisory text never reaches the solver -> verify any suggested time range here

@@ -68,3 +68,12 @@ Chuỗi nguyên nhân (đọc code, chưa đo trên key thật – xem mục 4 �
 
 - Mới: `tests/logical/test_llm_rules_and_providers.py` (21 test): 7 plan đối kháng + 1 qua đêm + 1 UPDATE vào giờ ngủ + **fuzz 60 plan ngẫu nhiên (seed cố định)**; mỗi lịch được kiểm độc lập trên lưới dựng lại: không đè SLEEP/bữa ăn/lớp/khối khác, không trước `now`/`start_after`, không sau deadline. Kèm FL-1..FL-4, DEF-5, Quick Add, PROV-1..3.
 - Sửa 1 assert cũ (`test_audit_504...`) vốn khẳng định hành vi FL-3 (ghim lite lên đầu).
+
+## 6. Chỉ trả lời về xếp lịch (scope guard, bổ sung 30/11)
+
+Lỗi: hỏi "giải x^2-4=0" thì chatbot giải phương trình (nhánh `QUERY_OR_CHAT` cho LLM trả lời tự do). Sửa bằng code, áp dụng cho mọi nhà cung cấp (`smartschedule/api/chat/scope_guard.py`):
+1. **Trước khi gọi API:** câu có dấu hiệu ngoài phạm vi (phương trình/biểu thức, viết code, dịch, làm thơ, kiến thức chung, thời tiết...) và **không** có dấu hiệu xếp lịch (thời lượng, giờ, thứ, deadline, thêm/xếp/dời/xóa...) → trả câu từ chối cố định, **0 lần gọi API**. Câu như "Làm bài tập giải phương trình 1 tiếng trước thứ 5" vẫn được xếp lịch bình thường.
+2. **Sau khi gọi API:** nếu `reply_vi` của `QUERY_OR_CHAT`/`ASK_CLARIFICATION` chứa LaTeX, công thức, code, hoặc câu hỏi ngoài phạm vi mà trả lời không có nội dung lịch → thay bằng câu từ chối.
+3. System instruction thêm mục `SCOPE (STRICT)`.
+
+Test: 10 câu ngoài phạm vi (0 call) + 10 câu xếp lịch không bị chặn + đúng câu trả lời trong ảnh chụp bị thay.

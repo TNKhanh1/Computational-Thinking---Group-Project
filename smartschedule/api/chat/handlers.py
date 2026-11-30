@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
+from smartschedule.api.chat.scope_guard import build_out_of_scope_response, is_out_of_scope_request
 from smartschedule.api.chat.brain_executor import (
     apply_avoid_windows_safely,
     execute_brain_plan,
@@ -830,6 +831,19 @@ def _process_chat_turn_impl(
         auto_save=auto_save,
         t0=t0,
     )
+
+    # Scope guard: scheduling assistant only — off-topic prompts never reach an LLM (0 API calls)
+    if is_out_of_scope_request(prompt, mode_hint=mode_hint, has_attachments=bool(payload.get("attachments"))):
+        oos = build_out_of_scope_response(
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            t0=t0,
+            pending_draft=pending_draft,
+            post_actions=build_post_actions(),
+        )
+        oos["chat_engine"] = {"mode": "offline", "provider": "scope_guard", "model": "scope_guard", "error_code": None, "error_vi": None}
+        return oos
 
     # (P14a) Attachment check BEFORE ChatBrain (Chốt 5 — preserves USER_VS_DOC_UNDERESTIMATE)
     attachment_digest_for_llm: Optional[Dict[str, Any]] = None
