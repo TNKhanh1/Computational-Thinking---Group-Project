@@ -378,6 +378,115 @@ def sanitize_ai_quick_chips(
     return kept
 
 
+_SUGGESTION_CUE_RE = re.compile(
+    # accent-folded cues; avoid ambiguous folds ("thu" = thứ/thử, "trong" = trong/trống, "hay" = hay/hãy)
+    r"\b(?:co\s*the|nen|goi\s*y|de\s*xuat|ranh|xep|doi\s*(?:sang|qua|lich|gio)|chuyen\s*(?:sang|qua)|"
+    r"(?:khung|gio|thoi\s*gian|khoang|slot|con)\s*trong|hay\s*(?:xep|danh|chon|thu|dat|hoc|lam)|"
+    r"phu\s*hop|toi\s*uu|ly\s*tuong|tranh\s*thu|danh\s*(?:ra|thoi\s*gian)|suggest|recommend|free|available)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
+_FRAGMENT_SPLIT_RE = re.compile(r"\s*(?:,|;|\bhoặc\b|\bhoac\b|\bor\b|\bvà\b|\bva\b)\s*", re.IGNORECASE)
+
+
+def _range_restates_one_item(gm: TimeGridManager, abs_start: int, abs_end: int) -> bool:
+    """True when `[abs_start, abs_end)` is exactly one existing item (block/fixed event), i.e. a restatement."""
+    if abs_end <= abs_start:
+        return False
+    tag = gm.grid[abs_start]
+    if tag == gm.STATE_FREE or tag == gm.STATE_SLEEP or tag.startswith(gm.STATE_REST):
+        return False
+    if any(gm.grid[s] != tag for s in range(abs_start, abs_end)):
+        return False
+    before_differs = abs_start == 0 or gm.grid[abs_start - 1] != tag
+    after_differs = abs_end >= gm.total_slots or gm.grid[abs_end] != tag
+    return before_differs and after_differs
+
+
+def guard_advisory_reply_times(
+    reply_vi: str,
+    profile: CommitmentsProfile,
+    pinned_raw: List[Dict[str, Any]],
+    *,
+    now_day: str,
+    blocks_raw: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
+    """
+    DEF-5: AI advisory text (QUERY_OR_CHAT / ASK_CLARIFICATION) is shown without going through the
+    solver, so it must not *recommend* a time range that overlaps sleep (H2), meals/classes (H1),
+    pinned or already scheduled blocks (H3), or that already lies in the past.
+
+    Only sentences carrying a suggestion cue ("có thể", "nên", "rảnh", "gợi ý", ...) are checked, so
+    plain descriptions of the real schedule ("bạn có lớp 09:00–11:00") are kept. Offending sentences
+    are removed and replaced by a deterministic note listing verified FREE windows.
+    Returns `(reply_vi, replacement_chips)`.
+    """
+    txt = str(reply_vi or "")
+    if not txt.strip():
+        return txt, []
+    horizon_days = max(7, int(getattr(profile, "horizon_days", 7) or 7))
+    gm = None
+    reasons: Dict[int, str] = {}
+    now_slot = 0
+    kept_sentences: List[str] = []
+    dropped: List[Tuple[str, str, str, int, int]] = []  # (range_txt, reason, day_label, d_idx, dur_min)
+
+    for sentence in _SENTENCE_SPLIT_RE.split(txt):
+        if not sentence.strip():
+            continue
+        norm_sent = _strip_accents(sentence).lower()
+        if not _SUGGESTION_CUE_RE.search(norm_sent):
+            kept_sentences.append(sentence)
+            continue
+        bad_here: Optional[Tuple[str, str, str, int, int]] = None
+        day_tok = _resolve_day_token(sentence, now_day) or now_day
+        for frag in _FRAGMENT_SPLIT_RE.split(norm_sent):
+            s_t, e_t = _extract_time_range(frag)
+            if not (s_t and e_t):
+                continue
+            if gm is None:
+                gm, reasons, now_slot = _build_grid_with_pins(
+                    profile, pinned_raw, horizon_days=horizon_days, blocks_raw=blocks_raw
+                )
+            try:
+                d_idx = parse_day_to_index(day_tok)
+                s_off = parse_time_to_slot_offset(s_t, is_end_or_deadline=False)
+                e_off = parse_time_to_slot_offset(e_t, is_end_or_deadline=True)
+            except Exception:
+                continue
+            if d_idx >= horizon_days or e_off <= s_off:
+                continue
+            base = d_idx * SLOTS_PER_DAY
+            reason: Optional[str] = None
+            if base + s_off < now_slot:
+                reason = "thời điểm đã qua"
+            elif not _range_restates_one_item(gm, base + s_off, base + e_off):
+                for abs_s in range(base + s_off, base + e_off):
+                    if gm.grid[abs_s] != gm.STATE_FREE and not gm.grid[abs_s].startswith(gm.STATE_REST):
+                        reason = reasons.get(abs_s) or "lịch đã có"
+                        break
+            if reason:
+                bad_here = (f"{s_t}–{e_t}", reason, day_tok, d_idx, max(15, (e_off - s_off) * 15))
+                break
+        if bad_here:
+            dropped.append(bad_here)
+        else:
+            kept_sentences.append(sentence)
+
+    if not dropped:
+        return txt, []
+
+    rng_txt, reason, day_lbl, d_idx, dur_min = dropped[0]
+    now_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
+    chips = find_free_slot_chips(gm, now_slot, [d_idx, now_idx], dur_min, max_chips=2)
+    day_vi = _WEEKDAY_VI_MAP.get(day_lbl, day_lbl)
+    note = f"⚠️ Mình bỏ gợi ý **{rng_txt} ({day_vi})** vì trùng **{reason}** (không xếp đè giờ ngủ, bữa ăn, lịch cố định hay việc đã xếp)."
+    if chips:
+        note += " Khung trống thực tế: " + ", ".join(c["label"].replace("🟢 ", "") for c in chips) + "."
+    body = " ".join(s.strip() for s in kept_sentences if s.strip())
+    return (f"{body} {note}".strip() if body else note), chips
+
+
 def validate_fixed_interval_against_definition(
     *,
     title: str,
@@ -664,7 +773,9 @@ def _attach_chat_engine(resp: Optional[Dict[str, Any]], meta: Dict[str, Any]) ->
         resp.setdefault(
             "chat_engine",
             {
+                # `mode="gemini"` means "online LLM plan" for the existing UI tag; `provider` tells which one.
                 "mode": str(meta.get("engine_mode") or "gemini"),
+                "provider": str(meta.get("provider") or ("gemini" if not meta.get("engine_mode") else meta.get("engine_mode"))),
                 "model": str(meta.get("model_used") or "gemini-flash"),
                 "parse_ms": float(meta.get("parse_ms") or 0.0),
                 "error_code": None,
@@ -797,6 +908,20 @@ def _execute_brain_plan_inner(
     model_used = str(meta.get("model_used") or "gemini-flash")
     parse_ms = float(meta.get("parse_ms") or 0.0)
     action = plan.action
+
+    if action in ("QUERY_OR_CHAT", "ASK_CLARIFICATION") and plan.reply_vi:
+        # DEF-5: advisory text never reaches the solver -> verify any suggested time range here
+        guarded_reply, guard_chips = guard_advisory_reply_times(
+            plan.reply_vi,
+            profile,
+            pinned_raw,
+            now_day=now_day,
+            blocks_raw=current_blocks,
+        )
+        if guarded_reply != plan.reply_vi:
+            plan = plan.model_copy(update={"reply_vi": guarded_reply})
+            seen = {c["prompt"] for c in chips}
+            chips = chips + [c for c in guard_chips if c["prompt"] not in seen][: max(0, 3 - len(chips))]
 
     if action == "QUERY_OR_CHAT":
         return _non_applied(
@@ -1591,6 +1716,38 @@ def _execute_brain_plan_inner(
                         avoid_wins = []
                 else:
                     avoid_wins = spec_avoid
+
+                if s_time and e_time and not has_explicit_window and _hhmm_to_min(e_time) < _hhmm_to_min(s_time):
+                    # Overnight window (e.g. "23h đến 1h sáng"): previously dropped silently and the task was
+                    # re-placed elsewhere. Check it against sleep/fixed events (H2/H1) and explain instead.
+                    over_dur = max(15, round_up_to_15(24 * 60 - _hhmm_to_min(s_time) + _hhmm_to_min(e_time)))
+                    over_resp = validate_fixed_interval_against_definition(
+                        title=title,
+                        days_to_check=[target_day],
+                        start_time=s_time,
+                        end_time=e_time,
+                        duration_min=over_dur,
+                        profile=work_profile,
+                        pinned_raw=work_pins,
+                        now_day=now_day,
+                        intent="ADD_TASK",
+                        t0=t0,
+                        meta=meta,
+                        pending_draft={
+                            "intent": "LLM_FOLLOWUP",
+                            "partial_task": {
+                                "title": title,
+                                "duration_min": over_dur,
+                                "deadline_day": target_day,
+                                "category": cat,
+                                "priority": int(spec.priority or 3),
+                                "cognitive_load": int(spec.cognitive_load or 2),
+                            },
+                        },
+                        prompt_prefix=f"{title} ",
+                    )
+                    if over_resp is not None:
+                        return _rollback(over_resp)
 
                 if has_explicit_window and s_time and e_time:
                     dur_min = max(15, round_up_to_15(_hhmm_to_min(e_time) - _hhmm_to_min(s_time)))

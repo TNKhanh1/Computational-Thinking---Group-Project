@@ -669,7 +669,11 @@ def _sanitize_gemini_options(
                     t_str = cand_time if re.match(r"^\d{2}:\d{2}$", str(cand_time or "")) else "21:00"
                     try:
                         cand_dt = datetime.strptime(f"{cand_date} {t_str}", "%Y-%m-%d %H:%M").replace(tzinfo=VN_TZ)
-                        if cand_dt <= min_future_dt:
+                        # Upper bound of real free minutes (TimeGridManager: sleep, meals, classes, pins,
+                        # existing blocks already excluded) from now until the end of the deadline day.
+                        free_until = sum(int(d.get("free_min") or 0) for d in days if str(d["date_iso"]) <= cand_date)
+                        if cand_dt <= min_future_dt or free_until < final_dur:
+                            # AI deadline is in the past or leaves no room for the task -> deterministic option
                             cand_date = fb.deadline_date
                             cand_time = fb.deadline_time
                         else:
@@ -735,6 +739,7 @@ def _try_gemini_options(
     from smartschedule.nlp.chat_brain import (
         _UNAVAILABLE_BRAIN_MODELS,
         _build_genai_client,
+        _generate_with_thinking_retry,
         _classify_gemini_error,
         _clean_api_key_input,
         _get_model_candidates,
@@ -808,11 +813,7 @@ def _try_gemini_options(
         attempts_made += 1
         rate_guard.record_attempt(fp)
         try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=gen_config,
-            )
+            resp = _generate_with_thinking_retry(client, model_name, prompt, gen_config)
             raw_text = str(getattr(resp, "text", "") or "").strip()
             if not raw_text:
                 break

@@ -866,7 +866,8 @@ def api_chat_config(payload: Dict[str, Any] = Body(...)):
             status["provider"] = "offline"
         return status
 
-    save_gemini_api_key_to_env(key, verified_model=check.get("model"))
+    # Persist the verified model only when it is the primary choice, never a temporary -lite fallback
+    save_gemini_api_key_to_env(key, verified_model=None if check.get("fallback") else check.get("model"))
     status = get_chat_brain_status()
     status.update(check)
     status["saved"] = True

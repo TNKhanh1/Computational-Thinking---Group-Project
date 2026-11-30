@@ -17,6 +17,7 @@ import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
@@ -61,6 +62,10 @@ _DEPRECATED_BRAIN_MODELS = {
     "gemini-3-flash-preview",
 }
 _UNAVAILABLE_BRAIN_MODELS: set[str] = set()
+# Models that answered `400 INVALID_ARGUMENT` to a `thinking_config` (e.g. some -lite tiers, see A20)
+_NO_THINKING_CONFIG_MODELS: set[str] = set()
+_DEFAULT_LITE_TIMEOUT_MS = 12000
+_DEFAULT_FULL_TIMEOUT_MS = 20000
 _ENV_TARGET_PATH = _REPO_ROOT / "environments" / ".env"
 _BRAIN_CLIENT_CACHE: Dict[Tuple[str, bool], Any] = {}
 _EXCLUDED_DISCOVERY_TOKENS = (
@@ -274,6 +279,79 @@ def _build_genai_client(api_key: str) -> Any:
     client = genai.Client(**kwargs)
     _BRAIN_CLIENT_CACHE[cache_key] = client
     return client
+
+
+def _is_lite_model(model_name: str) -> bool:
+    return "lite" in str(model_name or "").lower()
+
+
+def _resolve_thinking_level(model_name: str) -> Optional[str]:
+    """
+    Thinking level sent to full (non-lite) Flash models.
+
+    Gemini 3.x Flash thinks at a high level by default when no `thinking_config` is sent; with the long
+    ChatBrain system instruction + JSON schema this regularly exceeded the 12s HTTP timeout ->
+    `ReadTimeout` -> MODEL_BUSY -> cooldown -> every later turn ran on `-lite`.
+    Intent extraction does not need deep reasoning (scheduling is done by the solver), so default `LOW`.
+    `GEMINI_THINKING_LEVEL=off` disables it; `-lite` models never receive it (A20: 400 INVALID_ARGUMENT).
+    """
+    if _is_lite_model(model_name) or model_name in _NO_THINKING_CONFIG_MODELS:
+        return None
+    if "2.5" in str(model_name or ""):
+        return None  # 2.5 tiers use `thinking_budget`, keep SDK default
+    raw = str(os.getenv("GEMINI_THINKING_LEVEL") or "low").strip().upper()
+    if raw in ("", "OFF", "NONE", "DEFAULT"):
+        return None
+    return raw if raw in ("MINIMAL", "LOW", "MEDIUM", "HIGH") else "LOW"
+
+
+def _resolve_request_timeout_ms(model_name: str) -> int:
+    """Per-request HTTP timeout: 12s for -lite, 20s for full Flash (override `GEMINI_TIMEOUT_SEC`)."""
+    raw = str(os.getenv("GEMINI_TIMEOUT_SEC") or "").strip()
+    if raw:
+        try:
+            return int(max(5.0, min(60.0, float(raw))) * 1000)
+        except ValueError:
+            pass
+    return _DEFAULT_LITE_TIMEOUT_MS if _is_lite_model(model_name) else _DEFAULT_FULL_TIMEOUT_MS
+
+
+def build_model_request_overrides(model_name: str) -> Dict[str, Any]:
+    """Return `GenerateContentConfig` kwargs (thinking level + per-request timeout) for `model_name`."""
+    if genai_types is None:
+        return {}
+    out: Dict[str, Any] = {}
+    level = _resolve_thinking_level(model_name)
+    if level and hasattr(genai_types, "ThinkingConfig"):
+        try:
+            out["thinking_config"] = genai_types.ThinkingConfig(thinking_level=level)
+        except Exception:
+            pass
+    if hasattr(genai_types, "HttpOptions"):
+        try:
+            http_kwargs: Dict[str, Any] = {"timeout": _resolve_request_timeout_ms(model_name)}
+            if hasattr(genai_types, "HttpRetryOptions"):
+                http_kwargs["retry_options"] = genai_types.HttpRetryOptions(attempts=1)
+            out["http_options"] = genai_types.HttpOptions(**http_kwargs)
+        except Exception:
+            pass
+    return out
+
+
+def config_for_model(base_config: Any, model_name: str) -> Any:
+    """Copy `base_config` with per-model overrides; returns `base_config` unchanged if copying fails."""
+    overrides = build_model_request_overrides(model_name)
+    if not overrides or not hasattr(base_config, "model_copy"):
+        return base_config
+    try:
+        return base_config.model_copy(update=overrides)
+    except Exception:
+        return base_config
+
+
+def _is_thinking_config_rejection(exc: Exception) -> bool:
+    txt = str(exc or "").lower()
+    return ("400" in txt or "invalid_argument" in txt) and "think" in txt
 
 
 def _rank_discovered_models(names: List[str], env_model: str = "") -> List[str]:
@@ -1036,11 +1114,16 @@ def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
                 config=gen_config,
             )
             rate_guard.record_success(fp, model_name)
-            rate_guard.promote_model(fp, model_name)
-            os.environ["GEMINI_MODEL"] = model_name
+            is_fallback = idx_p > 0 and probe_list and _is_lite_model(model_name) and not _is_lite_model(probe_list[0])
+            if not is_fallback:
+                rate_guard.promote_model(fp, model_name)
+                os.environ["GEMINI_MODEL"] = model_name
+            # A -lite probe that only answered because the primary Flash was momentarily busy is NOT
+            # promoted nor persisted: once the primary's cooldown expires it is preferred again.
             return {
                 "key_valid": True,
                 "model": model_name,
+                "fallback": bool(is_fallback),
                 "available_models": rate_guard.get_cached_models(fp) or discovered or candidates,
                 "error_code": None,
                 "error_vi": None,
@@ -1076,6 +1159,7 @@ def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
                 return {
                     "key_valid": True,
                     "warning_only": True,
+                    "fallback": True,
                     "model": rate_guard.get_next_uncooled_model(
                         fp,
                         model_name,
@@ -1097,7 +1181,110 @@ def verify_gemini_api_key(api_key: str) -> Dict[str, Any]:
     }
 
 
+def _generate_with_thinking_retry(client: Any, model_name: str, contents: Any, base_config: Any) -> Any:
+    """
+    Call `generate_content` with per-model overrides. If the model rejects `thinking_config`
+    (400 INVALID_ARGUMENT), remember it and retry the SAME model once without it.
+    """
+    cfg = config_for_model(base_config, model_name)
+    try:
+        return client.models.generate_content(model=model_name, contents=contents, config=cfg)
+    except Exception as exc:
+        has_thinking = getattr(cfg, "thinking_config", None) is not None
+        if has_thinking and _is_thinking_config_rejection(exc):
+            _NO_THINKING_CONFIG_MODELS.add(model_name)
+            return client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config_for_model(base_config, model_name),
+            )
+        raise
+
+
 def plan_chat_turn_with_llm(
+    *,
+    prompt: str,
+    profile: CommitmentsProfile,
+    tasks_raw: List[Dict[str, Any]],
+    current_schedule: Optional[Dict[str, Any]] = None,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
+    pending_draft: Optional[Dict[str, Any]] = None,
+    api_key_override: Optional[str] = None,
+    error_out: Optional[Dict[str, Any]] = None,
+    mode_hint: str = "AUTO",
+    attachment_digest: Optional[Dict[str, Any]] = None,
+    workspace_id: str = "default",
+    pinned_raw: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
+    """
+    Understand the user's turn into a structured `ChatBrainPlan` (language understanding ONLY).
+
+    Providers are tried in `LLM_PROVIDER_ORDER` (default: Gemini, then any configured
+    OpenAI-compatible fallback such as DeepSeek). Each provider is called at most once per turn and
+    has its own rate guard bucket. Whatever provider answers, the plan goes through the same
+    deterministic gatekeeper (`brain_executor`, DEF-1..DEF-4) and solver: no provider can place,
+    move or overlap a block by itself.
+    """
+    _load_local_env()
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
+        return None
+
+    from smartschedule.nlp import llm_providers
+
+    turn_kwargs: Dict[str, Any] = dict(
+        prompt=prompt,
+        profile=profile,
+        tasks_raw=tasks_raw,
+        current_schedule=current_schedule,
+        chat_history=chat_history,
+        pending_draft=pending_draft,
+        mode_hint=mode_hint,
+        attachment_digest=attachment_digest,
+        pinned_raw=pinned_raw,
+    )
+    first_error: Dict[str, Any] = {}
+    user_ctx_cache: Optional[str] = None
+    for provider in llm_providers.resolve_provider_order():
+        prov_err: Dict[str, Any] = {}
+        if provider == "gemini":
+            res = _plan_with_gemini(
+                **turn_kwargs,
+                api_key_override=api_key_override,
+                error_out=prov_err,
+                workspace_id=workspace_id,
+            )
+        else:
+            if not llm_providers.is_provider_configured(provider):
+                continue
+            if user_ctx_cache is None:
+                user_ctx_cache = build_chat_brain_user_context(**turn_kwargs)
+            res = llm_providers.plan_with_openai_compatible(
+                provider,
+                system_instruction=build_chat_brain_system_instruction(),
+                user_context=user_ctx_cache,
+                prompt=prompt,
+                workspace_id=workspace_id,
+                parse_fn=_parse_plan_from_text,
+                error_out=prov_err,
+            )
+        if res is not None:
+            if error_out is not None:
+                error_out.clear()
+            return res
+        if prov_err and not first_error:
+            first_error = dict(prov_err)
+
+    if error_out is not None and first_error:
+        error_out.update(first_error)
+    return None
+
+
+def _parse_plan_from_text(raw_text: str) -> Optional[ChatBrainPlan]:
+    """Validate a raw JSON/markdown string into `ChatBrainPlan` (shared by non-Gemini providers)."""
+    return _parse_brain_plan_response(SimpleNamespace(parsed=None, text=raw_text))
+
+
+def _plan_with_gemini(
     *,
     prompt: str,
     profile: CommitmentsProfile,
@@ -1116,10 +1303,6 @@ def plan_chat_turn_with_llm(
     Ask Gemini Flash to understand the user's turn into a structured `ChatBrainPlan`.
     Enforces rate guard, single-call circuit-breaker on 429/503, and system_instruction caching.
     """
-    _load_local_env()
-    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
-        return None
-
     api_key = _clean_api_key_input(str(api_key_override or "") or str(os.getenv("GEMINI_API_KEY") or ""))
     if not api_key or genai is None or genai_types is None:
         return None
@@ -1203,17 +1386,13 @@ def plan_chat_turn_with_llm(
             attempts_made += 1
             rate_guard.record_attempt(fp, workspace_id=workspace_id, prompt_text=prompt)
             try:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=contents_payload,
-                    config=gen_config,
-                )
+                resp = _generate_with_thinking_retry(client, model_name, contents_payload, gen_config)
                 parsed = _parse_brain_plan_response(resp)
                 if isinstance(parsed, ChatBrainPlan):
                     if error_out is not None:
                         error_out.clear()
                     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                    meta_out = {"model_used": model_name, "parse_ms": elapsed_ms}
+                    meta_out = {"model_used": model_name, "parse_ms": elapsed_ms, "provider": "gemini"}
                     rate_guard.record_success(
                         fp,
                         model_name,

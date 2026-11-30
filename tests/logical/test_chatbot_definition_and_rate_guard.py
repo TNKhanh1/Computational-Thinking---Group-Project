@@ -1071,12 +1071,14 @@ def test_audit_504_deadline_exceeded_auto_rotates_to_flash_lite(monkeypatch: pyt
     assert t2["chat_engine"]["mode"] == "gemini"
     assert t2["chat_engine"]["model"] == "gemini-3.5-flash-lite"
 
-    # 3. verify_gemini_api_key auto-probes -lite when 3.5-flash hits 504/429 AND promotes it to index 0 (A19)
+    # 3. verify_gemini_api_key auto-probes -lite when 3.5-flash hits 504/429, reports it as a temporary
+    # fallback, and does NOT promote/persist it (otherwise the app stays on -lite forever, see FL-3)
     v_res = chat_brain.verify_gemini_api_key("AIzaSy504FailoverKey123")
     assert v_res["key_valid"] is True
     assert v_res["model"] == "gemini-3.5-flash-lite"
+    assert v_res["fallback"] is True
     assert v_res["error_code"] is None
-    assert v_res["available_models"][0] == "gemini-3.5-flash-lite"
+    assert v_res["available_models"][0] == "gemini-3.5-flash"
 
 
 def test_audit_a17_a18_a19_read_timeout_ranking_and_unavailable_skip(monkeypatch: pytest.MonkeyPatch):

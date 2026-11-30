@@ -57,6 +57,38 @@ def extract_retry_delay_sec(exc_or_msg: Any) -> Optional[float]:
     return max(5.0, min(180.0, secs))
 
 
+_DAILY_QUOTA_TOKENS = ("perday", "per_day", "per day", "requests per day", "daily limit", "rpd")
+_MODEL_BUSY_COOLDOWN_SEC = (30.0, 60.0, 120.0, 300.0)
+_MIN_MODEL_COOLDOWN_SEC = 15.0
+_MAX_DAILY_COOLDOWN_SEC = 24 * 3600.0
+
+
+def is_daily_quota_error(exc_or_msg: Any) -> bool:
+    """Detect a per-day quota 429 (e.g. `quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier`)."""
+    txt = str(exc_or_msg or "").lower().replace(" ", "")
+    return any(tok.replace(" ", "") in txt for tok in _DAILY_QUOTA_TOKENS)
+
+
+def seconds_until_daily_quota_reset(now_utc: Optional[datetime] = None) -> float:
+    """Seconds until the next Google AI Studio daily quota reset (midnight Pacific time)."""
+    from datetime import timedelta, timezone
+
+    now = now_utc or datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        pacific = now.astimezone(ZoneInfo("America/Los_Angeles"))
+        next_mid = (pacific + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        secs = (next_mid - pacific).total_seconds()
+    except Exception:
+        # No tz database (Windows without `tzdata`): midnight PST = 08:00 UTC
+        reset = now.replace(hour=8, minute=0, second=0, microsecond=0)
+        if reset <= now:
+            reset += timedelta(days=1)
+        secs = (reset - now).total_seconds()
+    return max(60.0, min(_MAX_DAILY_COOLDOWN_SEC, secs))
+
+
 def resolve_safe_rpm(model_name: str = "") -> int:
     """Resolve safe per-minute ceiling (8 RPM Flash / 12 RPM Flash-Lite unless overridden)."""
     env_raw = str(os.getenv("GEMINI_SAFE_RPM") or "").strip()
@@ -81,6 +113,7 @@ class _KeyBucket:
     last_error_code: Optional[str] = None
     last_error_vi: Optional[str] = None
     model_cooldowns: Dict[str, float] = field(default_factory=dict)
+    model_failures: Dict[str, int] = field(default_factory=dict)
     cached_models: List[str] = field(default_factory=list)
     models_cached_at: float = 0.0
     last_access: float = 0.0
@@ -255,6 +288,7 @@ class GeminiRateGuard:
             bucket.last_error_vi = None
             if model_name:
                 bucket.model_cooldowns.pop(model_name, None)
+                bucket.model_failures.pop(model_name, None)
             if prompt_text:
                 pkey = self._prompt_key(workspace_id, prompt_text)
                 bucket.in_flight_prompts.pop(pkey, None)
@@ -297,21 +331,38 @@ class GeminiRateGuard:
             unavail = unavailable or set()
             bucket.last_error_code = error_code
             bucket.last_error_vi = error_vi
+            daily = error_code == "QUOTA_EXCEEDED" and is_daily_quota_error(raw_exc)
+            if daily:
+                delay = seconds_until_daily_quota_reset()
             if model_name:
+                # Per-model cooldown proportional to the failure (fix "always stuck on flash-lite"):
+                #  - daily quota (RPD) -> until the quota resets (no point retrying earlier),
+                #  - per-minute 429 -> server `retryDelay` (>= 15s),
+                #  - 503/504/ReadTimeout -> 30s, 60s, 120s, 300s on consecutive failures of THIS model.
+                # The old rule (>= 300s for any single hiccup + >= 180s on every non-lite sibling)
+                # parked the app on -lite for 5 minutes after one slow reply.
+                n_fail = bucket.model_failures.get(model_name, 0) + 1
+                bucket.model_failures[model_name] = n_fail
+                if daily:
+                    model_cd = delay
+                elif error_code == "MODEL_BUSY":
+                    model_cd = max(delay, _MODEL_BUSY_COOLDOWN_SEC[min(n_fail - 1, len(_MODEL_BUSY_COOLDOWN_SEC) - 1)])
+                else:
+                    model_cd = max(_MIN_MODEL_COOLDOWN_SEC, delay)
                 bucket.model_cooldowns[model_name] = max(
                     bucket.model_cooldowns.get(model_name, 0.0),
-                    now + max(delay, 300.0),
+                    now + model_cd,
                 )
-                # Full Flash overloads/quotas are shared across 3.5/3.6/3.7/3.8 non-lite tiers;
-                # if an available -lite model exists, cool non-lite siblings so next turn jumps straight to -lite.
-                if "lite" not in model_name.lower() and any(
+                # Transient overload: briefly cool non-lite siblings so the very next turn uses a healthy
+                # -lite model, but only for the short key-level delay (quota is tracked per model).
+                if not daily and "lite" not in model_name.lower() and any(
                     "lite" in m.lower() and m not in unavail for m in bucket.cached_models
                 ):
                     for sib in bucket.cached_models:
-                        if "lite" not in sib.lower():
+                        if "lite" not in sib.lower() and sib != model_name:
                             bucket.model_cooldowns[sib] = max(
                                 bucket.model_cooldowns.get(sib, 0.0),
-                                now + max(delay, 180.0),
+                                now + delay,
                             )
 
             uncooled_alts = [
