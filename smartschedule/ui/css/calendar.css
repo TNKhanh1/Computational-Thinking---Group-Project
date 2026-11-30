@@ -59,6 +59,42 @@
   gap: 8px;
 }
 
+.day-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.day-chip {
+  border: 1px solid var(--p-line);
+  background: var(--p-card-subtle);
+  color: var(--p-ink-soft);
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--t-fast) var(--ease-out);
+}
+.day-chip:hover {
+  background: var(--p-surface);
+  border-color: var(--p-line-strong);
+}
+.day-chip.in-view {
+  background: var(--p-accent-soft);
+  border-color: transparent;
+  color: var(--p-accent);
+}
+.day-chip.is-today {
+  background: var(--p-accent);
+  border-color: var(--p-accent);
+  color: var(--p-accent-ink);
+}
+.day-chip.is-past:not(.is-today) {
+  opacity: 0.56;
+}
+
 .calendar-shell {
   overflow-x: auto;
 }
