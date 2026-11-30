@@ -137,8 +137,9 @@ function _renderProposalBundle(msg) {
   if (!bundle) return "";
   if (bundle.status === "ACCEPTED") {
     return `
-      <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);">
-        ✅ Đã xác nhận cập nhật lịch: <strong>${esc(bundle.acceptedLabel || "Phương án đã chọn")}</strong>
+      <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>✅ Đã xác nhận cập nhật lịch: <strong>${esc(bundle.acceptedLabel || "Phương án đã chọn")}</strong></span>
+        <button type="button" class="btn btn-sm btn-ghost" data-undo-accepted-option title="Khôi phục lại lịch trước đó">↩ Hoàn tác</button>
       </div>`;
   }
 
@@ -407,6 +408,18 @@ function _renderChatSurface(container, { compact = false } = {}) {
   const selStart = prevInput?.selectionStart ?? preservedDraft.length;
   const selEnd = prevInput?.selectionEnd ?? preservedDraft.length;
 
+  const prevScrollBox = container.querySelector("[data-chat-scroll]");
+  const hadPrevScroll = Boolean(prevScrollBox);
+  const prevScrollTop = prevScrollBox ? prevScrollBox.scrollTop : 0;
+  const wasNearBottom =
+    !prevScrollBox ||
+    prevScrollBox.scrollHeight - prevScrollBox.scrollTop - prevScrollBox.clientHeight <= 36;
+  const msgs = state.chatMessages || [];
+  const lastMsg = msgs[msgs.length - 1];
+  const nextSig = `${msgs.length}:${lastMsg?.id || ""}:${state.chatBusy ? 1 : 0}`;
+  const prevSig = container._chatScrollSig;
+  container._chatScrollSig = nextSig;
+
   container.innerHTML = `
     <div class="chat-surface ${compact ? "is-copilot" : "is-full"}">
       ${copilotHeaderHtml}
@@ -443,7 +456,14 @@ function _renderChatSurface(container, { compact = false } = {}) {
   }
 
   const scrollBox = container.querySelector("[data-chat-scroll]");
-  if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+  if (scrollBox) {
+    scrollBox.style.scrollBehavior = "auto";
+    if (!hadPrevScroll || nextSig !== prevSig) {
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    } else {
+      scrollBox.scrollTop = wasNearBottom ? scrollBox.scrollHeight : prevScrollTop;
+    }
+  }
 }
 
 function _wireChatContainer(container, callbacks) {
@@ -571,7 +591,17 @@ function _wireChatContainer(container, callbacks) {
       const act = btn.getAttribute("data-chat-post-action");
       if (act === "OPEN_CALENDAR") {
         callbacks.onOpenCalendarView?.();
+      } else if (act === "OPEN_TASK_TRACKER_FINISHED") {
+        callbacks.onOpenTaskTracker?.("finished");
+      } else if (act === "OPEN_TASK_TRACKER_UNFINISHED") {
+        callbacks.onOpenTaskTracker?.("unfinished");
       }
+    });
+  });
+
+  container.querySelectorAll("[data-undo-accepted-option]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.onUndo?.();
     });
   });
 

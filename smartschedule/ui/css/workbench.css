@@ -986,3 +986,94 @@ body:not([data-active-view="chat"]):not([data-active-view="calendar"]) .chat-or-
 .is-dragging-wb-block {
   opacity: 0.55;
 }
+
+/* Minimal Progress Strip Pill & User Task Tracker Modal */
+.daily-tracker-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--p-border);
+  background: var(--p-card);
+  color: var(--p-text);
+  white-space: nowrap;
+}
+.daily-tracker-pill:hover {
+  border-color: var(--p-accent);
+  color: var(--p-accent);
+}
+.tracker-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tracker-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p-border);
+  background: var(--p-surface);
+  color: var(--p-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tracker-tab.active {
+  border-color: var(--p-accent);
+  background: color-mix(in srgb, var(--p-accent) 12%, var(--p-card));
+  color: var(--p-text);
+}
+.tracker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+.tracker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p-border);
+  background: var(--p-card);
+}
+.tracker-row.is-done {
+  opacity: 0.85;
+}
+.tracker-row-main {
+  min-width: 0;
+  flex: 1;
+}
+.tracker-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.tracker-row-meta {
+  font-size: 11.5px;
+  color: var(--p-muted);
+  margin-top: 2px;
+}
+.tracker-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.tracker-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--p-muted);
+  border: 1px dashed var(--p-border);
+  border-radius: 10px;
+}

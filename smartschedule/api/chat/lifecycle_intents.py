@@ -580,7 +580,109 @@ def _resolve_query_schedule(ctx: ChatTurnContext) -> Optional[ScheduleOutput]:
         return None
 
 
+_TASK_PROGRESS_QUERY_RE = re.compile(
+    r"(?:\b(?:danh\s*sach|liet\s*ke|xem|hien\s*thi|cho\s+(?:xem|biet)|nhung\s+(?:viec|cong\s*viec|task|nhiem\s*vu|bai)|"
+    r"(?:viec|cong\s*viec|task|nhiem\s*vu|bai)\s+nao|bao\s+nhieu|show|list)\b.*\b(?:da\s+xong|da\s+hoan\s*thanh|"
+    r"chua\s+(?:xong|lam|hoan\s*thanh)|hoan\s*thanh|finished|unfinished|completed|pending|progress)\b"
+    r"|\b(?:finished|unfinished|completed|pending)\s+tasks?\b"
+    r"|\btien\s*do\s+(?:cong\s*viec|lam\s*viec|viec|task)\b)"
+)
+
+
+def try_handle_task_progress_query(ctx: ChatTurnContext) -> Optional[Dict[str, Any]]:
+    """
+    Deterministically list finished and/or unfinished user-given tasks (never fixed commitments),
+    returning `INFO_ONLY` + clickable UI buttons (`OPEN_TASK_TRACKER_*`).
+    """
+    norm = fold(ctx.prompt or "")
+    if not _TASK_PROGRESS_QUERY_RE.search(norm):
+        return None
+
+    wants_unfinished = bool(
+        re.search(r"\b(?:chua\s+(?:xong|lam|hoan\s*thanh)|unfinished|pending|con\s+(?:nhung\s+)?viec|phai\s+lam)\b", norm)
+    )
+    wants_finished = bool(
+        re.search(r"(?<!chua\s)\b(?:da\s+xong|da\s+hoan\s*thanh|finished|completed)\b", norm)
+    )
+    if not wants_unfinished and not wants_finished:
+        wants_unfinished = True
+        wants_finished = True
+
+    active_tasks = [t for t in (ctx.tasks_raw or []) if isinstance(t, dict)]
+    active_ids = {str(t.get("task_id") or "") for t in active_tasks}
+    unconf_past = [
+        ub
+        for ub in (ctx.saved_state.get("unconfirmedPastBlocks") or [])
+        if isinstance(ub, dict) and str(ub.get("task_id") or ub.get("block_id") or "") not in active_ids
+    ]
+    unfinished_items = [
+        {
+            "title": str(t.get("title") or t.get("task_id") or "Công việc"),
+            "dur": int(t.get("duration_min") or 60),
+            "meta": f"hạn {_day_vi(str(t.get('deadline_day') or ''))}" if t.get("deadline_day") else "chưa đặt hạn",
+        }
+        for t in active_tasks
+    ] + [
+        {
+            "title": str(ub.get("title") or ub.get("task_id") or "Công việc"),
+            "dur": int(ub.get("duration_min") or 60),
+            "meta": "đã qua giờ, chờ xác nhận",
+        }
+        for ub in unconf_past
+    ]
+
+    raw_history = ctx.payload.get("completed_history")
+    if not isinstance(raw_history, list):
+        raw_history = ctx.saved_state.get("completedHistory")
+    finished_items = [c for c in (raw_history or []) if isinstance(c, dict)]
+
+    sections: List[str] = []
+    if wants_unfinished:
+        if unfinished_items:
+            rows = "\n".join(f"• **{it['title']}** — `{it['dur']}p` ({it['meta']})" for it in unfinished_items[:8])
+            more = f"\n*(...và {len(unfinished_items) - 8} việc khác)*" if len(unfinished_items) > 8 else ""
+            sections.append(f"⏳ **Việc chưa hoàn thành ({len(unfinished_items)}):**\n{rows}{more}")
+        else:
+            sections.append("⏳ **Việc chưa hoàn thành:** Hiện bạn không còn việc tồn đọng nào.")
+
+    if wants_finished:
+        if finished_items:
+            rows = "\n".join(
+                f"• **{c.get('title') or c.get('task_id') or 'Công việc'}** — `{int(c.get('actual_min') or c.get('planned_min') or 60)}p`"
+                for c in finished_items[:8]
+            )
+            more = f"\n*(...và {len(finished_items) - 8} việc khác)*" if len(finished_items) > 8 else ""
+            sections.append(f"✅ **Việc đã hoàn thành ({len(finished_items)}):**\n{rows}{more}")
+        else:
+            sections.append("✅ **Việc đã hoàn thành:** Hiện chưa có công việc nào được đánh dấu xong.")
+
+    reply = "\n\n".join(sections)
+    post_actions = []
+    if wants_finished and not wants_unfinished:
+        post_actions.append({"action": "OPEN_TASK_TRACKER_FINISHED", "label": f"✅ Mở DS Đã xong ({len(finished_items)})"})
+        post_actions.append({"action": "OPEN_TASK_TRACKER_UNFINISHED", "label": f"⏳ Việc chưa xong ({len(unfinished_items)})"})
+    else:
+        post_actions.append({"action": "OPEN_TASK_TRACKER_UNFINISHED", "label": f"⏳ Mở DS Chưa xong ({len(unfinished_items)})"})
+        post_actions.append({"action": "OPEN_TASK_TRACKER_FINISHED", "label": f"✅ Việc đã xong ({len(finished_items)})"})
+
+    res = non_applied_response(
+        ctx,
+        status="INFO_ONLY",
+        intent="QUERY_SCHEDULE",
+        reply_vi=reply,
+        quick_chips=[
+            {"label": "✅ Việc đã xong", "prompt": "Cho mình xem danh sách việc đã hoàn thành"},
+            {"label": "⏳ Việc chưa xong", "prompt": "Còn những việc nào chưa xong?"},
+        ],
+    )
+    res["post_actions"] = post_actions
+    return res
+
+
 def handle_query_schedule(ctx: ChatTurnContext) -> Dict[str, Any]:
+    progress_res = try_handle_task_progress_query(ctx)
+    if progress_res is not None:
+        return progress_res
     day = _resolve_day_token(ctx.prompt, ctx.now_day)
     sched = _resolve_query_schedule(ctx)
     blocks = sorted(list(sched.blocks) if sched else [], key=lambda b: (b.start_slot, b.end_slot))

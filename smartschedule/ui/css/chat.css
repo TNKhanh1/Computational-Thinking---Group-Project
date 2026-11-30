@@ -22,7 +22,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px 6px 16px;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 .chat-surface.is-full:not(:has(.chat-messages-stream)) .chat-scroll-area {
   justify-content: center;

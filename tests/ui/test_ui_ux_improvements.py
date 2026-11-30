@@ -164,3 +164,135 @@ def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_opti
     )
     assert strict_res.status_code == 200
     assert strict_res.json()["status"] == "PROPOSED_OPTIONS"
+
+
+
+def test_round2_scroll_removal_undo_and_task_tracker_contracts():
+    chat_css = (CSS_DIR / "chat.css").read_text(encoding="utf-8")
+    chat_js = (JS_DIR / "chat-assistant.js").read_text(encoding="utf-8")
+    wb_js = (JS_DIR / "chat-options-workbench.js").read_text(encoding="utf-8")
+    app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    tracker_js = (JS_DIR / "task-tracker.js").read_text(encoding="utf-8")
+
+    # Feedback 2 & 4: zero smooth scroll bounce in chat
+    scroll_match = re.search(r"\.chat-scroll-area\s*\{([^}]*)\}", chat_css)
+    assert scroll_match and "scroll-behavior: auto" in scroll_match.group(1)
+    assert "_chatScrollSig" in chat_js
+    assert 'data-undo-accepted-option' in chat_js
+
+    # Feedback 1 & 3 & 5: Undo proposalStates, accurate daily strip, and minimal tracker modal
+    assert "Chưa có phiên việc nào" not in wb_js
+    assert "btnStripOpenTaskTracker" in wb_js
+    assert 'id="taskTrackerModal"' in index_html
+    assert "openTaskTrackerModal" in tracker_js
+    assert "_isChatUndoPrompt" in app_js
+    assert "handleCompleteTaskFromTracker" in app_js
+
+    # Node behavioral check on undo-history.js proposalStates rollback
+    undo_script = f"""
+import assert from 'node:assert/strict';
+import {{ captureUndoSnapshot, commitUndoSnapshot, popUndoSnapshot, clearUndoHistory }} from {(JS_DIR / 'undo-history.js').as_uri()!r};
+
+clearUndoHistory();
+const fakeState = {{
+  commitments: {{ horizon_days: 14 }},
+  tasks: [{{ task_id: 'T0', title: 'Old task' }}],
+  pinnedBlocks: [],
+  completedBlocks: {{}},
+  completedHistory: [],
+  unconfirmedPastBlocks: [],
+  currentSchedule: {{ blocks: [{{ block_id: 'B0', task_id: 'T0' }}] }},
+  chatMessages: [{{ id: 'm1', proposalBundle: {{ status: 'PENDING', acceptedLabel: '' }} }}],
+}};
+const snap = captureUndoSnapshot(fakeState);
+commitUndoSnapshot(snap, 'áp dụng phương án');
+
+// Simulate accepting option
+fakeState.tasks.push({{ task_id: 'T1', title: 'New option task' }});
+fakeState.currentSchedule = {{ blocks: [{{ block_id: 'B0', task_id: 'T0' }}, {{ block_id: 'B1', task_id: 'T1' }}] }};
+fakeState.chatMessages[0].proposalBundle.status = 'ACCEPTED';
+fakeState.chatMessages[0].proposalBundle.acceptedLabel = 'PA1';
+
+const popped = popUndoSnapshot(fakeState);
+assert.ok(popped);
+assert.equal(fakeState.tasks.length, 1);
+assert.equal(fakeState.currentSchedule.blocks.length, 1);
+assert.equal(fakeState.chatMessages[0].proposalBundle.status, 'PENDING');
+console.log(JSON.stringify({{ ok: true }}));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", undo_script], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout.strip())["ok"] is True
+
+
+def test_round2_chat_finished_unfinished_tasks_and_undo_fastpaths():
+    ws_id = "test_round2_task_tracker_queries"
+    client.delete(f"/api/state?workspace_id={ws_id}")
+    payload_base = {
+        "commitments": {
+            "student_id": "TRACKER_TEST",
+            "planning_week_start": "2026-11-02T00:00:00+07:00",
+            "now": "2026-11-02T08:00:00+07:00",
+            "sleep_schedule": {"daily_start_time": "23:30", "daily_end_time": "06:30", "is_hard_lock": True},
+            "fixed_events": [
+                {
+                    "event_id": "DINNER",
+                    "title": "Ăn tối",
+                    "day_of_week": "ALL",
+                    "start_time": "19:00",
+                    "end_time": "20:00",
+                    "category": "MEAL",
+                }
+            ],
+            "focus_preference": "BALANCED",
+            "estimate_habit": "RARELY",
+        },
+        "tasks": [
+            {
+                "task_id": "T_USER_1",
+                "title": "Làm lab Hệ điều hành",
+                "duration_min": 60,
+                "deadline_day": "Friday",
+                "deadline_time": "22:00",
+                "category": "ASSIGNMENT",
+                "priority": 4,
+                "cognitive_load": 2,
+            }
+        ],
+        "pinned_blocks": [],
+        "completed_history": [
+            {
+                "id": "done_1",
+                "task_id": "T_DONE_1",
+                "title": "Đọc slide Tuần 3",
+                "actual_min": 45,
+                "completed_at": "2026-11-02T07:45:00Z",
+            }
+        ],
+        "workspace_id": ws_id,
+        "auto_save": False,
+        "propose_options": "SMART",
+    }
+
+    r_fin = client.post("/api/chat/turn", json={**payload_base, "prompt": "Cho mình xem danh sách việc đã hoàn thành"})
+    assert r_fin.status_code == 200
+    b_fin = r_fin.json()
+    assert b_fin["status"] == "INFO_ONLY"
+    assert b_fin["intent"] == "QUERY_SCHEDULE"
+    assert "Đọc slide Tuần 3" in b_fin["reply_vi"]
+    assert "Ăn tối" not in b_fin["reply_vi"]
+    assert any(a["action"] == "OPEN_TASK_TRACKER_FINISHED" for a in b_fin.get("post_actions") or [])
+
+    r_unfin = client.post("/api/chat/turn", json={**payload_base, "prompt": "Còn những việc nào chưa xong?"})
+    assert r_unfin.status_code == 200
+    b_unfin = r_unfin.json()
+    assert b_unfin["status"] == "INFO_ONLY"
+    assert b_unfin["intent"] == "QUERY_SCHEDULE"
+    assert "Làm lab Hệ điều hành" in b_unfin["reply_vi"]
+    assert "Ăn tối" not in b_unfin["reply_vi"]
+    assert any(a["action"] == "OPEN_TASK_TRACKER_UNFINISHED" for a in b_unfin.get("post_actions") or [])
+
+    r_undo = client.post("/api/chat/turn", json={**payload_base, "prompt": "hoàn tác"})
+    assert r_undo.status_code == 200
+    assert r_undo.json()["status"] == "INFO_ONLY"
+    assert r_undo.json()["intent"] == "UNDO_NOTICE"

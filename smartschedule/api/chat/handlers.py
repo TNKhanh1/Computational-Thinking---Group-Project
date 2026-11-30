@@ -51,6 +51,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     handle_link_dependency,
     handle_query_schedule,
     is_doc_underestimate,
+    try_handle_task_progress_query,
 )
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
@@ -900,6 +901,47 @@ def _process_chat_turn_impl(
     )
     if fast_res is not None:
         return fast_res
+
+    # Deterministic fast-paths before LLM:
+    #   1) Standalone undo/rollback requests
+    #   2) Finished / unfinished user task tracker queries
+    if not pending_draft and not payload.get("attachments") and re.match(
+        r"^\s*(?:(?:cho\s+)?(?:minh|toi|em)\s+)?(?:muon\s+|hay\s+)?(?:hoan\s*tac|undo|rollback|quay\s*lai(?:\s+lich(?:\s+cu|\s+truoc|\s+vua\s+roi)?)?|khoi\s*phuc(?:\s+lich(?:\s+cu|\s+truoc)?)?)\s*[.!?]*\s*$",
+        norm_prompt,
+    ):
+        return {
+            "status": "INFO_ONLY",
+            "intent": "UNDO_NOTICE",
+            "reply_vi": "↩ Để hoàn tác phương án vừa áp dụng, bạn bấm nút **Hoàn tác** ngay trên thông báo hoặc nhắn trực tiếp *\"hoàn tác\"* trên giao diện nhé.",
+            "pending_draft": None,
+            "missing_fields": [],
+            "quick_chips": [],
+            "post_actions": build_post_actions(),
+            "updated_commitments": profile.model_dump(mode="json"),
+            "updated_tasks": tasks_raw,
+            "updated_pinned_blocks": pinned_raw,
+            "execution_time_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    pre_llm_ctx = ChatTurnContext(
+        prompt=prompt,
+        profile=profile,
+        tasks_raw=tasks_raw,
+        pinned_raw=pinned_raw,
+        completed_blocks=completed_blocks,
+        algorithm=algorithm,
+        workspace_id=workspace_id,
+        auto_save=auto_save,
+        now_day=now_day,
+        t0=t0,
+        last_task_id=last_task_id,
+        pending_draft=pending_draft,
+        payload=payload,
+        saved_state=saved_state,
+    )
+    progress_fast = try_handle_task_progress_query(pre_llm_ctx)
+    if progress_fast is not None:
+        return progress_fast
 
     # LLM-First Structured Action Planner (Gemini Flash + full chat memory & live schedule)
     llm_attempted = False

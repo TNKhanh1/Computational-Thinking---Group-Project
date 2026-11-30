@@ -86,3 +86,19 @@ Run after implementation completes:
 4. `.venv\Scripts\python.exe -B -m pytest v1.0-alpha-plan/Testing_System/tests -q`
 5. `.venv\Scripts\python.exe -B v1.0-alpha-plan/Testing_System/scripts/verify_hybrid_200.py`
 6. Confirm `git status --short` shows `?? v1.0-alpha-plan/summary.md` untouched and NEVER staged.
+
+---
+
+## 5. Round 2 User Testing Feedback Fixes
+
+1. **Reliable Rollback (`hoàn tác`) Across Button, Option Banner & Chat:**
+   - `undo-history.js` now captures and restores `unconfirmedPastBlocks` plus `proposalStates` (`PENDING` / `ACCEPTED` on option cards).
+   - `handleUndo()` restores the exact pre-option `currentSchedule` snapshot instead of re-invoking `solveActiveSolver(true)` (which previously recomputed and hid the rollback effect), and `handleChatPrompt()` intercepts standalone `"hoàn tác"` / `"undo"` / `"rollback"` messages deterministically (`UNDO_NOTICE` pre-LLM guard on backend).
+2. **Zero Chat Scroll Bounce & Instant Scroll-to-Bottom:**
+   - Changed `.chat-scroll-area` from `scroll-behavior: smooth` to `scroll-behavior: auto`.
+   - Preserved scroll position cleanly when re-renders do not add/change messages (`_chatScrollSig` guard in `chat-assistant.js`), jumping instantly to the latest message only when a new message arrives.
+3. **Accurate Today Progress Strip (`0/2 -> 1/2 -> 2/2`):**
+   - `_completeBlockAndFreeSchedule()` updates `state.currentSchedule` in-place (removing only the completed block instead of re-running solver and dragging future-day blocks into today), keeping today's fixed events like `"Ăn tối"` separate from user-task completion ratios and replacing ambiguous `"Chưa có phiên việc nào (0/0)"` copy.
+4. **Minimal Finished & Unfinished User Task Tracker (`#taskTrackerModal` + Chat):**
+   - Created `smartschedule/ui/js/task-tracker.js` paired with a minimal progress-strip pill (`#btnStripOpenTaskTracker`) and chat `post_actions` (`OPEN_TASK_TRACKER_FINISHED` / `OPEN_TASK_TRACKER_UNFINISHED`).
+   - Updated `intent_classifier.py`, `lifecycle_intents.py`, and `handlers.py` so queries asking for finished/unfinished tasks deterministically summarize ONLY user-given tasks without misrouting to `COMPLETE_TASK` or including fixed events.

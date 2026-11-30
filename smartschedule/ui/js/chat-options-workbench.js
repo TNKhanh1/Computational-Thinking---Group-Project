@@ -54,14 +54,16 @@ export function renderDailyProgressBar() {
   const todayWeekdayEn = WEEKDAYS_EN[todayDayIdx % 7];
 
   const blocks = state.currentSchedule?.blocks || [];
-  const remainingToday = blocks.filter(
-    (b) => slotToDayIndex(b.start_slot) === todayDayIdx && !state.completedBlocks?.[b.block_id]
-  ).length;
+  const todayLiveBlocks = blocks.filter((b) => slotToDayIndex(b.start_slot) === todayDayIdx);
+  const liveIds = new Set(todayLiveBlocks.map((b) => b.block_id));
+  const todayPastUnconf = (state.unconfirmedPastBlocks || []).filter(
+    (ub) => slotToDayIndex(ub.start_slot) === todayDayIdx && !liveIds.has(ub.block_id)
+  );
+  const remainingToday =
+    todayLiveBlocks.filter((b) => !state.completedBlocks?.[b.block_id]).length + todayPastUnconf.length;
 
-  // Count sessions completed for today (either scheduled on today's day/date or checked off today)
-  const doneInlineToday = blocks.filter(
-    (b) => slotToDayIndex(b.start_slot) === todayDayIdx && Boolean(state.completedBlocks?.[b.block_id])
-  ).length;
+  // Count sessions completed for today (scheduled on today's date/day)
+  const doneInlineToday = todayLiveBlocks.filter((b) => Boolean(state.completedBlocks?.[b.block_id])).length;
 
   const historyToday = (state.completedHistory || []).filter((entry) => {
     if (!entry) return false;
@@ -79,29 +81,47 @@ export function renderDailyProgressBar() {
   const totalToday = completedToday + remainingToday;
   const pct = totalToday > 0 ? Math.min(100, Math.round((completedToday / totalToday) * 100)) : 0;
 
+  const activeTasksCount = (state.tasks || []).length;
+  const totalFinishedCount = (state.completedHistory || []).length;
+  const totalUnfinishedCount = activeTasksCount + (state.unconfirmedPastBlocks || []).length;
+
   const statusLabel =
-    totalToday === 0
-      ? `Hôm nay (${fmtDDMM(todayDateObj)}): Chưa có phiên việc nào (0/0)`
-      : pct === 100
-        ? `🎉 Hoàn thành xuất sắc hôm nay (${fmtDDMM(todayDateObj)}): ${completedToday}/${totalToday} phiên việc`
-        : `Tiến độ hôm nay (${fmtDDMM(todayDateObj)}): ${completedToday}/${totalToday} phiên hoàn thành`;
+    totalToday > 0
+      ? remainingToday === 0
+        ? `🎉 Hôm nay (${fmtDDMM(todayDateObj)}): Đã hoàn thành hết ${completedToday}/${totalToday} công việc!`
+        : `Hôm nay (${fmtDDMM(todayDateObj)}): Đã xong ${completedToday}/${totalToday} công việc`
+      : activeTasksCount > 0
+        ? `Hôm nay (${fmtDDMM(todayDateObj)}): Hôm nay trống lịch tự học · Còn ${activeTasksCount} việc trong tuần`
+        : totalFinishedCount > 0
+          ? `🎉 Hôm nay (${fmtDDMM(todayDateObj)}): Không còn việc tồn đọng · Đã xong ${totalFinishedCount} việc`
+          : `Hôm nay (${fmtDDMM(todayDateObj)}): Chưa thêm công việc nào`;
 
   strip.innerHTML = `
     <div class="daily-progress-info">
       <span>📊 ${esc(statusLabel)}</span>
       ${
         remainingToday > 0
-          ? `<span class="daily-progress-sub">· Còn ${remainingToday} phiên cần làm</span>`
+          ? `<span class="daily-progress-sub">· Còn ${remainingToday} việc cần làm</span>`
           : ""
       }
     </div>
-    <div style="display:flex;align-items:center;gap:10px;flex:1;justify-content:flex-end;min-width:160px;">
+    <div style="display:flex;align-items:center;gap:10px;flex:1;justify-content:flex-end;min-width:160px;flex-wrap:wrap;">
+      <button type="button" class="daily-tracker-pill" id="btnStripOpenTaskTracker" title="Xem danh sách công việc chưa xong & đã xong">
+        📋 Việc của bạn: ${totalUnfinishedCount} chưa xong · ${totalFinishedCount} đã xong
+      </button>
       <div class="daily-progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
         <div class="daily-progress-fill" style="width:${pct}%;"></div>
       </div>
       <span class="daily-progress-pct mono">${pct}%</span>
     </div>
   `;
+  strip.querySelector("#btnStripOpenTaskTracker")?.addEventListener("click", () => {
+    window.dispatchEvent(
+      new CustomEvent("smartschedule:open-task-tracker", {
+        detail: { tab: totalUnfinishedCount > 0 ? "unfinished" : "finished" },
+      })
+    );
+  });
   const stripHeight = strip.offsetHeight || 32;
   document.documentElement.style.setProperty("--progress-strip-h", `${stripHeight}px`);
 }
