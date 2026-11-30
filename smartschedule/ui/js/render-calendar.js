@@ -311,8 +311,10 @@ export function renderCalendarView(container, callbacks) {
           if (e <= s) continue;
           const top = (s - startHour * 60) * pxPerMin;
           const height = Math.max(18, (e - s) * pxPerMin - 2);
+          const segEndSlot = d * 96 + Math.floor(e / 15);
+          const pastRoutineCls = inPlan(d) && segEndSlot <= nowSlot ? "past-routine-dim" : "";
           eventsLayer.push(`
-            <div class="cal-event sleep" style="top:${top}px;height:${height}px;">
+            <div class="cal-event sleep ${pastRoutineCls}" data-cal-sleep-day="${d}" style="top:${top}px;height:${height}px;">
               <span style="font-weight:500;font-size:11px;">${esc(seg.label)}</span>
             </div>`);
         }
@@ -326,8 +328,10 @@ export function renderCalendarView(container, callbacks) {
         const height = Math.max(22, (e - s) * pxPerMin - 2);
         const cat = String(ev.category || "ACADEMIC_CLASS").toUpperCase();
         const evCls = cat === "ACADEMIC_CLASS" ? "fixed-class" : cat === "MEAL" ? "fixed-meal" : "fixed-other";
+        const evEndSlot = d * 96 + Math.floor(e / 15);
+        const pastRoutineCls = inPlan(d) && evEndSlot <= nowSlot ? "past-routine-dim" : "";
         eventsLayer.push(`
-          <div class="cal-event ${evCls}" style="top:${top}px;height:${height}px;" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time})">
+          <div class="cal-event ${evCls} ${pastRoutineCls}" data-cal-fixed-day="${d}" data-cal-fixed-id="${esc(ev.event_id)}" style="top:${top}px;height:${height}px;" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time})">
             <div class="cal-ev-top">
               <span class="cal-ev-title">${esc(ev.title)}</span>
               ${visibleCount <= 5 ? `<span class="mono" style="font-size:10px;opacity:.75;">${esc(CATEGORY_LABELS[cat] || cat)}</span>` : ""}
@@ -336,7 +340,15 @@ export function renderCalendarView(container, callbacks) {
           </div>`);
       }
 
-      const dayBlocks = blocks.filter((b) => slotToDayIndex(b.start_slot) === d);
+      const liveDayBlocks = blocks.filter((b) => slotToDayIndex(b.start_slot) === d);
+      const frozenPastDayBlocks = inPlan(d)
+        ? (state.unconfirmedPastBlocks || []).filter(
+            (ub) => slotToDayIndex(ub.start_slot) === d && !liveDayBlocks.some((lb) => lb.block_id === ub.block_id)
+          )
+        : [];
+      const dayBlocks = [...frozenPastDayBlocks, ...liveDayBlocks];
+      const unconfIdSet = new Set((state.unconfirmedPastBlocks || []).map((ub) => ub.block_id));
+
       for (const b of dayBlocks) {
         const bStartMin = slotToMinuteInDay(b.start_slot);
         const bEndMin = bStartMin + Number(b.duration_min || (b.end_slot - b.start_slot) * 15);
@@ -351,6 +363,7 @@ export function renderCalendarView(container, callbacks) {
         const isPinned = pinnedIds.has(b.block_id) || b.state === "PINNED";
         const isProposed = b.state === "PROPOSED";
         const doneInfo = state.completedBlocks[b.block_id];
+        const isUnconfirmedPast = inPlan(d) && (unconfIdSet.has(b.block_id) || (isPastBlock && !doneInfo));
         const load = Number(b.cognitive_load || 2);
         const energy = b.energy_level || getEnergyForHour(state.commitments, Math.floor(bStartMin / 60));
         const countdown = !isPastBlock ? formatDeadlineCountdown(b.deadline_slot, nowSlot) : "Đã qua";
@@ -360,9 +373,9 @@ export function renderCalendarView(container, callbacks) {
 
         const stateCls = [
           `load-${load}`,
-          isPastBlock ? "state-past" : "",
+          isUnconfirmedPast ? "state-past-unconfirmed" : isPastBlock ? "state-past" : "",
           isNowBlock ? "state-now" : "",
-          isPinned ? "state-pinned" : "",
+          isPinned && !isUnconfirmedPast ? "state-pinned is-lock-highlighted" : "",
           isProposed ? "state-proposed" : "",
           isEnter ? "cal-block-enter" : "",
           isMoved ? "cal-block-moved" : "",
@@ -371,11 +384,12 @@ export function renderCalendarView(container, callbacks) {
           .join(" ");
 
         const tagChips = [];
-        if (isEnter) tagChips.push(`<span class="badge badge-ok" style="padding:1px 6px;font-size:9.5px;">Mới thêm</span>`);
-        if (isMoved) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Đã dời</span>`);
+        if (isUnconfirmedPast) tagChips.push(`<span class="badge badge-danger" style="padding:1px 6px;font-size:9.5px;">Chưa xác nhận</span>`);
+        if (isEnter && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-ok" style="padding:1px 6px;font-size:9.5px;">Mới thêm</span>`);
+        if (isMoved && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Đã dời</span>`);
         if (isNowBlock) tagChips.push(`<span class="badge badge-danger" style="padding:1px 6px;font-size:9.5px;">Đang làm</span>`);
         if (doneInfo) tagChips.push(`<span class="badge badge-ok" style="padding:1px 6px;font-size:9.5px;">Xong</span>`);
-        if (isPinned) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Ghim</span>`);
+        if (isPinned && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Ghim</span>`);
 
         // User mode stays 100% clean & abstract; Developer Mode exposes hidden parameters right on the block
         const srcTask = taskById.get(b.task_id);
@@ -390,10 +404,11 @@ export function renderCalendarView(container, callbacks) {
 
         eventsLayer.push(`
           <div class="cal-event task-block ${stateCls}"
-               draggable="${!isPastBlock}"
+               draggable="${!isPastBlock && !isUnconfirmedPast}"
                data-block-id="${esc(b.block_id)}"
+               ${isUnconfirmedPast ? `data-past-unconfirmed="1"` : ""}
                style="top:${top}px;height:${height}px;"
-               title="${esc(b.title)} (${b.start_time}–${b.end_time}) — Nhấp để xem chi tiết hoặc kéo thả để dời giờ">
+               title="${esc(b.title)} (${b.start_time}–${b.end_time}) — ${isUnconfirmedPast ? "Nhấp để Xác nhận Hoàn thành hoặc Chưa hoàn thành" : "Chuột trái: Chi tiết · Chuột phải: Bật/Tắt khóa Highlight · Kéo thả để dời giờ"}">
             <div class="cal-ev-top">
               <span class="cal-ev-title">${esc(b.title)}</span>
               <span style="display:inline-flex;gap:3px;align-items:center;">${tagChips.join("")}</span>
@@ -537,11 +552,23 @@ export function renderCalendarView(container, callbacks) {
   container.querySelector("#btnApplyOverloadPreview")?.addEventListener("click", () => callbacks.onApplyOverloadPreview());
   container.querySelector("#btnCancelOverloadPreview")?.addEventListener("click", () => callbacks.onCancelOverloadPreview());
 
-  // Wire block clicks & drag-drop
+  // Wire block clicks, past-unconfirmed confirmation (Q1), right-click highlight lock toggle (Q5), & drag-drop
   let draggedBlockId = null;
   container.querySelectorAll(".task-block[data-block-id]").forEach((el) => {
     const blockId = el.getAttribute("data-block-id");
-    el.addEventListener("click", () => callbacks.onInspectBlock(blockId));
+    const isUnconf = el.getAttribute("data-past-unconfirmed") === "1";
+    el.addEventListener("click", () => {
+      if (isUnconf) {
+        callbacks.onClickPastUnconfirmedBlock?.(blockId);
+      } else {
+        callbacks.onInspectBlock(blockId);
+      }
+    });
+    el.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!isUnconf) callbacks.onTogglePin?.(blockId);
+    });
     el.addEventListener("dragstart", (ev) => {
       draggedBlockId = blockId;
       ev.dataTransfer.setData("text/plain", blockId);

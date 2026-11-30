@@ -14,6 +14,9 @@
 </head>
 <body>
   <div class="app-shell">
+    <!-- [0] STICKY DAILY COMPLETION PROGRESS BAR (Q6 — Always Visible) -->
+    <div class="daily-progress-strip" id="dailyProgressStrip" role="region" aria-label="Tiến độ hoàn thành công việc trong ngày"></div>
+
     <!-- [1] CLEAN MINIMAL HEADER BAR -->
     <header class="topbar">
       <div class="topbar-inner">
@@ -57,6 +60,12 @@
             </button>
             <div class="popover-menu align-right range-popover" id="calendarRangePopover" role="dialog" aria-label="Chọn chế độ hiển thị và ngày bắt đầu"></div>
           </div>
+
+          <!-- Weekly Sunday Biorhythm Feeling Review (+1 per Sunday, visible on Chat & Calendar headers — Q3) -->
+          <button type="button" class="btn weekly-review-btn chat-or-calendar-only" id="btnWeeklyBioReview" title="Chia sẻ nhanh cảm nhận tuần qua để mình sắp lịch hợp ý bạn hơn">
+            <span>🔔 Cảm nhận tuần</span>
+            <span class="weekly-review-badge mono" id="weeklyReviewBadge" hidden>0</span>
+          </button>
 
           <!-- Quick Add Task (User-first 3-field + AI options) -->
           <button type="button" class="btn btn-primary" id="btnOpenQuickAddTask" title="Tự thêm công việc mới (có AI gợi ý nếu để trống)">
@@ -479,6 +488,63 @@
         <button type="button" class="btn btn-sm btn-icon" data-close-modal="onboardingModal" aria-label="Đóng">✕</button>
       </div>
       <div class="modal-body" id="onboardingModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHAT SCHEDULE OPTION PREVIEW TAB (Q1 — Muted Existing + Highlighted Proposed) -->
+  <div class="modal-backdrop" id="optionPreviewModal" role="dialog" aria-modal="true" aria-labelledby="optionPreviewModalTitle">
+    <div class="modal-dialog modal-option-preview">
+      <div class="modal-header">
+        <h2 id="optionPreviewModalTitle" style="font-size:15px;">Xem trước phương án lịch nháp</h2>
+        <button type="button" class="btn btn-sm btn-icon" data-close-modal="optionPreviewModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="optionPreviewModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: MANUAL 2/3 + 1/3 SPLIT SCHEDULING WORKBENCH (Q2–Q4) -->
+  <div class="modal-backdrop" id="manualWorkbenchModal" role="dialog" aria-modal="true" aria-label="Bảng tự chỉnh lịch thủ công">
+    <div class="modal-dialog modal-manual-workbench">
+      <div class="modal-body" id="manualWorkbenchBody" style="padding:0;"></div>
+    </div>
+  </div>
+
+  <!-- FLOATING RIGHT-CLICK CONTEXT MENU FOR WORKBENCH TRAY CELLS -->
+  <div class="wb-context-menu" id="wbContextMenu" hidden></div>
+
+  <!-- BOTTOM-LEFT COLLAPSIBLE UNCONFIRMED PAST TASKS BAR (`^`, M5_more02 Line 9) -->
+  <div class="unconfirmed-past-drawer" id="unconfirmedPastDrawer" hidden role="region" aria-label="Công việc quá khứ chưa xác nhận"></div>
+
+  <!-- MODAL: PAST UNCONFIRMED TASK CONFIRMATION & DEADLINE RESCUE (M5_more02 Line 7 & Q2) -->
+  <div class="modal-backdrop" id="pastConfirmModal" role="dialog" aria-modal="true" aria-labelledby="pastConfirmModalTitle">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h2 id="pastConfirmModalTitle" style="font-size:15px;">Xác nhận công việc đã qua giờ</h2>
+        <button type="button" class="btn btn-sm btn-icon" data-close-modal="pastConfirmModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="pastConfirmModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: WEEKLY SUNDAY BIORHYTHM FEELING & TELEMETRY REVIEW (M5_more02 Line 18 & Q3) -->
+  <div class="modal-backdrop spotlight-quiz-backdrop" id="weeklyBioReviewModal" role="dialog" aria-modal="true" aria-labelledby="weeklyBioReviewModalTitle">
+    <div class="modal-dialog modal-quiz-spotlight">
+      <div class="modal-header spotlight-quiz-header">
+        <h2 id="weeklyBioReviewModalTitle" style="font-size:16px;">🔔 Nhìn lại tuần vừa qua cùng bạn</h2>
+        <button type="button" class="btn btn-sm btn-icon" data-close-modal="weeklyBioReviewModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="weeklyBioReviewModalBody"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: FLOATING STEP-BY-STEP BIORHYTHM ASSESSMENT QUIZ (1 Question at a time) -->
+  <div class="modal-backdrop spotlight-quiz-backdrop" id="bioQuizSpotlightModal" role="dialog" aria-modal="true" aria-labelledby="bioQuizSpotlightTitle">
+    <div class="modal-dialog modal-quiz-spotlight">
+      <div class="modal-header spotlight-quiz-header">
+        <h2 id="bioQuizSpotlightTitle" style="font-size:16px;">🧭 Khám phá thói quen &amp; gu học tập của bạn</h2>
+        <button type="button" class="btn btn-sm btn-icon" data-close-modal="bioQuizSpotlightModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="bioQuizSpotlightBody"></div>
     </div>
   </div>
 

@@ -132,6 +132,51 @@ function _renderEdgeCaseCard(edgeCase, msgId = "") {
     </div>`;
 }
 
+function _renderProposalBundle(msg) {
+  const bundle = msg.proposalBundle;
+  if (!bundle) return "";
+  if (bundle.status === "ACCEPTED") {
+    return `
+      <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);">
+        ✅ Đã xác nhận cập nhật lịch: <strong>${esc(bundle.acceptedLabel || "Phương án đã chọn")}</strong>
+      </div>`;
+  }
+
+  const opts = Array.isArray(bundle.options) ? bundle.options : [];
+  const cardsHtml = opts
+    .map(
+      (opt, idx) => `
+      <button type="button"
+              class="chat-option-card"
+              data-preview-opt-id="${esc(opt.option_id)}"
+              data-preview-msg-id="${esc(msg.id)}">
+        <div class="chat-option-card-top">
+          <span class="chat-option-title">Phương án ${opt.option_number || idx + 1}</span>
+          <span class="chat-option-eye">👁️ Xem →</span>
+        </div>
+        <div class="chat-option-diff">${esc(opt.diff_tag_vi || opt.badge_vi || "Xem trước trên lưới lịch")}</div>
+      </button>`
+    )
+    .join("");
+
+  return `
+    <div class="chat-proposal-wrap">
+      ${cardsHtml ? `<div class="chat-option-cards-grid">${cardsHtml}</div>` : ""}
+      <div class="chat-options-footer">
+        ${
+          opts.length > 0
+            ? `<button type="button" class="btn btn-sm btn-tonal" data-regen-options-msg="${esc(msg.id)}">
+                 🔄 Đề xuất thêm 1–3 option khác
+               </button>`
+            : ""
+        }
+        <button type="button" class="btn btn-sm" data-open-workbench-msg="${esc(msg.id)}">
+          🛠️ Tự chỉnh thủ công
+        </button>
+      </div>
+    </div>`;
+}
+
 function _renderMessageBubble(msg) {
   if (msg.role === "user") {
     return `
@@ -221,6 +266,8 @@ function _renderMessageBubble(msg) {
        </div>`
     : "";
 
+  const hasPendingProposal = Boolean(msg.proposalBundle && msg.proposalBundle.status !== "ACCEPTED");
+
   return `
     <div class="chat-msg chat-msg-ai">
       <div class="chat-avatar" aria-hidden="true">AI</div>
@@ -230,10 +277,11 @@ function _renderMessageBubble(msg) {
         <div class="chat-ai-text">${esc(msg.text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>
         ${metaParts.join("")}
         ${remHtml}
+        ${_renderProposalBundle(msg)}
         ${_renderEdgeCaseCard(msg.edgeCase, msg.id)}
         ${_renderHiddenParamDebugCard(tracedTaskObj)}
         ${chipsHtml ? `<div class="chat-chip-row">${chipsHtml}</div>` : ""}
-        ${postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}
+        ${!hasPendingProposal && postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}
         ${engineTagHtml}
       </div>
     </div>`;
@@ -500,6 +548,28 @@ function _wireChatContainer(container, callbacks) {
       if (act === "OPEN_CALENDAR") {
         callbacks.onOpenCalendarView?.();
       }
+    });
+  });
+
+  container.querySelectorAll("[data-preview-opt-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-preview-msg-id");
+      const oId = btn.getAttribute("data-preview-opt-id");
+      if (mId && oId) callbacks.onPreviewChatOption?.(mId, oId);
+    });
+  });
+
+  container.querySelectorAll("[data-regen-options-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-regen-options-msg");
+      if (mId) callbacks.onRegenerateChatOptions?.(mId);
+    });
+  });
+
+  container.querySelectorAll("[data-open-workbench-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mId = btn.getAttribute("data-open-workbench-msg");
+      if (mId) callbacks.onOpenManualWorkbench?.(mId);
     });
   });
 

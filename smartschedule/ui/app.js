@@ -9,6 +9,19 @@
 
 import { api } from "./js/api.js";
 import { renderChatWorkspaces, renderDevHiddenTaskInspector } from "./js/chat-assistant.js";
+import {
+  openManualWorkbenchModal,
+  openOptionPreviewModal,
+  regenerateProposalOptions,
+  renderDailyProgressBar,
+} from "./js/chat-options-workbench.js";
+import {
+  harvestUnconfirmedPastBlocks,
+  openPastConfirmModal,
+  openWeeklyBioReviewModal,
+  renderUnconfirmedPastDrawer,
+  renderWeeklyReviewBadge,
+} from "./js/past-and-weekly-review.js";
 import { renderInputModal } from "./js/input-drawer.js";
 import {
   renderBlockInspectorModal,
@@ -71,6 +84,9 @@ function startRealTimeClockTicker() {
       await solveActiveSolver(true);
       await persistWorkspace(true);
     } else if (minuteChanged) {
+      if (harvestUnconfirmedPastBlocks()) {
+        await persistWorkspace(true);
+      }
       renderAll();
     }
   }, 30000);
@@ -109,8 +125,13 @@ async function initRealTimeEmptyWeek({
   }
 
   syncCommitmentsToRealTime();
+  if (state.commitments) {
+    state.commitments.horizon_days = Math.max(14, Number(state.commitments.horizon_days) || 14);
+  }
   state.completedBlocks = {};
   state.completedHistory = [];
+  state.unconfirmedPastBlocks = [];
+  state.incompletePastLogs = [];
   state.chatMessages = [];
   state.pendingChatDraft = null;
   state.disruptionPreset = null;
@@ -121,7 +142,8 @@ async function initRealTimeEmptyWeek({
   state.suiteLabel = "Lịch tuần hiện tại";
   state.suiteMeta = null;
   state.viewWeekOffset = 0;
-  state.scrubberStartDay = 0;
+  const initTodayIdx = Math.max(0, slotToDayIndex(resolveNowSlot(state.commitments)));
+  state.scrubberStartDay = initTodayIdx >= 4 ? Math.min(7, Math.max(0, initTodayIdx - 2)) : 0;
   invalidateSolverCaches();
 
   await solveActiveSolver(true);
@@ -200,10 +222,24 @@ async function bootstrap() {
 
 function applyLoadedState(savedObj, label) {
   state.commitments = savedObj.commitments;
+  if (state.commitments && !savedObj.isDevSample) {
+    state.commitments.horizon_days = Math.max(14, Number(state.commitments.horizon_days) || 14);
+  }
   state.tasks = savedObj.tasks || [];
   state.pinnedBlocks = savedObj.pinnedBlocks || savedObj.pinned_blocks || [];
   state.completedBlocks = savedObj.completedBlocks || {};
   state.completedHistory = Array.isArray(savedObj.completedHistory) ? savedObj.completedHistory.slice(0, 100) : [];
+  state.unconfirmedPastBlocks = Array.isArray(savedObj.unconfirmedPastBlocks) ? savedObj.unconfirmedPastBlocks : [];
+  state.incompletePastLogs = Array.isArray(savedObj.incompletePastLogs) ? savedObj.incompletePastLogs.slice(0, 60) : [];
+  if (typeof savedObj.bioQuizCompletedOnce === "boolean") {
+    state.bioQuizCompletedOnce = savedObj.bioQuizCompletedOnce;
+  }
+  if (typeof savedObj.weeklyReviewPendingCount === "number") {
+    state.weeklyReviewPendingCount = savedObj.weeklyReviewPendingCount;
+  }
+  if (Array.isArray(savedObj.countedSundayKeys)) {
+    state.countedSundayKeys = savedObj.countedSundayKeys;
+  }
   state.chatMessages = Array.isArray(savedObj.chatMessages) ? savedObj.chatMessages.slice(-30) : [];
   state.activeSolver = savedObj.activeSolver || savedObj.algorithm || "SCORED_GREEDY";
   state.suiteLabel = label || "Tùy chỉnh";
@@ -223,6 +259,11 @@ async function persistWorkspace(silent = true) {
         pinnedBlocks: state.pinnedBlocks,
         completedBlocks: state.completedBlocks,
         completedHistory: state.completedHistory || [],
+        unconfirmedPastBlocks: state.unconfirmedPastBlocks || [],
+        incompletePastLogs: state.incompletePastLogs || [],
+        bioQuizCompletedOnce: Boolean(state.bioQuizCompletedOnce),
+        weeklyReviewPendingCount: Number(state.weeklyReviewPendingCount || 0),
+        countedSundayKeys: state.countedSundayKeys || [],
         chatMessages: serializeChatMessages(state.chatMessages, 30),
         activeSolver: state.activeSolver,
         currentSchedule: state.currentSchedule,
@@ -257,6 +298,7 @@ function computeScheduleDiff(prevBlocks, nextBlocks) {
 async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = []) {
   const cleanPrompt = String(promptText || "").trim();
   if (!cleanPrompt || state.chatBusy) return;
+  harvestUnconfirmedPastBlocks();
 
   const userDisplay = attachments?.length
     ? `${cleanPrompt} [📎 ${attachments.map((a) => a.filename).join(", ")}]`
@@ -295,39 +337,45 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       algorithm: state.activeSolver || "SCORED_GREEDY",
       workspace_id: state.workspaceId,
       auto_save: true,
+      propose_options: true,
     });
+
+    const isProposedOptions = res.status === "PROPOSED_OPTIONS" && res.proposal_bundle;
 
     if (res.status === "APPLIED") {
       commitUndoSnapshot(preChatUndoSnap, "cập nhật qua trợ lý");
     }
     state.pendingChatDraft = res.pending_draft || null;
-    if (res.status === "CANCELLED" || res.status === "APPLIED") {
+    if (res.status === "CANCELLED" || res.status === "APPLIED" || isProposedOptions) {
       state.chatModeHint = "AUTO";
     }
-    if (res.updated_commitments) state.commitments = res.updated_commitments;
-    if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
-    if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
-    if (res.mutated_task_id) state.lastMutatedTaskId = res.mutated_task_id;
 
-    const selAlgo = res.thinking_summary?.selected_algorithm;
-    if (selAlgo && state.solvers.some((s) => s.key === selAlgo)) {
-      state.activeSolver = selAlgo;
-    }
+    if (!isProposedOptions) {
+      if (res.updated_commitments) state.commitments = res.updated_commitments;
+      if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
+      if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
+      if (res.mutated_task_id) state.lastMutatedTaskId = res.mutated_task_id;
 
-    if (res.schedule) {
-      const diff = computeScheduleDiff(prevBlocks, res.schedule.blocks || []);
-      const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
-      res.schedule.evaluation = evalReport;
-      invalidateSolverCaches();
-      state.schedulesBySolver[state.activeSolver] = res.schedule;
-      state.currentSchedule = res.schedule;
-      state.currentEvaluation = evalReport;
-      state.edgeCaseBanner = res.edge_case || null;
-      state.lastScheduleDiff = {
-        ...diff,
-        finalizedAt: Date.now(),
-        finalizedMessage: res.finalized_message_vi || "✅ Đã hoàn tất và chốt lịch trình mới!",
-      };
+      const selAlgo = res.thinking_summary?.selected_algorithm;
+      if (selAlgo && state.solvers.some((s) => s.key === selAlgo)) {
+        state.activeSolver = selAlgo;
+      }
+
+      if (res.schedule) {
+        const diff = computeScheduleDiff(prevBlocks, res.schedule.blocks || []);
+        const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
+        res.schedule.evaluation = evalReport;
+        invalidateSolverCaches();
+        state.schedulesBySolver[state.activeSolver] = res.schedule;
+        state.currentSchedule = res.schedule;
+        state.currentEvaluation = evalReport;
+        state.edgeCaseBanner = res.edge_case || null;
+        state.lastScheduleDiff = {
+          ...diff,
+          finalizedAt: Date.now(),
+          finalizedMessage: res.finalized_message_vi || "✅ Đã hoàn tất và chốt lịch trình mới!",
+        };
+      }
     }
 
     const defaultPostActions =
@@ -341,6 +389,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
       text: res.reply_vi || "Đã cập nhật lịch trình của bạn.",
       quickChips: res.quick_chips || [],
       postActions: defaultPostActions,
+      proposalBundle: isProposedOptions ? res.proposal_bundle : null,
       edgeCase: res.edge_case || null,
       remainingEstimation: res.remaining_estimation || null,
       thinkingSummary: res.thinking_summary || null,
@@ -399,7 +448,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
         });
       }
     }
-    if (res.status === "APPLIED" || res.status === "ANSWERED" || res.status === "INFO_ONLY") {
+    if (res.status === "APPLIED" || res.status === "ANSWERED" || res.status === "INFO_ONLY" || isProposedOptions) {
       await persistWorkspace(true);
     }
   } catch (err) {
@@ -413,6 +462,103 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [])
     state.chatBusy = false;
     renderAll();
   }
+}
+
+async function handleAcceptChatOption(msgId, opt) {
+  if (!opt) return;
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  pushUndoSnapshot(state, `áp dụng "${opt.title_vi || "phương án lịch"}"`);
+
+  if (opt.commitments) state.commitments = opt.commitments;
+  if (Array.isArray(opt.tasks)) state.tasks = opt.tasks;
+  state.pinnedBlocks = Array.isArray(opt.pinned_blocks) ? opt.pinned_blocks : [];
+
+  const msg = (state.chatMessages || []).find((m) => m.id === msgId);
+  if (msg?.proposalBundle) {
+    msg.proposalBundle.status = "ACCEPTED";
+    msg.proposalBundle.acceptedLabel = `${opt.title_vi || "Phương án đã chọn"} — ${opt.placement_summary_vi || ""}`;
+    if (msg.proposalBundle.mutated_task_id) {
+      state.lastMutatedTaskId = msg.proposalBundle.mutated_task_id;
+    }
+  }
+
+  if (opt.schedule) {
+    const schedCopy = JSON.parse(JSON.stringify(opt.schedule));
+    const diff = computeScheduleDiff(prevBlocks, schedCopy.blocks || []);
+    const evalReport = await evaluateCurrentScheduleV21(schedCopy, state.activeSolver);
+    schedCopy.evaluation = evalReport;
+    invalidateSolverCaches();
+    state.schedulesBySolver[state.activeSolver] = schedCopy;
+    state.currentSchedule = schedCopy;
+    state.currentEvaluation = evalReport;
+    state.lastScheduleDiff = {
+      ...diff,
+      finalizedAt: Date.now(),
+      finalizedMessage: `✅ Đã xác nhận áp dụng ${opt.title_vi || "phương án đã chọn"}!`,
+    };
+  } else {
+    invalidateSolverCaches();
+    await solveActiveSolver(true);
+  }
+
+  renderAll();
+  await persistWorkspace(true);
+  showToast(`✅ Đã cập nhật lịch trình theo ${opt.title_vi || "phương án đã chọn"}!`, "ok", {
+    onUndo: handleUndo,
+  });
+}
+
+async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks }) {
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  pushUndoSnapshot(state, "lưu bảng tự chỉnh thủ công");
+
+  if (commitments) state.commitments = commitments;
+  state.tasks = Array.isArray(tasks) ? tasks : [];
+  state.pinnedBlocks = Array.isArray(pinnedBlocks) ? pinnedBlocks : [];
+
+  const msg = msgId ? (state.chatMessages || []).find((m) => m.id === msgId) : null;
+  if (msg?.proposalBundle) {
+    msg.proposalBundle.status = "ACCEPTED";
+    msg.proposalBundle.acceptedLabel = "Tự chỉnh thủ công (Đã lưu)";
+  }
+
+  const placedBlocks = Array.isArray(blocks) ? blocks : [];
+  const totalMin = placedBlocks.reduce(
+    (acc, b) => acc + Number(b.duration_min || Math.max(15, (b.end_slot - b.start_slot) * 15)),
+    0
+  );
+  const manualSched = {
+    ...(state.currentSchedule || {}),
+    solver_used: state.activeSolver || "SCORED_GREEDY",
+    status: "FEASIBLE",
+    blocks: placedBlocks,
+    unscheduled_tasks: [],
+    summary: {
+      ...(state.currentSchedule?.summary || {}),
+      scheduled_blocks: placedBlocks.length,
+      total_scheduled_minutes: totalMin,
+      unscheduled_count: 0,
+    },
+  };
+
+  const diff = computeScheduleDiff(prevBlocks, placedBlocks);
+  const evalReport = await evaluateCurrentScheduleV21(manualSched, state.activeSolver);
+  manualSched.evaluation = evalReport;
+  invalidateSolverCaches();
+  state.schedulesBySolver[state.activeSolver] = manualSched;
+  state.currentSchedule = manualSched;
+  state.currentEvaluation = evalReport;
+  state.lastScheduleDiff = {
+    ...diff,
+    finalizedAt: Date.now(),
+    finalizedMessage: "✅ Đã lưu lịch trình tự chỉnh thủ công!",
+  };
+
+  renderAll();
+  await persistWorkspace(true);
+  showToast("✅ Đã lưu bảng tự chỉnh thủ công vào lịch trình!", "ok", {
+    onUndo: handleUndo,
+  });
 }
 
 // ============================================================================
@@ -625,52 +771,83 @@ function _formatMoveViolations(violations) {
     .join(" · ");
 }
 
+function _flashMainCalendarCollision(collision) {
+  if (!collision) return;
+  const stage = document.getElementById("calendarMainStage") || document.getElementById("viewCalendar");
+  if (!stage) return;
+
+  const { target_type, target_id, day_index } = collision;
+  let targetEls = [];
+  if (target_type === "SLEEP") {
+    targetEls = [...stage.querySelectorAll(`[data-cal-sleep-day="${day_index}"]`)];
+  } else if (target_type === "FIXED_EVENT") {
+    targetEls = [...stage.querySelectorAll(`[data-cal-fixed-id="${CSS.escape(String(target_id || ""))}"]`)];
+  } else if (target_type === "HIGHLIGHTED_BLOCK") {
+    targetEls = [...stage.querySelectorAll(`.task-block[data-block-id="${CSS.escape(String(target_id || ""))}"]`)];
+  }
+
+  for (const el of targetEls) {
+    el.classList.remove("flash-collision-red");
+    void el.offsetWidth;
+    el.classList.add("flash-collision-red");
+    setTimeout(() => el.classList.remove("flash-collision-red"), 1600);
+  }
+}
+
 async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
   const blocks = state.currentSchedule?.blocks || [];
   const blk = blocks.find((b) => b.block_id === blockId);
   if (!blk) return;
 
   try {
-    const val = await api.validateMove({
+    const targetDay = Math.floor(Number(newStartSlot) / 96);
+    const dropRes = await api.workbenchDropPlace({
       commitments: state.commitments,
       tasks: state.tasks,
-      current_blocks: blocks,
-      block_id: blockId,
-      new_start_slot: newStartSlot,
-      new_day: dayLabel,
-      new_time: timeLabel,
+      scheduled_blocks: blocks,
+      tray_cells: [],
+      highlighted_block_ids: (state.pinnedBlocks || []).map((p) => p.block_id),
+      source: "CALENDAR",
+      item_id: blockId,
+      target_day: targetDay,
+      target_start_slot: Number(newStartSlot),
+      algorithm: state.activeSolver || "SCORED_GREEDY",
     });
-    if (!val.ok) {
-      const msg = _formatMoveViolations(val.violations) || "Khung giờ này trùng lịch cố định hoặc giờ nghỉ.";
-      showToast(`Không thể dời khối này: ${msg}`, "danger");
+
+    if (!dropRes.ok) {
+      _flashMainCalendarCollision(dropRes.collision);
+      const msg = dropRes.collision?.reason_vi || "Khung giờ này trùng lịch cố định hoặc khối đang khóa Highlight.";
+      showToast(`⚠️ ${msg}`, "danger");
       return;
     }
 
     pushUndoSnapshot(state, `dời "${blk.title}"`);
-    const durSlots = Math.max(1, blk.end_slot - blk.start_slot);
-    const updatedBlock = {
-      ...blk,
-      start_slot: newStartSlot,
-      end_slot: newStartSlot + durSlots,
-      day: dayLabel,
-      start_time: timeLabel,
-      state: "PINNED",
-    };
+    const hiIds = new Set(dropRes.highlighted_block_ids || []);
+    const nextBlocks = (dropRes.scheduled_blocks || []).map((b) => ({
+      ...b,
+      state: hiIds.has(b.block_id) ? "PINNED" : "ACCEPTED",
+    }));
+    state.pinnedBlocks = nextBlocks.filter((b) => hiIds.has(b.block_id));
 
-    state.pinnedBlocks = [
-      ...state.pinnedBlocks.filter((p) => p.block_id !== blockId),
-      updatedBlock,
-    ];
-    state.lastScheduleDiff = {
-      added: [],
-      moved: [blockId],
-      finalizedAt: Date.now(),
-      finalizedMessage: `✅ Đã dời & chốt "${blk.title}" sang ${dayLabel} ${timeLabel}.`,
+    const nextSched = {
+      ...(state.currentSchedule || {}),
+      blocks: nextBlocks,
     };
+    const diff = computeScheduleDiff(blocks, nextBlocks);
+    const evalReport = await evaluateCurrentScheduleV21(nextSched, state.activeSolver);
+    nextSched.evaluation = evalReport;
     invalidateSolverCaches();
-    await solveActiveSolver(true);
+    state.schedulesBySolver[state.activeSolver] = nextSched;
+    state.currentSchedule = nextSched;
+    state.currentEvaluation = evalReport;
+    state.lastScheduleDiff = {
+      ...diff,
+      finalizedAt: Date.now(),
+      finalizedMessage: `✅ Đã dời & khóa Highlight "${blk.title}" sang ${humanizeWeekdaysVi(dayLabel)} ${timeLabel}.`,
+    };
+    renderAll();
     await persistWorkspace(true);
-    showToast(`📌 Đã dời & ghim "${blk.title}" sang ${humanizeWeekdaysVi(dayLabel)} ${timeLabel}.`, "ok", {
+    showToast(`📌 Đã dời & khóa Highlight "${blk.title}" sang ${humanizeWeekdaysVi(dayLabel)} ${timeLabel}.`, "ok", {
       onUndo: handleUndo,
     });
   } catch (err) {
@@ -801,18 +978,23 @@ async function handleMoveBlockToSlot(block, target) {
 
 async function handleTogglePin(blockId) {
   const exists = state.pinnedBlocks.some((p) => p.block_id === blockId);
+  const blk = (state.currentSchedule?.blocks || []).find((b) => b.block_id === blockId);
   if (exists) {
     state.pinnedBlocks = state.pinnedBlocks.filter((p) => p.block_id !== blockId);
-    showToast("Đã bỏ ghim cố định.", "ok");
+    if (blk) blk.state = "ACCEPTED";
+    showToast(`🔓 Đã tắt viền khóa Highlight${blk ? ` cho "${blk.title}"` : ""}.`, "ok");
   } else {
-    const blk = (state.currentSchedule?.blocks || []).find((b) => b.block_id === blockId);
     if (!blk) return;
-    state.pinnedBlocks.push({ ...blk, state: "PINNED" });
-    showToast(`📌 Đã ghim cố định "${blk.title}".`, "ok");
+    blk.state = "PINNED";
+    state.pinnedBlocks = [
+      ...state.pinnedBlocks.filter((p) => p.block_id !== blockId),
+      { ...blk, state: "PINNED" },
+    ];
+    showToast(`📌 Đã bật viền khóa Highlight cố định "${blk.title}".`, "ok");
   }
   closeModal("blockModal");
   invalidateSolverCaches();
-  await solveActiveSolver(true);
+  renderAll();
   await persistWorkspace(true);
 }
 
@@ -821,13 +1003,21 @@ function _recordCompletedHistoryEntry({ block = null, task = null, actualMin = n
   const title = String(block?.title || task?.title || tid || "Công việc đã xong");
   const plannedMin = Math.max(15, Number(block?.duration_min || task?.duration_min || actualMin || 60));
   const actual = Math.max(5, Number(actualMin || plannedMin));
+  const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
+  const schedDayIdx =
+    block?.start_slot != null
+      ? slotToDayIndex(block.start_slot)
+      : slotToDayIndex(resolveNowSlot(state.commitments));
+  const scheduledDateYmd = fmtISODate(addDays(wsDate, Math.max(0, schedDayIdx)));
+
   const entry = {
     id: `done_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     block_id: block?.block_id || null,
     task_id: tid,
     title,
     category: block?.category || task?.category || "OTHER",
-    day: block?.day || "",
+    day: block?.day || WEEKDAYS_EN[Math.max(0, schedDayIdx) % 7] || "",
+    scheduled_date_ymd: scheduledDateYmd,
     start_time: block?.start_time || "",
     end_time: block?.end_time || "",
     planned_min: plannedMin,
@@ -1230,6 +1420,7 @@ async function handleExport(fmt) {
 
 function setLeftSidebarOpen(open) {
   state.leftSidebarOpen = Boolean(open);
+  document.body.classList.toggle("left-sidebar-open", state.leftSidebarOpen);
   const sidebar = document.getElementById("leftNavSidebar");
   const btn = document.getElementById("btnToggleLeftSidebar");
   sidebar?.classList.toggle("collapsed", !state.leftSidebarOpen);
@@ -1288,6 +1479,7 @@ async function handleMutateCommitments(mutatorFn, actionLabel = "cập nhật nh
 
 function setActiveView(viewName, renderNow = true) {
   state.activeView = viewName;
+  document.body.setAttribute("data-active-view", viewName);
   document.body.classList.toggle("view-calendar-active", viewName === "calendar" || viewName === "list");
 
   document.querySelectorAll("[data-view-tab]").forEach((btn) => {
@@ -1324,6 +1516,9 @@ function setActiveView(viewName, renderNow = true) {
 }
 
 function renderAll() {
+  harvestUnconfirmedPastBlocks();
+  renderDailyProgressBar();
+  renderWeeklyReviewBadge();
   renderTopBar();
   renderSolverRibbon();
   renderCalendarRangeLabel();
@@ -1333,7 +1528,65 @@ function renderAll() {
 
   const sharedCallbacks = {
     onInspectBlock: (blockId, focusSection = null) => openBlockModal(blockId, focusSection),
+    onClickPastUnconfirmedBlock: (blockId) => openPastConfirmModal(blockId, sharedCallbacks),
+    onRecordFrozenPastCompleted: async (blk, actualMin) => {
+      _recordCompletedHistoryEntry({ block: blk, task: null, actualMin });
+      await refreshCalibrationAdvisory();
+      renderAll();
+      await persistWorkspace(true);
+      showToast(`✔️ Đã xác nhận hoàn thành "${blk.title}" — đã xóa khỏi lịch quá khứ.`, "ok");
+    },
+    onCompleteLivePastBlock: async (blk) => {
+      const dur = Math.max(15, Number(blk.duration_min || (blk.end_slot - blk.start_slot) * 15));
+      await handleCheckinBlock(blk, dur);
+    },
+    onApplyRescheduledPastTask: async (pastBlk, res) => {
+      pushUndoSnapshot(state, `xếp lại "${pastBlk.title}"`);
+      if (res.updated_commitments) state.commitments = res.updated_commitments;
+      if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
+      if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
+      if (res.schedule) {
+        const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
+        res.schedule.evaluation = evalReport;
+        invalidateSolverCaches();
+        state.schedulesBySolver[state.activeSolver] = res.schedule;
+        state.currentSchedule = res.schedule;
+        state.currentEvaluation = evalReport;
+      } else {
+        invalidateSolverCaches();
+        await solveActiveSolver(true);
+      }
+      renderAll();
+      await persistWorkspace(true);
+      showToast(`⏳ Đã đưa "${pastBlk.title}" sang lịch hiện tại & tương lai!`, "ok", { onUndo: handleUndo });
+    },
+    onApplyBioCommitmentsPatch: async (nextComm, msg) => {
+      await handleMutateCommitments(
+        () => {
+          state.commitments = nextComm;
+        },
+        "cập nhật trọng số nhịp sinh học tuần",
+        msg || "Đã cập nhật trọng số Nhịp sinh học!"
+      );
+    },
+    onPersistAndRender: async () => {
+      renderAll();
+      await persistWorkspace(true);
+    },
     onTogglePin: (blockId) => handleTogglePin(blockId),
+    onPreviewChatOption: (msgId, optId) => openOptionPreviewModal(msgId, optId, sharedCallbacks),
+    onAcceptChatOption: (msgId, opt) => handleAcceptChatOption(msgId, opt),
+    onRegenerateChatOptions: (msgId) => regenerateProposalOptions(msgId, sharedCallbacks),
+    onOpenManualWorkbench: (msgId) => {
+      const targetMsg = (state.chatMessages || []).find((m) => m.id === msgId);
+      openManualWorkbenchModal({ msgId, bundle: targetMsg?.proposalBundle || null }, sharedCallbacks);
+    },
+    onSaveManualWorkbench: (payload) => handleSaveManualWorkbench(payload),
+    onRerenderChat: () => {
+      renderUnconfirmedPastDrawer(sharedCallbacks);
+  renderChatWorkspaces(sharedCallbacks);
+      persistWorkspace(true);
+    },
     onEditTask: (taskId) => {
       state.editingTaskId = taskId;
       openInputModal("tasks");
@@ -1376,6 +1629,7 @@ function renderAll() {
     onToast: (msg, tone) => showToast(msg, tone),
   };
 
+  renderUnconfirmedPastDrawer(sharedCallbacks);
   renderChatWorkspaces(sharedCallbacks);
 
   if (state.activeView === "calendar") {
@@ -2336,6 +2590,24 @@ function wireStaticListeners() {
   });
 
   // Left Vertical Taskbar Slider, Copilot Collapse & Developer Mode Toggle
+  document.getElementById("btnWeeklyBioReview")?.addEventListener("click", () => {
+    openWeeklyBioReviewModal({
+      onApplyBioCommitmentsPatch: async (nextComm, msg) => {
+        await handleMutateCommitments(
+          () => {
+            state.commitments = nextComm;
+          },
+          "cập nhật trọng số nhịp sinh học tuần",
+          msg || "Đã cập nhật trọng số Nhịp sinh học!"
+        );
+      },
+      onPersistAndRender: async () => {
+        renderAll();
+        await persistWorkspace(true);
+      },
+      onToast: (msg, tone) => showToast(msg, tone),
+    });
+  });
   document.getElementById("btnToggleLeftSidebar")?.addEventListener("click", () => {
     setLeftSidebarOpen(!state.leftSidebarOpen);
   });
