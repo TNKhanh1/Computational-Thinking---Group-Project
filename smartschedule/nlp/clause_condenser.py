@@ -17,6 +17,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from smartschedule.core.models import CommitmentsProfile
 from smartschedule.nlp.parser_controller import OfflineNLParser, WEEKDAYS, _strip_accents
+from smartschedule.nlp.temporal_normalizer import (
+    extract_daily_quota_and_sessions,
+    extract_relative_day_span,
+    strip_temporal_span_and_quota_clauses,
+)
 
 _OFFLINE_NL = OfflineNLParser()
 
@@ -428,6 +433,8 @@ def _is_temporal_or_constraint_clause(clause_norm: str) -> bool:
         return True
     if re.match(r"^[2-7]$", c):
         return True
+    if not strip_temporal_span_and_quota_clauses(c):
+        return True
     return False
 
 
@@ -458,6 +465,7 @@ def _clean_conversational_title(raw_text: str) -> str:
     )
     for pat in clause_patterns:
         work = re.sub(pat, " ", work, flags=re.IGNORECASE)
+    work = strip_temporal_span_and_quota_clauses(work)
 
     cleaned = _OFFLINE_NL.clean_title(work)
     cleaned_norm = _strip_accents(cleaned).lower().strip()

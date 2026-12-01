@@ -170,7 +170,8 @@ _CONTINUATION_CONNECTOR_RE = re.compile(
     r"^\s*(?:tu|den|toi|truoc|sau|va|hoac|khong|tranh|ne|thu\s*[2-7]|t[2-7]|chu\s*nhat|cn|"
     r"moi\s+(?:de|bai|test|exam|quiz|file|tep|phan|task|item)|"
     r"tung\s+(?:de|bai|test|file|phan)|each|every|keo\s*dai|thoi\s*luong|"
-    r"tong\s*thoi\s*gian|het\s*han|han(?:\s*chot|\s*nop|\s*la)?|deadline|lam\s*xong)\b",
+    r"tong\s*thoi\s*gian|het\s*han|han(?:\s*chot|\s*nop|\s*la)?|deadline|lam\s*xong|"
+    r"(?:(?:minh|toi|em)\s+)?(?:uoc\s*luong|du\s*kien|can\s+lam\s+tiep|con\s+lai))\b",
     re.IGNORECASE,
 )
 _TIME_AND_DAY_STRIP_RE = re.compile(
@@ -241,7 +242,15 @@ def classify_intent(
         return IntentResult(str(pending_draft["intent"]), 1.0, ["pending_draft"])
     if hint not in ("", "AUTO"):
         mapped = {"DISRUPTION": "DISRUPTION_REPAIR"}.get(hint, hint)
-        return IntentResult(mapped, 1.0, [f"mode_hint:{hint}"])
+        # Allow explicit DELETE / COMPLETE control commands to supersede default ADD_TASK mode,
+        # while protecting ADD_TASK from generic "học ... tuần sau" false positives in _ADAPT_RE.
+        if mapped != "ADD_TASK":
+            return IntentResult(mapped, 1.0, [f"mode_hint:{hint}"])
+        if _DELETE_RE.search(norm):
+            return IntentResult("DELETE_ITEM", 0.9, ["delete_verb"])
+        if _COMPLETE_RE.search(norm):
+            return IntentResult("COMPLETE_TASK", 0.9, ["complete_verb"])
+        return IntentResult("ADD_TASK", 1.0, ["mode_hint:ADD_TASK"])
     if not norm or _CANCEL_ONLY_RE.match(norm):
         return IntentResult("ADD_TASK", 0.2, ["empty_or_cancel"])
 

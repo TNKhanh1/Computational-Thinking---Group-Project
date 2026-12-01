@@ -29,6 +29,11 @@ from pydantic import BaseModel, Field
 
 from smartschedule.core.models import Task
 from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
+from smartschedule.nlp.temporal_normalizer import (
+    extract_daily_quota_and_sessions,
+    extract_relative_day_span,
+    strip_temporal_span_and_quota_clauses,
+)
 
 try:
     from dotenv import load_dotenv
@@ -595,6 +600,12 @@ class OfflineNLParser:
 
     def extract_duration_min(self, norm_text: str) -> Tuple[Optional[int], bool]:
         """Extract duration in minutes while stripping clock-time tokens and ranges first."""
+        rel_span = extract_relative_day_span(norm_text, "Monday")
+        span_days = rel_span.get("span_days") if rel_span else None
+        quota = extract_daily_quota_and_sessions(norm_text, span_days=span_days)
+        if quota.get("total_duration_min"):
+            return int(quota["total_duration_min"]), False
+
         # Strip explicit clock ranges first (e.g. "14h00 - 16h00", "14:00 - 16:00", "tu 19h30 den 21h")
         cleaned = re.sub(
             r"\b(?:tu\s+)?\d{1,2}\s*(?:h|gio|:)\s*\d{0,2}\s*(?:-|–|—|den|toi|to)\s*\d{1,2}\s*(?:h|gio|:)\s*\d{0,2}\b",
@@ -688,6 +699,10 @@ class OfflineNLParser:
         if re.search(r"\b(?:cuoi\s*tuan|weekend)\b", norm_text):
             return ("Next Sunday" if has_next_week else "Sunday"), False
 
+        rel_span = extract_relative_day_span(norm_text, now_day)
+        if rel_span and rel_span.get("deadline_day"):
+            return str(rel_span["deadline_day"]), False
+
         return None, True
 
     def extract_category_priority_load(self, raw_lower: str, norm_text: str) -> Tuple[str, int, int]:
@@ -758,7 +773,7 @@ class OfflineNLParser:
         return False, None
 
     def clean_title(self, raw_text: str) -> str:
-        cleaned = raw_text.split("\n")[0]
+        cleaned = strip_temporal_span_and_quota_clauses(raw_text.split("\n")[0])
         patterns = (
             r"\[\[[^\[\]\n]*?\]\]",
             r"@\[[^\[\]\n]*?\]",

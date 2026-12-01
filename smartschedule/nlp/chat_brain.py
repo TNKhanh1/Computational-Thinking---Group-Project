@@ -127,6 +127,18 @@ class BrainTaskSpec(BaseModel):
         default=None,
         description="Exact task_id of prerequisite task if user says to do this task after finishing an existing one.",
     )
+    max_days_span: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=14,
+        description="Max distinct calendar day span for relative-horizon prompts like 'trong 3 ngày' -> 3.",
+    )
+    target_chunk_count: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=14,
+        description="Target session count when user says 'mỗi ngày X phút' across N days or 'chia thành K buổi'.",
+    )
 
 
 class BrainFixedEventSpec(BaseModel):
@@ -185,6 +197,12 @@ class BrainTaskUpdateSpec(BaseModel):
     new_avoid_days: Optional[List[str]] = Field(
         default=None,
         description="Days to avoid scheduling this task, e.g. ['Thursday'].",
+    )
+    new_max_days_span: Optional[int] = Field(default=None, ge=1, le=14)
+    new_target_chunk_count: Optional[int] = Field(default=None, ge=1, le=14)
+    clear_avoid_days: bool = Field(
+        default=False,
+        description="True when user resets day exclusions or compresses/expands horizon.",
     )
 
 
@@ -1070,6 +1088,12 @@ def build_chat_brain_system_instruction() -> str:
         "- **Relative days & slang**: Use `Day mapping` strictly. 'nay'/'hôm nay' -> `[HOM NAY]`; 'mai'/'ngày mai' -> `[NGAY MAI]`; "
         "'mốt'/'ngày kia' -> `[NGAY KIA / MOT]`; 'cuối tuần' -> `[CUOI TUAN NAY]` (Saturday/Sunday); 't2..t7'/'cn' -> Monday..Sunday; "
         "'tuần sau'/'tuần tới'/'sang tuần' -> `Next ...`; weekday earlier than `now` this week -> `Next ...`.\n"
+        "- **INCLUSIVE RELATIVE HORIZON ('trong N ngày' / 'N ngày tới' / 'for N days')**: 'trong N ngày' ALWAYS means `N` consecutive days STARTING from `[HOM NAY]` inclusive: "
+        "`start_after_day = [HOM NAY]`, `deadline_day = Day(now_idx + N - 1)`, `deadline_time = '23:59'`, `max_days_span = N`, and `is_splittable = true` when `N >= 2` (unless user says 'làm liền 1 mạch'). "
+        "Example: if `[HOM NAY]` is Tuesday, 'trong 3 ngày' = Tuesday, Wednesday, Thursday -> `deadline_day = 'Thursday'` (NEVER Friday or Saturday!). "
+        "If user specifies 'mỗi ngày 1 tiếng' across 'trong 3 ngày', set `duration_min = 180`, `target_chunk_count = 3`, `max_days_span = 3`.\n"
+        "- **LOW-CONTEXT DURATION RULE (NEVER FABRICATE `duration_min=60`)**: When user adds a new task WITHOUT specifying duration, daily quota, or start+end clock times (e.g. 'Làm đồ án trong 3 ngày', 'Ôn thi Giải tích trước T6'), "
+        "NEVER invent `duration_min=60`: emit `action='ASK_CLARIFICATION'` with `missing_fields=['duration_min']`, preserve all parsed fields (`title`, `deadline_day`, `start_after_day`, `max_days_span`, `avoid_windows`, `cognitive_load`) inside `clarification_draft`, and provide duration `quick_chips`.\n"
         "- **Sessions**: 'sáng' -> MORNING, 'chiều' -> AFTERNOON, 'tối'/'khuya' -> EVENING. Never put a window in both `preferred_window` and `avoid_windows`.\n"
         "- **Duration**: 'nửa tiếng'/'30p' -> 30; '1 tiếng rưỡi'/'1h30'/'1.5h' -> 90; '2 tiếng' -> 120; 'một buổi' without hours -> ask duration unless explicit.\n"
         "- **Duration vs Clock `<X>h<Y>`**: `'1h30 phút'`, `'1h30p'`, `'khoảng 1h30'`, `'mỗi buổi 1h30'`, `'mất 2h15'` are **DURATIONS** (`90`, `135` minutes), NEVER clock times like `01:30` or `02:15`! "
@@ -1095,7 +1119,8 @@ def build_chat_brain_system_instruction() -> str:
         "  * When user says `'Không <habit> vào <thứ X>'` / `'Đừng xếp <habit> vào <thứ X>'` / `'Né <thứ X> cho <habit>'` and `<habit>` already exists in `Personal habits` (e.g. `Tập gym`), emit `action='UPDATE_PROFILE'` with `profile_update: {\"add_habit_name\": \"<existing habit name>\", \"add_habit_avoid_days\": [\"Thursday\"]}` (keep freq/dur/window untouched if not restated).\n"
         "  * When user says `'Không làm <task> vào <thứ X>'` / `'Đừng xếp <task> vào <thứ X>'` for an existing task in `Tasks`, emit `action='UPDATE_TASK'` with `task_update: {\"target_task_id\": \"...\", \"new_avoid_days\": [\"Thursday\"]}`.\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
-        "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
+        "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp'). "
+        "CRITICAL (`DEF-6` ANTI-ECHO): If `ACTIVE UNACCEPTED PROPOSAL` is present OR user asks to change/compress/move/avoid days on an existing task ('chỉ làm trong 3 ngày thôi', 'đừng xếp thứ 7', 'dời buổi thứ 7 sang thứ 5', 'gói gọn trong...'), ALWAYS emit `UPDATE_TASK` targeting `pending_target_task_ids` / `Last interacted task` — NEVER emit `ADD_TASKS` copying the user's modification sentence as a new task title!\n"
         "  * `REARRANGE_TASKS`: when the user asks for other/different schedule arrangements ('other arrangements', 'cách xếp khác') OR asks to sort/arrange/order EXISTING or pending tasks by difficulty, priority, or duration ('can you arrange the task sorted by difficulty?', 'sắp xếp từ dễ đến khó', 'từ khó đến dễ'). NEVER use `ADD_TASKS` to create a fake task like 'arrange the task'!\n"
         "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS. When user asks to delete MULTIPLE matching tasks (e.g. 'xóa các task học lý thuyết'), put ALL matching task IDs in `delete_target.target_ids` AND set `target_title_hint` to the shared keyword (e.g. 'học lý thuyết').\n"
         "  * `LINK_DEPENDENCY`: connect two existing tasks ('làm B sau khi xong A' -> A is prerequisite, B is dependent). If adding a new task B after existing A, use `ADD_TASKS` with `depends_on_task_id`.\n"
@@ -1150,6 +1175,8 @@ def build_chat_brain_user_context(
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
     completed_blocks: Optional[Dict[str, Any]] = None,
+    is_pending_proposal_edit: bool = False,
+    pending_target_task_ids: Optional[List[str]] = None,
 ) -> str:
     """Assemble live clock, 14-day calendar, verified free slots, prioritized workspace state & prompt."""
     now_day = _resolve_now_weekday(profile)
@@ -1358,6 +1385,14 @@ def build_chat_brain_user_context(
         if earlier_lines
         else ""
     )
+    pending_proposal_section = (
+        "=== ACTIVE UNACCEPTED PROPOSAL (USER IS REFINING THIS SCHEDULE) ===\n"
+        f"Pending target task IDs: {json.dumps(list(pending_target_task_ids or []), ensure_ascii=False)}\n"
+        "The user has NOT accepted the proposal yet. If they ask to adjust days, duration, time windows, or move a block, "
+        "emit `UPDATE_TASK` (or `REARRANGE_TASKS`) on these pending target tasks — NEVER create a duplicate task with `ADD_TASKS`.\n\n"
+        if is_pending_proposal_edit
+        else ""
+    )
 
     return (
         "=== LIVE TIME & 14-DAY CALENDAR ===\n"
@@ -1382,6 +1417,7 @@ def build_chat_brain_user_context(
         f"{completed_line}"
         f"{att_line}"
         f"Pending follow-up draft: {json.dumps(pending_draft, ensure_ascii=False) if pending_draft else 'None'}\n\n"
+        f"{pending_proposal_section}"
         f"{earlier_section}"
         "=== IMMEDIATELY PREVIOUS TURN (PRIMARY ANCHOR FOR SHORT FOLLOW-UPS) ===\n"
         f"{chr(10).join(recent_lines) if recent_lines else '  (Chua co lich su hoi thoai)'}\n\n"
@@ -1403,6 +1439,8 @@ def build_chat_brain_prompt(
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
     completed_blocks: Optional[Dict[str, Any]] = None,
+    is_pending_proposal_edit: bool = False,
+    pending_target_task_ids: Optional[List[str]] = None,
 ) -> str:
     """Backward-compatible single-string prompt containing live workspace state + system rules."""
     user_ctx = build_chat_brain_user_context(
@@ -1417,6 +1455,8 @@ def build_chat_brain_prompt(
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
         completed_blocks=completed_blocks,
+        is_pending_proposal_edit=is_pending_proposal_edit,
+        pending_target_task_ids=pending_target_task_ids,
     )
     return f"{user_ctx}\n{build_chat_brain_system_instruction()}"
 
@@ -1764,6 +1804,9 @@ def _sanitize_task_spec_dict(raw_item: Dict[str, Any], *, is_clarification: bool
     t["avoid_windows"] = _coerce_window_list(t.get("avoid_windows"))
     t["avoid_days"] = _coerce_day_list(t.get("avoid_days"), default_all=False) or []
     t["category"] = _coerce_category(t.get("category"), default="ASSIGNMENT")
+    for k_span, hi_span in (("max_days_span", 14), ("target_chunk_count", 14)):
+        if t.get(k_span) is not None:
+            t[k_span] = _coerce_int_clamped(t.get(k_span), 1, hi_span, default=None)
     return t
 
 
@@ -1867,6 +1910,12 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
             tu["new_avoid_windows"] = _coerce_window_list(tu["new_avoid_windows"])
         if tu.get("new_avoid_days") is not None:
             tu["new_avoid_days"] = _coerce_day_list(tu["new_avoid_days"], default_all=False) or []
+        for k_span in ("new_max_days_span", "new_target_chunk_count"):
+            if tu.get(k_span) is not None:
+                tu[k_span] = _coerce_int_clamped(tu[k_span], 1, 14, default=None)
+        if tu.get("clear_avoid_days") is not None:
+            cb_ad = _coerce_bool(tu["clear_avoid_days"])
+            tu["clear_avoid_days"] = bool(cb_ad) if cb_ad is not None else False
         out["task_update"] = tu
 
     if isinstance(out.get("delete_target"), dict):
@@ -2151,6 +2200,8 @@ def plan_chat_turn_with_llm(
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
     completed_blocks: Optional[Dict[str, Any]] = None,
+    is_pending_proposal_edit: bool = False,
+    pending_target_task_ids: Optional[List[str]] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Understand the user's turn into a structured `ChatBrainPlan` (language understanding ONLY).
@@ -2179,6 +2230,8 @@ def plan_chat_turn_with_llm(
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
         completed_blocks=completed_blocks,
+        is_pending_proposal_edit=is_pending_proposal_edit,
+        pending_target_task_ids=pending_target_task_ids,
     )
     order = llm_providers.resolve_provider_order()
     pref = str(provider_override or os.getenv("LLM_PROVIDER") or "").strip().lower()
@@ -2252,6 +2305,8 @@ def _plan_with_gemini(
     pinned_raw: Optional[List[Dict[str, Any]]] = None,
     last_task_id: Optional[str] = None,
     completed_blocks: Optional[Dict[str, Any]] = None,
+    is_pending_proposal_edit: bool = False,
+    pending_target_task_ids: Optional[List[str]] = None,
 ) -> Optional[Tuple[ChatBrainPlan, Dict[str, Any]]]:
     """
     Ask Gemini Flash to understand the user's turn into a structured `ChatBrainPlan`.
@@ -2304,6 +2359,8 @@ def _plan_with_gemini(
         pinned_raw=pinned_raw,
         last_task_id=last_task_id,
         completed_blocks=completed_blocks,
+        is_pending_proposal_edit=is_pending_proposal_edit,
+        pending_target_task_ids=pending_target_task_ids,
     )
 
     try:
