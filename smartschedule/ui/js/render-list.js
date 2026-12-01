@@ -466,6 +466,8 @@ export function renderListView(container, callbacks) {
         }
 
         const b = it.block;
+        const srcTask = (state.tasks || []).find((t) => t.task_id === b.task_id);
+        const attCount = Array.isArray(srcTask?.attachments) ? srcTask.attachments.length : 0;
         const loadCls = it.load === 3 ? "badge-danger" : it.load === 2 ? "badge-warn" : "badge-ok";
         return `
           <div class="chrono-item is-clickable ${it.temporal === "past" ? "is-past" : ""} ${it.temporal === "now" ? "is-now" : ""}" data-list-row-inspect="${esc(b.block_id)}">
@@ -475,6 +477,7 @@ export function renderListView(container, callbacks) {
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong>${esc(b.title)}</strong>
                 <span class="badge badge-neutral">${esc(CATEGORY_LABELS[it.category] || it.category)}</span>
+                ${attCount > 0 ? `<span class="badge badge-info">📎 ${attCount} tệp</span>` : ""}
                 ${state.developerMode ? `<span class="badge ${loadCls}">L${it.load}</span><span class="badge ${it.energy === 3 ? "badge-info" : "badge-neutral"}">${it.energy === 3 ? "Peak E3" : `E${it.energy}`}</span>` : ""}
                 ${it.isPinned ? `<span class="badge badge-dark">Khóa Highlight</span>` : ""}
                 ${it.doneInfo ? `<span class="badge badge-ok">Xong ${it.doneInfo.actual_min}p</span>` : ""}

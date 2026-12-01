@@ -28,6 +28,7 @@ function _collectUnfinishedUserTasks() {
       title: String(t.title || t.task_id || "Công việc"),
       category: t.category || "ASSIGNMENT",
       duration_min: Math.max(15, Number(t.duration_min || 60)),
+      attachmentCount: Array.isArray(t.attachments) ? t.attachments.length : 0,
       slotText,
       isPastUnconfirmed: false,
     };
@@ -74,6 +75,7 @@ export function renderTaskTrackerModal(callbacks = _lastCallbacks) {
                   <div class="tracker-row-title">
                     <strong>${esc(item.title)}</strong>
                     <span class="badge badge-neutral">${esc(CATEGORY_LABELS[item.category] || item.category)}</span>
+                    ${item.attachmentCount > 0 ? `<span class="badge badge-info">📎 ${item.attachmentCount} tệp</span>` : ""}
                     ${item.isPastUnconfirmed ? `<span class="badge badge-danger">Quá giờ</span>` : ""}
                   </div>
                   <div class="tracker-row-meta mono">${item.duration_min}p · ${esc(item.slotText)}</div>

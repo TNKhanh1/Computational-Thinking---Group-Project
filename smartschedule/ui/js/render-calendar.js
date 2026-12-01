@@ -426,6 +426,9 @@ export function renderCalendarView(container, callbacks) {
 
         // User mode stays 100% clean & abstract; Developer Mode exposes hidden parameters right on the block
         const srcTask = taskById.get(b.task_id);
+        if (Array.isArray(srcTask?.attachments) && srcTask.attachments.length > 0) {
+          pushTag("badge-info", `📎 ${srcTask.attachments.length} tệp`);
+        }
         let devHiddenLine = "";
         if (state.developerMode || state.showTechMetaOnBlocks) {
           const hash6 = srcTask?.trace_hash ? String(srcTask.trace_hash).slice(0, 6) : "—";

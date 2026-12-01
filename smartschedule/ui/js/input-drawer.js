@@ -476,6 +476,7 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
       start_after: startAfter,
       depends_on: deps,
       buffer_mode: bufChk.checked ? state.commitments.buffer_mode || "HABIT" : "NONE",
+      attachments: Array.isArray(editing?.attachments) ? editing.attachments : [],
     };
 
     if (editing) {

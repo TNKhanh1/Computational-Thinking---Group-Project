@@ -21,6 +21,7 @@ import {
   minToHHMM,
   parseHHMMToMin,
   parseWeekStartDate,
+  renderAttachmentBoxHtml,
   resolveNowSlot,
 } from "./utils.js";
 
@@ -359,6 +360,11 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
   const isPinned = pinnedIds.has(block.block_id);
   const doneInfo = state.completedBlocks[block.block_id];
   const srcTask = state.tasks.find((t) => t.task_id === block.task_id);
+  const taskAttachments = Array.isArray(srcTask?.attachments)
+    ? srcTask.attachments
+    : Array.isArray(block?.attachments)
+      ? block.attachments
+      : [];
   const srcHabit = !srcTask
     ? (state.commitments?.personal_habits || []).find(
         (h) => h.habit_id === block.task_id || (String(block.category || "").toUpperCase() === "HABIT" && h.name === block.title)
@@ -417,6 +423,39 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     );
   }
 
+  const attachmentsSectionHtml = taskAttachments.length
+    ? `
+      <div class="block-attachments-section" id="blockAttachmentsSection">
+        <div class="block-attachments-head">
+          <strong>📎 Tài liệu đính kèm &amp; phân rã công việc (${taskAttachments.length})</strong>
+        </div>
+        <div class="block-attachments-list">
+          ${taskAttachments
+            .map((att) => {
+              const subLine =
+                att.step_title && att.step_index && att.total_steps
+                  ? `Bước ${att.step_index}/${att.total_steps}: ${att.step_title}`
+                  : att.step_title || att.doc_title || "";
+              const steps = Array.isArray(att.subtasks_preview) ? att.subtasks_preview : [];
+              const stepsHtml = steps.length
+                ? `<ul class="block-att-steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`
+                : "";
+              const excerptHtml =
+                !steps.length && att.summary_excerpt
+                  ? `<div class="block-att-excerpt">${esc(att.summary_excerpt)}</div>`
+                  : "";
+              return `
+                <div class="block-attachments-item">
+                  ${renderAttachmentBoxHtml(att, { subtitle: subLine })}
+                  ${stepsHtml}
+                  ${excerptHtml}
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>`
+    : "";
+
   modalEl.querySelector("#blockModalTitle").textContent = block.title || block.task_id;
   const body = modalEl.querySelector("#blockModalBody");
   body.innerHTML = `
@@ -440,6 +479,8 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
       ${srcHabit ? `<button type="button" class="btn" id="btnModalEditHabit">✏️ Sửa thói quen</button>` : ""}
       ${srcHabit ? `<button type="button" class="btn btn-danger" id="btnModalDeleteHabit">🗑️ Xóa thói quen</button>` : ""}
     </div>
+
+    ${attachmentsSectionHtml}
 
     <!-- Bảng tùy chọn khi bấm "Chưa hoàn thành" -->
     <div class="incomplete-panel" id="incompleteOptionsPanel" hidden>

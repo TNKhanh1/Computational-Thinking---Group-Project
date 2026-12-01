@@ -21,6 +21,7 @@ import {
   fmtISODate,
   humanizeWeekdaysVi,
   parseWeekStartDate,
+  renderAttachmentBoxHtml,
   resolveNowSlot,
   slotToDayIndex,
 } from "./utils.js";
@@ -455,6 +456,9 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
   let selectedOptionId = null;
   let selectedMeta = null;
   let busySuggest = false;
+  let currentTaskAttachments = Array.isArray(editingTask?.attachments)
+    ? editingTask.attachments.map((a) => ({ ...a }))
+    : [];
 
   if (editingTask) {
     activeQuickTab = "task";
@@ -490,10 +494,11 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
       <div class="doc-upload-bar">
         <span>📄 Có đề bài / đề cương (<code>.pdf</code>, <code>.md</code>, <code>.txt</code>)?</span>
         <div>
-          <input type="file" id="inpQuickDocFile" accept=".pdf,.md,.txt" hidden />
+          <input type="file" id="inpQuickDocFile" accept=".pdf,.md,.txt" multiple hidden />
           <button type="button" class="btn btn-sm btn-tonal" id="btnQuickUploadDoc">📎 Tạo các bước từ file</button>
         </div>
       </div>
+      <div id="quickTaskAttachmentsTray" class="att-file-tray" hidden></div>
 
       <div class="field">
         <label for="inpQuickTaskTitle">1. Tên công việc</label>
@@ -587,6 +592,34 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
   const suggestBtn = bodyEl.querySelector("#btnQuickTaskSuggest");
   const uploadDocBtn = bodyEl.querySelector("#btnQuickUploadDoc");
   const uploadDocInp = bodyEl.querySelector("#inpQuickDocFile");
+  const attachmentsTrayEl = bodyEl.querySelector("#quickTaskAttachmentsTray");
+
+  const renderQuickAttachmentsTray = () => {
+    if (!attachmentsTrayEl) return;
+    if (!currentTaskAttachments.length) {
+      attachmentsTrayEl.hidden = true;
+      attachmentsTrayEl.innerHTML = "";
+      return;
+    }
+    attachmentsTrayEl.hidden = false;
+    attachmentsTrayEl.innerHTML = currentTaskAttachments
+      .map((att, idx) =>
+        renderAttachmentBoxHtml(att, {
+          removeAttr: "data-remove-quick-att",
+          removeVal: idx,
+          compact: true,
+        })
+      )
+      .join("");
+    attachmentsTrayEl.querySelectorAll("[data-remove-quick-att]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-remove-quick-att"));
+        currentTaskAttachments = currentTaskAttachments.filter((_, i) => i !== idx);
+        renderQuickAttachmentsTray();
+      });
+    });
+  };
+  renderQuickAttachmentsTray();
 
   const renderDocChecklistPanel = (plan) => {
     if (!plan || !plan.ok || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
@@ -664,31 +697,64 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
       renderQuickAddTaskModal(modalRoot, callbacks, { editingTask });
     })
   );
+  const _readQuickFile = (file) =>
+    new Promise((resolve) => {
+      const lowerName = String(file?.name || "").toLowerCase();
+      const reader = new FileReader();
+      reader.onload = () => resolve({ filename: file.name, content: String(reader.result || "") });
+      reader.onerror = () => resolve(null);
+      if (lowerName.endsWith(".pdf")) reader.readAsDataURL(file);
+      else reader.readAsText(file);
+    });
+
   uploadDocBtn?.addEventListener("click", () => uploadDocInp?.click());
-  uploadDocInp?.addEventListener("change", (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const lowerName = String(file.name || "").toLowerCase();
-    const reader = new FileReader();
-    aiPanelEl.hidden = false;
-    aiPanelEl.innerHTML = `<div class="quick-add-ai-loading">📄 Đang đọc &amp; tách việc từ "${esc(file.name)}"...</div>`;
-    reader.onload = async () => {
-      try {
-        const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
-        const res = await api.decomposeAttachment({
-          filename: file.name,
-          content: String(reader.result || ""),
-          prompt_hint: titleEl.value.trim(),
-          gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
-        });
-        renderDocChecklistPanel(res);
-      } catch (err) {
-        aiPanelEl.innerHTML = `<div class="quick-add-ai-notice" style="color:var(--st-danger);">Lỗi đọc tệp: ${esc(err.message)}</div>`;
-      }
-    };
-    if (lowerName.endsWith(".pdf")) reader.readAsDataURL(file);
-    else reader.readAsText(file);
+  uploadDocInp?.addEventListener("change", async (e) => {
+    const fileList = Array.from(e.target.files || []).filter(Boolean);
     e.target.value = "";
+    if (!fileList.length) return;
+    aiPanelEl.hidden = false;
+    aiPanelEl.innerHTML = `<div class="quick-add-ai-loading">📄 Đang đọc &amp; tách việc từ ${fileList.length > 1 ? `<strong>${fileList.length} tệp</strong>` : `"${esc(fileList[0].name)}"`}...</div>`;
+    try {
+      const loadedFiles = (await Promise.all(fileList.map(_readQuickFile))).filter(Boolean);
+      if (!loadedFiles.length) return;
+      const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
+      const apiBody =
+        loadedFiles.length > 1
+          ? {
+              attachments: loadedFiles,
+              prompt_hint: titleEl.value.trim(),
+              gemini_api_key: !state.chatBrainStatus?.has_env_key && savedGeminiKey ? savedGeminiKey : undefined,
+            }
+          : {
+              filename: loadedFiles[0].filename,
+              content: loadedFiles[0].content,
+              prompt_hint: titleEl.value.trim(),
+              gemini_api_key: !state.chatBrainStatus?.has_env_key && savedGeminiKey ? savedGeminiKey : undefined,
+            };
+      const res = await api.decomposeAttachment(apiBody);
+      if (res?.ok) {
+        const incomingMeta = Array.isArray(res.attachments_meta) && res.attachments_meta.length
+          ? res.attachments_meta
+          : [
+              {
+                filename: res.filename || loadedFiles[0].filename,
+                file_type: res.file_type || "FILE",
+                doc_title: res.doc_title || null,
+                subtasks_preview: (res.subtasks || []).slice(0, 6).map((s, idx) => `${idx + 1}. ${s.title} (${s.estimated_min || 60}p)`),
+                summary_excerpt: res.summary_excerpt || null,
+              },
+            ];
+        for (const m of incomingMeta) {
+          const existIdx = currentTaskAttachments.findIndex((a) => a.filename === m.filename);
+          if (existIdx >= 0) currentTaskAttachments[existIdx] = m;
+          else currentTaskAttachments.push(m);
+        }
+        renderQuickAttachmentsTray();
+      }
+      renderDocChecklistPanel(res);
+    } catch (err) {
+      aiPanelEl.innerHTML = `<div class="quick-add-ai-notice" style="color:var(--st-danger);">Lỗi đọc tệp: ${esc(err.message)}</div>`;
+    }
   });
 
   const syncDurationPills = () => {
@@ -854,6 +920,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
         is_splittable: nextSplit,
         min_chunk_min: nextSplit ? editingTask.min_chunk_min || 45 : durMin,
         max_chunk_min: nextSplit ? editingTask.max_chunk_min || 90 : durMin,
+        attachments: currentTaskAttachments,
       };
       callbacks.onSaveTask?.(updatedTask);
       return;
@@ -882,6 +949,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
       start_after: null,
       depends_on: [],
       buffer_mode: state.commitments?.buffer_mode || "HABIT",
+      attachments: currentTaskAttachments,
     };
 
     callbacks.onAddTask?.(newTask);

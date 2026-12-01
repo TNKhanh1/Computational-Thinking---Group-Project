@@ -2675,6 +2675,7 @@ function openQuickEditTaskModal(taskId) {
     modal,
     {
       onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
+      onCommitAttachmentSubtasks: (opts) => handleCommitAttachmentSubtasks(opts),
       onToast: (msg, tone) => showToast(msg, tone),
     },
     { editingTask: task }
