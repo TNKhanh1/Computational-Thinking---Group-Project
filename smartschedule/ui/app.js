@@ -443,10 +443,44 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
   const prevTasks = (state.tasks || []).map((t) => ({ ...t }));
   const preChatUndoSnap = captureUndoSnapshot(state);
   try {
-    const recentHistory = targetStream.slice(-11, -1).map((m) => ({
-      role: m.role,
-      text: String(m.text || "").slice(0, 400),
-    }));
+    const latestPendingMsg = [...targetStream]
+      .slice(0, -1)
+      .reverse()
+      .find((m) => m?.proposalBundle && m.proposalBundle.status === "PENDING");
+    const pendBundlePayload = latestPendingMsg
+      ? {
+          msg_id: latestPendingMsg.id,
+          baseline_commitments: latestPendingMsg.proposalBundle.baseline_commitments,
+          baseline_tasks: latestPendingMsg.proposalBundle.baseline_tasks,
+          baseline_pinned_blocks: latestPendingMsg.proposalBundle.baseline_pinned_blocks,
+          baseline_blocks: latestPendingMsg.proposalBundle.baseline_blocks,
+          candidate_commitments: latestPendingMsg.proposalBundle.candidate_commitments,
+          candidate_tasks: latestPendingMsg.proposalBundle.candidate_tasks,
+          candidate_pinned_blocks: latestPendingMsg.proposalBundle.candidate_pinned_blocks,
+          target_task_ids:
+            latestPendingMsg.proposalBundle.target_task_ids ||
+            latestPendingMsg.proposalBundle.options?.[0]?.target_task_ids ||
+            [],
+          shown_signatures: latestPendingMsg.proposalBundle.shown_signatures || [],
+        }
+      : null;
+
+    const recentHistory = targetStream.slice(-13, -1).map((m) => {
+      let histText = String(m.text || "").trim();
+      if (m.role === "user" && Array.isArray(m.attachments) && m.attachments.length) {
+        histText = `${histText} (Đính kèm: ${m.attachments.map((a) => a.filename).join(", ")})`.trim();
+      } else if (m.role === "assistant" && m.proposalBundle?.options?.length) {
+        const candTitles = (m.proposalBundle.candidate_tasks || []).map((t) => t.title).filter(Boolean).slice(0, 6);
+        const optSummaries = m.proposalBundle.options
+          .map((o) => `PA${o.option_number || ""}: ${o.diff_tag_vi || o.placement_summary_vi || ""}`)
+          .join(" | ");
+        histText = `${histText} [Đang đề xuất (${candTitles.join(", ")}): ${optSummaries}]`.trim();
+      }
+      return {
+        role: m.role,
+        text: histText.slice(0, 700),
+      };
+    });
     const savedProvider = localStorage.getItem("smartschedule_ai_provider") || state.chatBrainStatus?.provider || "gemini";
     const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
     const savedDeepseekKey = localStorage.getItem("smartschedule_deepseek_key") || "";
@@ -455,6 +489,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       prompt: apiPrompt,
       mode_hint: activeMode,
       pending_draft: activeDraft,
+      pending_proposal_bundle: pendBundlePayload,
       commitments: state.commitments,
       tasks: state.tasks,
       pinned_blocks: state.pinnedBlocks,
@@ -535,6 +570,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     const attachedBundle = isProposedOptions ? res.proposal_bundle : null;
     if (attachedBundle) {
       attachedBundle._baseRevision = state.scheduleRevision;
+    }
+    if (latestPendingMsg && (res.supersedes_pending_proposal || (isProposedOptions && res.intent === "REARRANGE_TASKS"))) {
+      latestPendingMsg.proposalBundle.status = "SUPERSEDED";
     }
 
     const unplacedNow = (state.currentSchedule?.unplaced_tasks || []);

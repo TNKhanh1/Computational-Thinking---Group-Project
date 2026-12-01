@@ -24,6 +24,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     find_dependency_cycle,
     handle_adapt_next_week,
 )
+from smartschedule.api.chat.rearrange_intents import apply_task_ordering_transform
 from smartschedule.nlp.doc_attachment_parser import parse_document_constraint_digest
 from smartschedule.api.chat.scope_guard import OUT_OF_SCOPE_CHIPS, OUT_OF_SCOPE_REPLY_VI, reply_is_out_of_scope
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
@@ -1307,6 +1308,7 @@ def _execute_brain_plan_inner(
         "ADD_FIXED_EVENT",
         "UPDATE_FIXED_EVENT",
         "UPDATE_TASK",
+        "REARRANGE_TASKS",
         "DELETE_ITEM",
         "COMPLETE_TASK",
         "LINK_DEPENDENCY",
@@ -1339,6 +1341,7 @@ def _execute_brain_plan_inner(
         "ADD_FIXED_EVENT": "ADD_RECURRING",
         "UPDATE_FIXED_EVENT": "ADD_RECURRING",
         "UPDATE_TASK": "ADJUST_DEADLINE",
+        "REARRANGE_TASKS": "REARRANGE_TASKS",
         "DELETE_ITEM": "DELETE_ITEM",
         "COMPLETE_TASK": "COMPLETE_TASK",
         "LINK_DEPENDENCY": "LINK_DEPENDENCY",
@@ -2503,6 +2506,40 @@ def _execute_brain_plan_inner(
                 default_replies.append(f"Đã thêm **{traced_task['title']}**.")
             else:
                 default_replies.append(f"Đã thêm {len(created_ids)} công việc.")
+
+        elif act == "REARRANGE_TASKS":
+            spec_r = getattr(plan, "rearrange_spec", None)
+            r_mode = str(getattr(spec_r, "mode", None) or "ALTERNATIVE_SLOTS")
+            hint_tids = payload.get("target_task_ids_hint") if isinstance(payload, dict) else None
+            work_tasks, ordered_ids, r_summary = apply_task_ordering_transform(
+                work_tasks,
+                mode=r_mode,
+                target_ids=hint_tids,
+            )
+            if not ordered_ids:
+                return _rollback(
+                    _non_applied(
+                        status="INFO_ONLY",
+                        intent="REARRANGE_TASKS",
+                        reply_vi="Hiện chưa có công việc nào để sắp xếp lại.",
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        meta=meta,
+                    )
+                )
+            ordered_set = set(ordered_ids)
+            work_pins = [p for p in work_pins if str(p.get("task_id") or "") not in ordered_set]
+            extra_fields["rearrange_mode"] = r_mode
+            extra_fields["target_task_ids"] = ordered_ids
+            extra_fields["created_task_ids"] = ordered_ids
+            if any(bool(t.get("depends_on")) for t in work_tasks if str(t.get("task_id") or "") in ordered_set):
+                has_any_dag = True
+                if P10_RULE not in pattern_rules:
+                    pattern_rules.append(P10_RULE)
+            notes_vi.append(r_summary)
+            default_replies.append(r_summary)
 
         elif act == "LINK_DEPENDENCY":
             dl = plan.dependency_link

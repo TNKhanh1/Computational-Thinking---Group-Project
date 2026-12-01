@@ -258,6 +258,21 @@ class BrainQuickChip(BaseModel):
     prompt: str
 
 
+class BrainRearrangeSpec(BaseModel):
+    """Rearrange / sort existing or pending proposal tasks without adding new tasks."""
+
+    mode: Literal[
+        "DIFFICULTY_ASC",
+        "DIFFICULTY_DESC",
+        "DIFFICULTY_PARETO",
+        "PRIORITY_DESC",
+        "DURATION_ASC",
+        "DURATION_DESC",
+        "ALTERNATIVE_SLOTS",
+    ] = "ALTERNATIVE_SLOTS"
+    target_title_hint: Optional[str] = None
+
+
 class ChatBrainPlan(BaseModel):
     """Structured action plan returned by the Gemini Chat Brain (reasoning-first flat schema)."""
 
@@ -270,6 +285,7 @@ class ChatBrainPlan(BaseModel):
         "ADD_FIXED_EVENT",
         "UPDATE_FIXED_EVENT",
         "UPDATE_TASK",
+        "REARRANGE_TASKS",
         "DELETE_ITEM",
         "COMPLETE_TASK",
         "REPORT_DISRUPTION",
@@ -288,6 +304,7 @@ class ChatBrainPlan(BaseModel):
     )
     fixed_event_update: Optional[BrainFixedEventUpdateSpec] = None
     task_update: Optional[BrainTaskUpdateSpec] = None
+    rearrange_spec: Optional[BrainRearrangeSpec] = None
     delete_target: Optional[BrainDeleteSpec] = None
     complete_target: Optional[BrainCompleteSpec] = None
     disruption: Optional[BrainDisruptionSpec] = None
@@ -1070,6 +1087,7 @@ def build_chat_brain_system_instruction() -> str:
         "  * When user says `'Không làm <task> vào <thứ X>'` / `'Đừng xếp <task> vào <thứ X>'` for an existing task in `Tasks`, emit `action='UPDATE_TASK'` with `task_update: {\"target_task_id\": \"...\", \"new_avoid_days\": [\"Thursday\"]}`.\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
         "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
+        "  * `REARRANGE_TASKS`: when the user asks for other/different schedule arrangements ('other arrangements', 'cách xếp khác') OR asks to sort/arrange/order EXISTING or pending tasks by difficulty, priority, or duration ('can you arrange the task sorted by difficulty?', 'sắp xếp từ dễ đến khó', 'từ khó đến dễ'). NEVER use `ADD_TASKS` to create a fake task like 'arrange the task'!\n"
         "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS. When user asks to delete MULTIPLE matching tasks (e.g. 'xóa các task học lý thuyết'), put ALL matching task IDs in `delete_target.target_ids` AND set `target_title_hint` to the shared keyword (e.g. 'học lý thuyết').\n"
         "  * `LINK_DEPENDENCY`: connect two existing tasks ('làm B sau khi xong A' -> A is prerequisite, B is dependent). If adding a new task B after existing A, use `ADD_TASKS` with `depends_on_task_id`.\n"
         "  * `ADAPT_NEXT_WEEK`: calibrate next week's buffer/preferences from completed logs.\n"
@@ -1484,6 +1502,9 @@ _ACTION_ALIASES = {
     "EDIT_TASK": "UPDATE_TASK",
     "ADJUST_DEADLINE": "UPDATE_TASK",
     "MODIFY_HIDDEN": "UPDATE_TASK",
+    "SORT_TASKS": "REARRANGE_TASKS",
+    "REORDER_TASKS": "REARRANGE_TASKS",
+    "REARRANGE": "REARRANGE_TASKS",
     "DELETE_TASK": "DELETE_ITEM",
     "REMOVE_TASK": "DELETE_ITEM",
     "DELETE": "DELETE_ITEM",
@@ -1510,6 +1531,7 @@ _VALID_PRIMARY_ACTIONS = {
     "ADD_FIXED_EVENT",
     "UPDATE_FIXED_EVENT",
     "UPDATE_TASK",
+    "REARRANGE_TASKS",
     "DELETE_ITEM",
     "COMPLETE_TASK",
     "REPORT_DISRUPTION",

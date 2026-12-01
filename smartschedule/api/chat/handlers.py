@@ -55,6 +55,10 @@ from smartschedule.api.chat.lifecycle_intents import (
     is_doc_underestimate,
     try_handle_task_progress_query,
 )
+from smartschedule.api.chat.rearrange_intents import (
+    apply_task_ordering_transform,
+    detect_rearrange_request,
+)
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
 from smartschedule.core.models import CommitmentsProfile, FixedEvent, ScheduleBlock, Task
@@ -1139,6 +1143,46 @@ def _process_chat_turn_impl(
     progress_fast = try_handle_task_progress_query(pre_llm_ctx)
     if progress_fast is not None:
         return progress_fast
+
+    # Context-aware follow-up rearrangement & difficulty/priority/duration sorting (0ms, no LLM needed)
+    if not (pending_draft and pending_draft.get("doc_conflict")) and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN"):
+        rearrange_req = detect_rearrange_request(
+            prompt,
+            has_tasks=bool(tasks_raw),
+            has_new_attachments=bool(payload.get("attachments")),
+        )
+        if rearrange_req is not None:
+            r_mode = rearrange_req["mode"]
+            hint_tids = payload.get("target_task_ids_hint") if isinstance(payload.get("target_task_ids_hint"), list) else None
+            reordered_tasks, ordered_ids, r_summary_vi = apply_task_ordering_transform(
+                tasks_raw,
+                mode=r_mode,
+                target_ids=hint_tids,
+            )
+            ordered_set = set(ordered_ids)
+            unpinned_raw = [
+                p
+                for p in (pinned_raw or [])
+                if not isinstance(p, dict) or str(p.get("task_id") or "") not in ordered_set
+            ]
+            has_re_dag = any(bool(t.get("depends_on")) for t in reordered_tasks if str(t.get("task_id") or "") in ordered_set)
+            return finalize(
+                intent="REARRANGE_TASKS",
+                profile=profile,
+                tasks_raw=reordered_tasks,
+                pinned_raw=unpinned_raw,
+                completed_blocks=completed_blocks,
+                mutated_task_id=None,
+                context_note_vi=f"Sắp xếp lại {len(ordered_ids)} công việc theo chế độ `{r_mode}` mà không tạo task trùng.",
+                reply_vi=r_summary_vi,
+                pattern_rules=([P10_RULE] if has_re_dag else None),
+                has_dag=has_re_dag,
+                extra_fields={
+                    "rearrange_mode": r_mode,
+                    "target_task_ids": ordered_ids,
+                    "created_task_ids": ordered_ids,
+                },
+            )
 
     # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
     llm_attempted = False

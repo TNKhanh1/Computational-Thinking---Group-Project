@@ -111,7 +111,14 @@ def _identify_target_task_ids(
     baseline_tasks: List[Dict[str, Any]],
     candidate_tasks: List[Dict[str, Any]],
     mutated_task_id: Optional[str] = None,
+    explicit_target_ids: Optional[List[str]] = None,
 ) -> List[str]:
+    cand_id_set = {str(t.get("task_id")) for t in (candidate_tasks or []) if isinstance(t, dict) and t.get("task_id")}
+    if explicit_target_ids:
+        matched = [str(tid) for tid in explicit_target_ids if str(tid) in cand_id_set]
+        if matched:
+            return matched
+
     base_by_id = {str(t.get("task_id")): t for t in (baseline_tasks or []) if isinstance(t, dict) and t.get("task_id")}
     added_ids: List[str] = []
     changed_ids: List[str] = []
@@ -144,7 +151,7 @@ def _compute_placement_signature_and_summary(
         if isinstance(b, dict) and b.get("block_id")
     }
     highlighted_ids: List[str] = []
-    target_spans: List[Tuple[int, str, str, str]] = []
+    target_spans: List[Tuple[int, str, str, str, str]] = []
 
     for b in sorted(blocks or [], key=lambda x: int(x.get("start_slot", 0))):
         bid = str(b.get("block_id") or "")
@@ -152,10 +159,11 @@ def _compute_placement_signature_and_summary(
         tup = (b.get("day"), b.get("start_time"), b.get("end_time"))
         if tid in target_ids or bid not in base_map or base_map[bid] != tup:
             highlighted_ids.append(bid)
-        if tid in target_ids or ( not target_ids and (bid not in base_map or base_map[bid] != tup) ):
+        if tid in target_ids or (not target_ids and (bid not in base_map or base_map[bid] != tup)):
             target_spans.append(
                 (
                     int(b.get("start_slot", 0)),
+                    tid,
                     str(b.get("day") or ""),
                     str(b.get("start_time") or ""),
                     str(b.get("end_time") or ""),
@@ -165,9 +173,13 @@ def _compute_placement_signature_and_summary(
     if not target_spans:
         return "", "Giữ nguyên cấu trúc lịch hiện tại", highlighted_ids
 
-    sig = "|".join(f"{d}:{s}-{e}" for _, d, s, e in target_spans)
+    use_tid_prefix = len(target_ids) > 1
+    sig = "|".join(
+        f"{tid}@{d}:{s}-{e}" if use_tid_prefix and tid else f"{d}:{s}-{e}"
+        for _, tid, d, s, e in target_spans
+    )
     summary_parts = []
-    for _, d, s, e in target_spans[:3]:
+    for _, _, d, s, e in target_spans[:3]:
         d_vi = _WEEKDAY_VI_MAP.get(d, d)
         summary_parts.append(f"{d_vi} {s}–{e}")
     if len(target_spans) > 3:
@@ -234,7 +246,7 @@ def _parse_signature_masks(signatures: List[str]) -> List[FixedEvent]:
     for sig in signatures or []:
         for part in str(sig or "").split("|"):
             part = part.strip()
-            m = re.match(r"^([A-Za-z ]+):(\d{2}:\d{2})-(\d{2}:\d{2})$", part)
+            m = re.match(r"^(?:[^@|]+@)?([A-Za-z ]+):(\d{2}:\d{2})-(\d{2}:\d{2})$", part)
             if not m:
                 continue
             day_s, st_s, en_s = m.group(1).strip(), m.group(2), m.group(3)
@@ -263,6 +275,8 @@ def generate_schedule_proposal_options(
     candidate_pinned_raw: List[Dict[str, Any]],
     baseline_blocks_raw: List[Dict[str, Any]],
     mutated_task_id: Optional[str] = None,
+    explicit_target_ids: Optional[List[str]] = None,
+    rearrange_mode: str = "",
     primary_schedule_dict: Optional[Dict[str, Any]] = None,
     excluded_signatures: Optional[List[str]] = None,
     algorithm: str = "SCORED_GREEDY",
@@ -272,9 +286,15 @@ def generate_schedule_proposal_options(
     """
     Produce 1-3 genuinely distinct, constraint-valid schedule options without extra LLM calls.
     """
-    target_id_list = _identify_target_task_ids(baseline_tasks_raw, candidate_tasks_raw, mutated_task_id)
+    target_id_list = _identify_target_task_ids(
+        baseline_tasks_raw,
+        candidate_tasks_raw,
+        mutated_task_id,
+        explicit_target_ids=explicit_target_ids,
+    )
     target_ids = set(target_id_list)
-    seen_sigs: Set[str] = {s for s in (excluded_signatures or []) if s}
+    excl_list = [s for s in (excluded_signatures or []) if s]
+    seen_sigs: Set[str] = set(excl_list)
 
     base_pin_models = [ScheduleBlock.model_validate(pb) for pb in (baseline_pinned_raw or [])]
     cand_pin_models = [ScheduleBlock.model_validate(pb) for pb in (candidate_pinned_raw or [])]
@@ -332,8 +352,54 @@ def generate_schedule_proposal_options(
         )
         return True
 
+    # Special mode: DIFFICULTY_PARETO produces genuine difficulty-graded orderings (Easy->Hard, Hard->Easy, Bio-Sync)
+    if rearrange_mode == "DIFFICULTY_PARETO" and candidate_tasks_raw:
+        from smartschedule.api.chat.rearrange_intents import apply_task_ordering_transform
+
+        pareto_variants: List[Tuple[str, str, str, str]] = [
+            ("Dễ → Khó (Khởi động tăng dần)", "Dễ → Khó", "Xếp việc nhẹ/dễ làm trước rồi tăng dần lên bài khó.", "DIFFICULTY_ASC"),
+            ("Khó → Dễ (Giải quyết bài nặng trước)", "Khó → Dễ", "Ưu tiên bài khó trước khi còn tỉnh táo rồi tới bài nhẹ.", "DIFFICULTY_DESC"),
+            ("Cân bằng theo nhịp sinh học", "Bio-Sync", "Gỡ chuỗi phụ thuộc để khớp đỉnh năng lượng sinh học.", "UNCHAINED"),
+        ]
+        target_set_local = set(target_id_list)
+        base_pins_unpinned = [pb for pb in base_pin_models if pb.task_id not in target_set_local]
+        for p_title, p_badge, p_desc, p_mode in pareto_variants:
+            if len(options) >= max_options:
+                break
+            if p_mode == "UNCHAINED":
+                variant_raw = []
+                for tr in candidate_tasks_raw:
+                    tc = copy.deepcopy(tr)
+                    if str(tc.get("task_id") or "") in target_set_local:
+                        tc["depends_on"] = [d for d in (tc.get("depends_on") or []) if str(d) not in target_set_local]
+                    variant_raw.append(tc)
+            else:
+                variant_raw, _, _ = apply_task_ordering_transform(
+                    candidate_tasks_raw,
+                    mode=p_mode,
+                    target_ids=target_id_list,
+                )
+            variant_models = [Task.model_validate(t) for t in variant_raw]
+            try:
+                out, _, _ = ScheduleController.solve_adaptive(
+                    profile=candidate_profile,
+                    tasks=variant_models,
+                    algorithm=algorithm,
+                    pinned_blocks=base_pins_unpinned,
+                )
+                enriched = _enrich_schedule_for_option(
+                    candidate_profile,
+                    out.model_copy(deep=True),
+                    enrich_fn=enrich_fn,
+                    raw_tasks=variant_models,
+                    pinned_blocks=base_pins_unpinned,
+                )
+                _try_register_option(enriched, variant_models, p_title, p_badge, p_desc, diff_tag_vi=p_title)
+            except Exception:
+                continue
+
     # Strategy 1: Primary ergonomic / user-requested slot solution
-    if primary_schedule_dict and not excluded_signatures:
+    if primary_schedule_dict and not excl_list and len(options) < max_options:
         _try_register_option(
             primary_schedule_dict,
             cand_task_models,
@@ -354,10 +420,6 @@ def generate_schedule_proposal_options(
     for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
         if len(options) >= max_options:
             break
-
-        mask_events = _parse_signature_masks(list(seen_sigs))
-        prof_try = candidate_profile.model_copy(deep=True)
-        prof_try.fixed_events = list(prof_try.fixed_events) + mask_events
 
         tasks_try: List[Task] = []
         mutated_for_split = False
@@ -392,26 +454,41 @@ def generate_schedule_proposal_options(
             continue
 
         # Use only baseline pins on alternate tries so an explicit clock pin doesn't block all alternatives
-        pins_try = cand_pin_models if (len(options) == 0 and not excluded_signatures) else base_pin_models
-        try:
-            out, _, _ = ScheduleController.solve_adaptive(
-                profile=prof_try,
-                tasks=tasks_try,
-                algorithm=algorithm,
-                pinned_blocks=pins_try,
-            )
-            # Rebuild clean schedule metadata against unmasked candidate_profile while preserving exact chosen blocks!
-            clean_out = out.model_copy(deep=True)
-            enriched = _enrich_schedule_for_option(
-                candidate_profile,
-                clean_out,
-                enrich_fn=enrich_fn,
-                raw_tasks=tasks_try,
-                pinned_blocks=base_pin_models,
-            )
-            _try_register_option(enriched, tasks_try, s_title, s_badge, s_desc, diff_tag_vi=s_diff)
-        except Exception:
-            continue
+        pins_try = cand_pin_models if (len(options) == 0 and not excl_list) else base_pin_models
+        if rearrange_mode:
+            pins_try = [pb for pb in base_pin_models if pb.task_id not in target_ids]
+
+        # Try full seen_sigs mask first; if a multi-task schedule over-constrains the week, fall back to masking only the most recent signature
+        mask_batches = [list(seen_sigs)]
+        if len(seen_sigs) > 1 and (len(target_ids) >= 2 or excl_list):
+            latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
+            mask_batches.append([latest_sig])
+        if len(seen_sigs) >= 1 and s_kind in ("ALTERNATE_1", "SPLIT_PACED", "ALTERNATE_2"):
+            mask_batches.append([])
+
+        for sig_batch in mask_batches:
+            mask_events = _parse_signature_masks(sig_batch) if sig_batch else []
+            prof_try = candidate_profile.model_copy(deep=True)
+            prof_try.fixed_events = list(prof_try.fixed_events) + mask_events
+            try:
+                out, _, _ = ScheduleController.solve_adaptive(
+                    profile=prof_try,
+                    tasks=tasks_try,
+                    algorithm=algorithm,
+                    pinned_blocks=pins_try,
+                )
+                clean_out = out.model_copy(deep=True)
+                enriched = _enrich_schedule_for_option(
+                    candidate_profile,
+                    clean_out,
+                    enrich_fn=enrich_fn,
+                    raw_tasks=tasks_try,
+                    pinned_blocks=pins_try,
+                )
+                if _try_register_option(enriched, tasks_try, s_title, s_badge, s_desc, diff_tag_vi=s_diff):
+                    break
+            except Exception:
+                continue
 
     return options
 
@@ -556,13 +633,43 @@ def intercept_chat_turn_for_options(
     )
     baseline_blocks = list(baseline_sched.get("blocks") or []) if isinstance(baseline_sched, dict) else []
 
+    pend_bundle = payload.get("pending_proposal_bundle") if isinstance(payload.get("pending_proposal_bundle"), dict) else None
+    hydrated_from_pending = False
+    pend_excl_sigs: List[str] = []
+
     inner_payload = dict(payload)
     inner_payload["auto_save"] = False
+    if (
+        pend_bundle
+        and isinstance(pend_bundle.get("candidate_tasks"), list)
+        and pend_bundle.get("candidate_tasks")
+        and not payload.get("attachments")
+    ):
+        hydrated_from_pending = True
+        inner_payload["tasks"] = copy.deepcopy(pend_bundle["candidate_tasks"])
+        if isinstance(pend_bundle.get("candidate_commitments"), dict):
+            inner_payload["commitments"] = copy.deepcopy(pend_bundle["candidate_commitments"])
+        if isinstance(pend_bundle.get("candidate_pinned_blocks"), list):
+            inner_payload["pinned_blocks"] = copy.deepcopy(pend_bundle["candidate_pinned_blocks"])
+        if isinstance(pend_bundle.get("target_task_ids"), list) and pend_bundle.get("target_task_ids"):
+            inner_payload["target_task_ids_hint"] = list(pend_bundle["target_task_ids"])
+        pend_excl_sigs = [str(s) for s in (pend_bundle.get("shown_signatures") or []) if s]
+
+        # Preserve true pre-proposal baseline while user hasn't clicked Accept yet
+        if isinstance(pend_bundle.get("baseline_commitments"), dict):
+            baseline_comm = copy.deepcopy(pend_bundle["baseline_commitments"])
+        if isinstance(pend_bundle.get("baseline_tasks"), list):
+            baseline_tasks = copy.deepcopy(pend_bundle["baseline_tasks"])
+        if isinstance(pend_bundle.get("baseline_pinned_blocks"), list):
+            baseline_pinned = copy.deepcopy(pend_bundle["baseline_pinned_blocks"])
+        if isinstance(pend_bundle.get("baseline_blocks"), list):
+            baseline_blocks = copy.deepcopy(pend_bundle["baseline_blocks"])
+
     res = run_inner_turn(inner_payload)
 
     status = str(res.get("status") or "")
     intent = str(res.get("intent") or "")
-    cand_tasks = res.get("updated_tasks") if isinstance(res.get("updated_tasks"), list) else baseline_tasks
+    cand_tasks = res.get("updated_tasks") if isinstance(res.get("updated_tasks"), list) else (inner_payload.get("tasks") if hydrated_from_pending else baseline_tasks)
     cand_comm = res.get("updated_commitments") if isinstance(res.get("updated_commitments"), dict) else baseline_comm
     cand_pinned = (
         res.get("updated_pinned_blocks") if isinstance(res.get("updated_pinned_blocks"), list) else baseline_pinned
@@ -594,11 +701,25 @@ def intercept_chat_turn_for_options(
                 }
             )
             save_workspace_state(next_state, workspace_id=ws_id)
+        if hydrated_from_pending and status != "APPLIED":
+            res["updated_commitments"] = baseline_comm
+            res["updated_tasks"] = baseline_tasks
+            res["updated_pinned_blocks"] = baseline_pinned
         return res
 
     # Build 1-3 distinct schedule options without mutating live workspace!
     cand_profile = CommitmentsProfile.model_validate(cand_comm)
     algo = str(payload.get("algorithm") or "SCORED_GREEDY")
+    rearrange_mode = str(res.get("rearrange_mode") or "")
+    explicit_tids = [
+        str(x)
+        for x in (res.get("target_task_ids") or res.get("created_task_ids") or [])
+        if x
+    ]
+    if not explicit_tids and res.get("mutated_task_id"):
+        explicit_tids = [str(res["mutated_task_id"])]
+
+    excl_for_gen = list(pend_excl_sigs) if (rearrange_mode == "ALTERNATIVE_SLOTS" and pend_excl_sigs) else []
     options = generate_schedule_proposal_options(
         candidate_profile=cand_profile,
         baseline_tasks_raw=baseline_tasks,
@@ -607,8 +728,10 @@ def intercept_chat_turn_for_options(
         candidate_pinned_raw=cand_pinned,
         baseline_blocks_raw=baseline_blocks,
         mutated_task_id=res.get("mutated_task_id"),
+        explicit_target_ids=explicit_tids or None,
+        rearrange_mode=rearrange_mode,
         primary_schedule_dict=res.get("schedule") if isinstance(res.get("schedule"), dict) else None,
-        excluded_signatures=[],
+        excluded_signatures=excl_for_gen,
         algorithm=algo,
         max_options=3,
         enrich_fn=enrich_fn,
@@ -625,7 +748,16 @@ def intercept_chat_turn_for_options(
         candidate_profile=cand_profile,
     )
     opt_count = len(options)
-    proposal_reply = f"Đã chuẩn bị {opt_count} phương án xếp lịch phù hợp."
+    if rearrange_mode == "DIFFICULTY_PARETO":
+        proposal_reply = f"Đã chuẩn bị {opt_count} phương án sắp xếp theo độ khó cho bạn lựa chọn."
+    elif rearrange_mode == "DIFFICULTY_ASC":
+        proposal_reply = f"Đã sắp xếp từ dễ đến khó với {opt_count} phương án khung giờ."
+    elif rearrange_mode == "DIFFICULTY_DESC":
+        proposal_reply = f"Đã sắp xếp từ khó đến dễ với {opt_count} phương án khung giờ."
+    elif rearrange_mode == "ALTERNATIVE_SLOTS":
+        proposal_reply = f"Đây là {opt_count} phương án sắp xếp khác cho bạn lựa chọn."
+    else:
+        proposal_reply = f"Đã chuẩn bị {opt_count} phương án xếp lịch phù hợp."
 
     proposal_bundle = {
         "bundle_id": f"PROP_{uuid.uuid4().hex[:8].upper()}",
@@ -640,11 +772,20 @@ def intercept_chat_turn_for_options(
         "candidate_tasks": cand_tasks,
         "candidate_pinned_blocks": cand_pinned,
         "mutated_task_id": res.get("mutated_task_id"),
+        "target_task_ids": options[0].get("target_task_ids") or explicit_tids,
         "workbench_tray_cells": seed_tray,
         "algorithm": algo,
     }
 
-    if smart_triage:
+    force_propose = (
+        bool(payload.get("attachments"))
+        or len(explicit_tids) >= 2
+        or added_task_count >= 2
+        or intent == "REARRANGE_TASKS"
+        or hydrated_from_pending
+    )
+
+    if smart_triage and not force_propose:
         can_auto, gate_metrics = compute_proposal_perturbation_gate(options, baseline_blocks)
         if can_auto:
             top_opt = options[0]
@@ -692,6 +833,8 @@ def intercept_chat_turn_for_options(
             "reply_vi": proposal_reply,
             "original_ai_reply_vi": res.get("reply_vi") or "",
             "proposal_bundle": proposal_bundle,
+            "hydrated_from_pending_proposal": hydrated_from_pending,
+            "supersedes_pending_proposal": hydrated_from_pending,
             # Keep live workspace untouched until user clicks Accept!
             "updated_commitments": baseline_comm,
             "updated_tasks": baseline_tasks,

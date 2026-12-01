@@ -135,6 +135,12 @@ function _renderEdgeCaseCard(edgeCase, msgId = "") {
 function _renderProposalBundle(msg) {
   const bundle = msg.proposalBundle;
   if (!bundle) return "";
+  if (bundle.status === "SUPERSEDED") {
+    return `
+      <div class="chat-meta-card" style="margin-top:8px;opacity:0.75;">
+        🔄 Đã thay thế bằng bộ phương án mới bên dưới theo yêu cầu của bạn.
+      </div>`;
+  }
   if (bundle.status === "ACCEPTED") {
     return `
       <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
