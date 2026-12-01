@@ -6,7 +6,7 @@
  */
 
 import { findChatMessageById, state } from "./state.js";
-import { CATEGORY_LABELS, WINDOW_LABELS, computeBufferPreview, esc } from "./utils.js";
+import { CATEGORY_LABELS, WINDOW_LABELS, computeBufferPreview, esc, renderAttachmentBoxHtml } from "./utils.js";
 
 function _renderThinkingStage(thinkingSummary) {
   if (!state.developerMode || !thinkingSummary) return "";
@@ -194,9 +194,18 @@ function _renderProposalBundle(msg) {
 
 function _renderMessageBubble(msg) {
   if (msg.role === "user") {
+    const userAtts = Array.isArray(msg.attachments) ? msg.attachments : [];
+    const attsHtml = userAtts.length
+      ? `<div class="chat-user-attachments">${userAtts
+          .map((att) => renderAttachmentBoxHtml(att, { compact: true }))
+          .join("")}</div>`
+      : "";
+    const textTrim = String(msg.text || "").trim();
+    const bubbleHtml = textTrim ? `<div class="chat-bubble user">${esc(textTrim)}</div>` : "";
     return `
       <div class="chat-msg chat-msg-user">
-        <div class="chat-bubble user">${esc(msg.text)}</div>
+        ${attsHtml}
+        ${bubbleHtml}
       </div>`;
   }
 
@@ -237,15 +246,29 @@ function _renderMessageBubble(msg) {
   const metaParts = [];
   if (msg.attachmentDigest?.filename) {
     const msCount = Array.isArray(msg.attachmentDigest.milestones) ? msg.attachmentDigest.milestones.length : 0;
+    const dgFiles = Array.isArray(msg.attachmentDigest.filenames) && msg.attachmentDigest.filenames.length
+      ? msg.attachmentDigest.filenames
+      : [msg.attachmentDigest.filename];
     metaParts.push(
-      `<div class="chat-meta-card">📄 <strong>Đề bài đính kèm:</strong> ${esc(msg.attachmentDigest.filename)} (${msCount} phần · gợi ý ~<strong>${esc(msg.attachmentDigest.suggested_total_min || 0)}p</strong>)</div>`
+      `<div class="chat-meta-card">
+         <div class="att-file-tray" style="margin-bottom:6px;">
+           ${dgFiles.map((fn) => renderAttachmentBoxHtml({ filename: fn }, { compact: true })).join("")}
+         </div>
+         <div><strong>Đề bài đính kèm:</strong> ${msCount} phần · gợi ý ~<strong>${esc(msg.attachmentDigest.suggested_total_min || 0)}p</strong></div>
+       </div>`
     );
   }
   if (msg.attachmentPlan?.ok && Array.isArray(msg.attachmentPlan.subtasks) && msg.attachmentPlan.subtasks.length) {
     const plan = msg.attachmentPlan;
+    const planFiles = Array.isArray(plan.filenames) && plan.filenames.length ? plan.filenames : [plan.filename];
     if (plan.committed) {
       metaParts.push(
-        `<div class="chat-meta-card" style="background:var(--p-ok-bg);border-color:rgba(46,111,64,.35);">✅ Đã xếp <strong>${plan.committedCount || plan.subtasks.length} bước</strong> từ tệp <strong>${esc(plan.filename)}</strong> vào lịch trình!</div>`
+        `<div class="chat-meta-card" style="background:var(--p-ok-bg);border-color:rgba(46,111,64,.35);">
+           <div class="att-file-tray" style="margin-bottom:6px;">
+             ${planFiles.map((fn) => renderAttachmentBoxHtml({ filename: fn }, { compact: true })).join("")}
+           </div>
+           <div>✅ Đã xếp <strong>${plan.committedCount || plan.subtasks.length} bước</strong> từ ${planFiles.length > 1 ? `${planFiles.length} tệp` : `tệp <strong>${esc(plan.filename)}</strong>`} vào lịch trình!</div>
+         </div>`
       );
     } else {
       const stepRows = plan.subtasks
@@ -266,9 +289,10 @@ function _renderMessageBubble(msg) {
       metaParts.push(`
         <div class="doc-plan-card" data-doc-plan-wrap="${esc(msg.id)}">
           <div class="doc-plan-head">
-            <strong>📋 Checklist các bước từ ${esc(plan.filename)}</strong>
+            <strong>📋 Checklist các bước (${planFiles.length > 1 ? `${planFiles.length} tệp` : esc(plan.filename)})</strong>
             <span style="font-size:11px;color:var(--p-muted);">${plan.engine === "gemini" ? "✨ AI phân tích" : "⚙️ Tự động cục bộ"}</span>
           </div>
+          <div class="att-file-tray">${planFiles.map((fn) => renderAttachmentBoxHtml({ filename: fn }, { compact: true })).join("")}</div>
           <div class="doc-plan-list">${stepRows}</div>
           <div class="doc-plan-footer">
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;">
@@ -459,14 +483,17 @@ function _renderChatSurface(container, { compact = false, channel = "main" } = {
        </div>`
     : "";
 
-  const pendingAttachBadges = ch.pendingAttachments
-    .map(
-      (att, idx) => `<div class="chat-mode-pill">
-         <span>📎 <strong>${esc(att.filename)}</strong></span>
-         <button type="button" data-remove-attachment="${idx}" aria-label="Bỏ tệp">✕</button>
-       </div>`
-    )
-    .join("");
+  const pendingAttachBoxes = ch.pendingAttachments.length
+    ? `<div class="att-file-tray">${ch.pendingAttachments
+        .map((att, idx) =>
+          renderAttachmentBoxHtml(att, {
+            removeAttr: "data-remove-attachment",
+            removeVal: idx,
+            compact,
+          })
+        )
+        .join("")}</div>`
+    : "";
 
   const prevInput = container.querySelector("[data-chat-input]");
   const preservedDraft = prevInput ? prevInput.value : "";
@@ -494,10 +521,11 @@ function _renderChatSurface(container, { compact = false, channel = "main" } = {
         ${streamHtml}
       </div>
       <div class="chat-composer-wrap" data-chat-dropzone>
-        ${activeModeBadge || pendingBadge || pendingAttachBadges ? `<div class="chat-status-pills">${activeModeBadge}${pendingBadge}${pendingAttachBadges}</div>` : ""}
+        ${pendingAttachBoxes}
+        ${activeModeBadge || pendingBadge ? `<div class="chat-status-pills">${activeModeBadge}${pendingBadge}</div>` : ""}
         <form class="chat-composer-form" data-chat-form>
-          <input type="file" data-chat-file-input accept=".ics,.txt,.md,.pdf" hidden />
-          <button type="button" class="btn btn-ghost btn-icon chat-attach-btn" data-chat-attach-trigger title="Đính kèm lịch .ics hoặc đề bài (.pdf, .md, .txt)" aria-label="Đính kèm tệp" ${state.chatBusy ? "disabled" : ""}>📎</button>
+          <input type="file" data-chat-file-input accept=".ics,.txt,.md,.pdf" multiple hidden />
+          <button type="button" class="btn btn-ghost btn-icon chat-attach-btn" data-chat-attach-trigger title="Đính kèm lịch .ics hoặc nhiều đề bài (.pdf, .md, .txt)" aria-label="Đính kèm tệp" ${state.chatBusy ? "disabled" : ""}>📎</button>
           <textarea class="chat-input"
                     data-chat-input
                     rows="${compact ? 2 : 1}"
@@ -541,28 +569,41 @@ function _wireChatContainer(container, callbacks, channel = "main") {
   const attachBtn = container.querySelector("[data-chat-attach-trigger]");
   const dropZone = container.querySelector("[data-chat-dropzone]");
 
-  const handleFilesSelected = (files) => {
-    const file = files?.[0];
-    if (!file) return;
-    const lowerName = String(file.name || "").toLowerCase();
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = String(reader.result || "");
-      if (lowerName.endsWith(".ics")) {
-        callbacks.onImportIcsFile?.(file.name, content, channel);
+  const _readFilePayload = (file) =>
+    new Promise((resolve) => {
+      const lowerName = String(file?.name || "").toLowerCase();
+      const reader = new FileReader();
+      reader.onload = () => resolve({ file, lowerName, content: String(reader.result || "") });
+      reader.onerror = () => resolve(null);
+      if (lowerName.endsWith(".pdf")) {
+        reader.readAsDataURL(file);
       } else {
-        const curAtts = _getChannelSlice(channel).pendingAttachments;
-        ch.setPendingAttachments([
-          ...curAtts.filter((a) => a.filename !== file.name),
-          { filename: file.name, content },
-        ]);
-        renderChatWorkspaces(callbacks);
+        reader.readAsText(file);
       }
-    };
-    if (lowerName.endsWith(".pdf")) {
-      reader.readAsDataURL(file);
-    } else {
-      reader.readAsText(file);
+    });
+
+  const handleFilesSelected = async (files) => {
+    const fileList = Array.from(files || []).filter(Boolean);
+    if (!fileList.length) return;
+    const loaded = (await Promise.all(fileList.map(_readFilePayload))).filter(Boolean);
+    const nonIcs = [];
+    for (const item of loaded) {
+      if (item.lowerName.endsWith(".ics")) {
+        callbacks.onImportIcsFile?.(item.file.name, item.content, channel);
+      } else {
+        nonIcs.push({ filename: item.file.name, content: item.content });
+      }
+    }
+    if (nonIcs.length) {
+      const curAtts = _getChannelSlice(channel).pendingAttachments;
+      const merged = [...curAtts];
+      for (const att of nonIcs) {
+        const existIdx = merged.findIndex((a) => a.filename === att.filename);
+        if (existIdx >= 0) merged[existIdx] = att;
+        else merged.push(att);
+      }
+      ch.setPendingAttachments(merged);
+      renderChatWorkspaces(callbacks);
     }
   };
 
@@ -606,12 +647,12 @@ function _wireChatContainer(container, callbacks, channel = "main") {
   formEl?.addEventListener("submit", (e) => {
     e.preventDefault();
     const curSlice = _getChannelSlice(channel);
-    const val = inputEl?.value.trim();
+    const val = inputEl?.value.trim() || "";
     const atts = [...curSlice.pendingAttachments];
     if ((!val && atts.length === 0) || state.chatBusy) return;
     if (inputEl) inputEl.value = "";
     ch.setPendingAttachments([]);
-    callbacks.onSendChatPrompt(val || `Phân tích tệp đính kèm ${atts[0]?.filename || ""}`, curSlice.modeHint, atts, channel);
+    callbacks.onSendChatPrompt(val, curSlice.modeHint, atts, channel);
   });
 
   inputEl?.addEventListener("input", () => {

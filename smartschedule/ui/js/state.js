@@ -147,6 +147,14 @@ export function serializeChatMessages(messages, maxCount = 30) {
     id: m.id,
     role: m.role,
     text: m.text || "",
+    attachments: Array.isArray(m.attachments)
+      ? m.attachments
+          .filter((a) => a && (a.filename || a.name))
+          .map((a) => ({
+            filename: String(a.filename || a.name),
+            file_type: String(a.file_type || ""),
+          }))
+      : [],
     quickChips: Array.isArray(m.quickChips) ? m.quickChips : [],
     postActions: Array.isArray(m.postActions) ? m.postActions : [],
     edgeCase: m.edgeCase || null,

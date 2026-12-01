@@ -416,3 +416,56 @@ export function dateAndTimeToDeadlineDay(dateStr, weekStartIso) {
   }
   return WEEKDAYS_EN[((diffDays % 7) + 7) % 7];
 }
+
+export function truncateMiddleFilename(filename, maxLen = 24, headLen = 9, tailLen = 9) {
+  const full = String(filename || "attachment").trim() || "attachment";
+  if (full.length <= maxLen) return full;
+  const effHead = Math.max(3, Number(headLen) || 9);
+  const effTail = Math.max(4, Number(tailLen) || 9);
+  if (full.length <= effHead + effTail + 1) return full;
+  return `${full.slice(0, effHead)}…${full.slice(-effTail)}`;
+}
+
+export function getAttachmentTypeMeta(filename) {
+  const lower = String(filename || "").trim().toLowerCase();
+  if (lower.endsWith(".pdf")) {
+    return { ext: "PDF", cls: "att-type-pdf", label: "Tài liệu PDF", glyph: "📕" };
+  }
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    return { ext: "MD", cls: "att-type-md", label: "Markdown", glyph: "📘" };
+  }
+  if (lower.endsWith(".txt")) {
+    return { ext: "TXT", cls: "att-type-txt", label: "Văn bản TXT", glyph: "📝" };
+  }
+  if (lower.endsWith(".ics")) {
+    return { ext: "ICS", cls: "att-type-ics", label: "Lịch ICS", glyph: "📅" };
+  }
+  return { ext: "FILE", cls: "att-type-file", label: "Tệp đính kèm", glyph: "📎" };
+}
+
+export function renderAttachmentBoxHtml(
+  att,
+  { removeAttr = "", removeVal = "", subtitle = "", compact = false } = {}
+) {
+  const fullName = String(
+    typeof att === "string" ? att : att?.filename || att?.name || "attachment"
+  ).trim() || "attachment";
+  const meta = getAttachmentTypeMeta(fullName);
+  const shortName = truncateMiddleFilename(fullName, compact ? 20 : 24, compact ? 7 : 9, compact ? 8 : 9);
+  const subText = subtitle || (typeof att === "object" && (att?.step_title || att?.doc_title)) || meta.label;
+  const removeBtn = removeAttr
+    ? `<button type="button" class="att-file-remove" ${removeAttr}="${esc(String(removeVal))}" aria-label="Bỏ tệp ${esc(fullName)}">✕</button>`
+    : "";
+
+  return `
+    <div class="att-file-card${compact ? " is-compact" : ""}" title="${esc(fullName)}">
+      <div class="att-file-badge ${meta.cls}" aria-hidden="true">
+        <span class="att-file-badge-ext">${esc(meta.ext)}</span>
+      </div>
+      <div class="att-file-info">
+        <span class="att-file-name">${esc(shortName)}</span>
+        <span class="att-file-sub">${esc(subText)}</span>
+      </div>
+      ${removeBtn}
+    </div>`;
+}

@@ -147,6 +147,16 @@
 }
 .chat-msg-user {
   justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.chat-user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: min(740px, 92%);
 }
 .chat-avatar {
   width: 30px;

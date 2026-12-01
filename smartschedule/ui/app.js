@@ -51,6 +51,7 @@ import {
   fmtDDMM,
   fmtISODate,
   formatLocalIsoWithOffset,
+  getAttachmentTypeMeta,
   getCurrentRealWeekAnchors,
   getVerdictBadge,
   humanizeWeekdaysVi,
@@ -388,7 +389,8 @@ function _isChatUndoPrompt(cleanPrompt) {
 
 async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [], channel = "main") {
   const cleanPrompt = String(promptText || "").trim();
-  if (!cleanPrompt || state.chatBusy) return;
+  const safeAtts = Array.isArray(attachments) ? attachments : [];
+  if ((!cleanPrompt && safeAtts.length === 0) || state.chatBusy) return;
   harvestUnconfirmedPastBlocks();
 
   const isCopilot = channel === "copilot";
@@ -396,7 +398,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
   const activeDraft = isCopilot ? state.copilotPendingDraft : state.pendingChatDraft;
   const activeMode = modeHint || (isCopilot ? state.copilotModeHint : state.chatModeHint) || "AUTO";
 
-  if ((!attachments || attachments.length === 0) && _isChatUndoPrompt(cleanPrompt)) {
+  if (safeAtts.length === 0 && _isChatUndoPrompt(cleanPrompt)) {
     targetStream.push({
       id: `u_${Date.now()}`,
       role: "user",
@@ -423,14 +425,16 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     return;
   }
 
-  const userDisplay = attachments?.length
-    ? `${cleanPrompt} [📎 ${attachments.map((a) => a.filename).join(", ")}]`
-    : cleanPrompt;
+  const userAttMeta = safeAtts.map((a) => ({
+    filename: String(a?.filename || a?.name || "attachment"),
+    file_type: getAttachmentTypeMeta(a?.filename || a?.name).ext,
+  }));
 
   targetStream.push({
     id: `u_${Date.now()}`,
     role: "user",
-    text: userDisplay,
+    text: cleanPrompt,
+    attachments: userAttMeta,
   });
   state.chatBusy = true;
   renderAll();
@@ -446,8 +450,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     const savedProvider = localStorage.getItem("smartschedule_ai_provider") || state.chatBrainStatus?.provider || "gemini";
     const savedGeminiKey = localStorage.getItem("smartschedule_gemini_key") || "";
     const savedDeepseekKey = localStorage.getItem("smartschedule_deepseek_key") || "";
+    const apiPrompt = cleanPrompt || `Phân tích tệp đính kèm ${safeAtts[0]?.filename || ""}`.trim();
     const res = await api.chatTurn({
-      prompt: cleanPrompt,
+      prompt: apiPrompt,
       mode_hint: activeMode,
       pending_draft: activeDraft,
       commitments: state.commitments,
