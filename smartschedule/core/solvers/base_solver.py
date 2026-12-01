@@ -46,10 +46,12 @@ from smartschedule.core.utils import (
     SLOTS_PER_DAY,
     SLOTS_PER_WEEK,
     day_time_to_slot,
+    is_slot_span_in_avoided_windows,
     is_slot_span_on_avoided_days,
     iso_to_slot,
     minutes_to_slots,
     resolve_avoid_day_rules,
+    resolve_avoid_window_mask,
     round_up_to_15,
     slot_to_day_time,
     slot_to_iso,
@@ -738,6 +740,15 @@ class BaseScheduler(ABC):
                 ]
             else:
                 candidates = raw_candidates
+            aw_mask = resolve_avoid_window_mask(getattr(task, "avoid_windows", None))
+            if aw_mask and candidates:
+                win_filtered = [
+                    s
+                    for s in candidates
+                    if not is_slot_span_in_avoided_windows(s, ch.duration_slots, aw_mask)
+                ]
+                if win_filtered:
+                    candidates = win_filtered
             if not candidates:
                 if raw_candidates and (excl_weekdays or excl_exact):
                     failed_reason = (

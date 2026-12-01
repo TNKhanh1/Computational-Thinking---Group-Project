@@ -354,6 +354,18 @@ class Task(BaseModel):
         default_factory=list,
         description="Day labels to exclude, e.g. ['Thursday'] or ['Next Thursday']",
     )
+    max_days_span: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=14,
+        description="Optional max calendar-day span across which chunks may spread (e.g. 3 for 'trong 3 ngày')",
+    )
+    target_chunk_count: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=14,
+        description="Optional target session count when user specifies per-day quota or 'chia thành K buổi'",
+    )
     cognitive_load: Optional[int] = Field(default=None, description="Optional 1..3 load (ignored by pure V0 EDF/LST)")
     buffer_multiplier: float = Field(
         default=1.0,

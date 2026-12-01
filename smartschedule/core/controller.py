@@ -5,6 +5,7 @@ Local Repair (M4), Estimate Buffer (Feature 001 + Presentation2 COGNITIVE_LOAD),
 """
 
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
@@ -125,6 +126,7 @@ class ScheduleController:
                 continue
             if (
                 t.work_rhythm is None
+                and getattr(t, "target_chunk_count", None) is None
                 and "max_chunk_min" not in t.model_fields_set
             ):
                 upd: Dict[str, Any] = {
@@ -319,6 +321,43 @@ class ScheduleController:
             or abs(float(t.alpha_heavy) - ALPHA_HEAVY_DEFAULT) > 1e-6
         )
 
+    @staticmethod
+    def _normalize_post_buffer_chunking(t: Task) -> Task:
+        """
+        Keep chunk bounds legal & ergonomic AFTER buffer expansion:
+          - If `target_chunk_count >= 2` and `is_splittable`: calibrate `min_chunk_min`/`max_chunk_min`
+            so `split_task_into_chunks()` emits `target_chunk_count` balanced sessions.
+          - If user did not lock `is_splittable` and post-buffer duration exceeds 180m
+            (L2 streak hard cap), enable `is_splittable=True` with 45-90m chunks.
+        """
+        planned_min = t.get_planned_duration_min()
+        t_cur = t
+        if (
+            "is_splittable" not in t_cur.model_fields_set
+            and t_cur.work_rhythm is None
+            and planned_min > 180
+        ):
+            upd_auto: Dict[str, Any] = {
+                "is_splittable": True,
+                "min_chunk_min": 45,
+                "max_chunk_min": 90,
+            }
+            t_cur = t_cur.model_copy(update=upd_auto, deep=True)
+            t_cur.model_fields_set.update(upd_auto.keys())
+
+        k_target = getattr(t_cur, "target_chunk_count", None)
+        if k_target and int(k_target) >= 2 and t_cur.is_splittable and planned_min >= 30:
+            k = min(int(k_target), max(2, planned_min // 15))
+            total_slots = max(2, (planned_min + 14) // 15)
+            ideal_hi_slots = max(1, math.ceil(total_slots / float(k)))
+            ideal_lo_slots = max(1, total_slots // k)
+            new_max = max(15, min(180, ideal_hi_slots * 15))
+            new_min = max(15, min(new_max, ideal_lo_slots * 15))
+            upd_k = {"min_chunk_min": new_min, "max_chunk_min": new_max}
+            t_cur = t_cur.model_copy(update=upd_k, deep=True)
+            t_cur.model_fields_set.update(upd_k.keys())
+        return t_cur
+
     @classmethod
     def apply_estimate_buffer(cls, profile: CommitmentsProfile, tasks: List[Task]) -> List[Task]:
         """
@@ -334,51 +373,49 @@ class ScheduleController:
             out_tasks: List[Task] = []
             for t in tasks:
                 if str(getattr(t, "buffer_mode", "HABIT")).strip().upper() == "NONE":
-                    out_tasks.append(t.model_copy(update={"buffer_mode": "NONE", "buffer_multiplier": 1.0}, deep=True))
+                    t_b = t.model_copy(update={"buffer_mode": "NONE", "buffer_multiplier": 1.0}, deep=True)
                 elif cls._has_custom_task_cognitive_buffer(t, profile):
-                    t_pres = t.model_copy(
+                    t_b = t.model_copy(
                         update={
                             "buffer_mode": "COGNITIVE_LOAD",
                             "buffer_multiplier": multiplier_for_load(t.cognitive_load, t.alpha_light, t.alpha_heavy),
                         },
                         deep=True,
                     )
-                    t_pres.model_fields_set.update({"buffer_mode", "alpha_light", "alpha_heavy", "buffer_multiplier"})
-                    out_tasks.append(t_pres)
+                    t_b.model_fields_set.update({"buffer_mode", "alpha_light", "alpha_heavy", "buffer_multiplier"})
                 else:
-                    out_tasks.append(
-                        t.model_copy(
-                            update={
-                                "buffer_mode": "COGNITIVE_LOAD",
-                                "alpha_light": a_light,
-                                "alpha_heavy": a_heavy,
-                                "buffer_multiplier": multiplier_for_load(t.cognitive_load, a_light, a_heavy),
-                            },
-                            deep=True,
-                        )
+                    t_b = t.model_copy(
+                        update={
+                            "buffer_mode": "COGNITIVE_LOAD",
+                            "alpha_light": a_light,
+                            "alpha_heavy": a_heavy,
+                            "buffer_multiplier": multiplier_for_load(t.cognitive_load, a_light, a_heavy),
+                        },
+                        deep=True,
                     )
+                out_tasks.append(cls._normalize_post_buffer_chunking(t_b))
             return out_tasks
 
         habit = getattr(profile, "estimate_habit", None)
         out_tasks = []
         for t in tasks:
             if str(getattr(t, "buffer_mode", "HABIT")).strip().upper() == "NONE":
-                out_tasks.append(t.model_copy(update={"buffer_mode": "NONE", "buffer_multiplier": 1.0}, deep=True))
+                t_b = t.model_copy(update={"buffer_mode": "NONE", "buffer_multiplier": 1.0}, deep=True)
             elif cls._has_custom_task_cognitive_buffer(t, profile):
-                t_pres = t.model_copy(
+                t_b = t.model_copy(
                     update={
                         "buffer_mode": "COGNITIVE_LOAD",
                         "buffer_multiplier": multiplier_for_load(t.cognitive_load, t.alpha_light, t.alpha_heavy),
                     },
                     deep=True,
                 )
-                t_pres.model_fields_set.update({"buffer_mode", "alpha_light", "alpha_heavy", "buffer_multiplier"})
-                out_tasks.append(t_pres)
+                t_b.model_fields_set.update({"buffer_mode", "alpha_light", "alpha_heavy", "buffer_multiplier"})
             elif habit:
                 multiplier = multiplier_for_habit(habit)
-                out_tasks.append(t.model_copy(update={"buffer_mode": "HABIT", "buffer_multiplier": multiplier}, deep=True))
+                t_b = t.model_copy(update={"buffer_mode": "HABIT", "buffer_multiplier": multiplier}, deep=True)
             else:
-                out_tasks.append(t)
+                t_b = t
+            out_tasks.append(cls._normalize_post_buffer_chunking(t_b))
         return out_tasks
 
     @classmethod

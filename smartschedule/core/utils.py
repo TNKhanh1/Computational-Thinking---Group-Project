@@ -126,6 +126,44 @@ def is_slot_span_on_avoided_days(
     return False
 
 
+WINDOW_SLOT_BOUNDS = {
+    "MORNING": (24, 48),    # 06:00 - 12:00
+    "AFTERNOON": (48, 72),  # 12:00 - 18:00
+    "EVENING": (72, 96),    # 18:00 - 24:00
+}
+
+
+def resolve_avoid_window_mask(avoid_windows: Optional[Sequence[str]]) -> Optional[Tuple[bool, ...]]:
+    """Build a 96-slot intra-day forbidden mask from `avoid_windows` (`MORNING`/`AFTERNOON`/`EVENING`), or None."""
+    if not avoid_windows:
+        return None
+    mask = [False] * SLOTS_PER_DAY
+    has_any = False
+    for raw in avoid_windows:
+        key = str(raw or "").strip().upper()
+        bounds = WINDOW_SLOT_BOUNDS.get(key)
+        if bounds is None:
+            continue
+        has_any = True
+        for s in range(bounds[0], bounds[1]):
+            mask[s] = True
+    return tuple(mask) if has_any else None
+
+
+def is_slot_span_in_avoided_windows(
+    start_slot: int,
+    duration_slots: int,
+    avoid_mask: Optional[Sequence[bool]],
+) -> bool:
+    """Return True if any slot in `[start_slot, start_slot + duration_slots)` hits an avoided intra-day window."""
+    if not avoid_mask:
+        return False
+    for s in range(int(start_slot), int(start_slot) + max(1, int(duration_slots))):
+        if avoid_mask[s % SLOTS_PER_DAY]:
+            return True
+    return False
+
+
 def parse_time_to_slot_offset(time_str: str, is_end_or_deadline: bool = False) -> int:
     """
     Convert 'HH:MM' string into a slot offset within a day (0..96).

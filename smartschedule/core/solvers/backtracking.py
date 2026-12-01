@@ -61,6 +61,8 @@ def _top_k_single_candidates(
     for s in range(earliest, max_st + 1):
         if not ctx.is_free_base[s] or state.slot_owner[s]:
             continue
+        if not ctx.is_span_allowed_for_task(tid, s, s + dur):
+            continue
         if not state.is_span_available(s, s + dur):
             continue
         flags, cost = score_candidate_unit(state, task, chunk, s, strategy_mode="ERGONOMIC")

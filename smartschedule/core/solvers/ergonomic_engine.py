@@ -54,9 +54,11 @@ from smartschedule.core.models import (
 from smartschedule.core.utils import (
     MINUTES_PER_SLOT,
     SLOTS_PER_DAY,
+    is_slot_span_in_avoided_windows,
     is_slot_span_on_avoided_days,
     parse_time_to_slot_offset,
     resolve_avoid_day_rules,
+    resolve_avoid_window_mask,
 )
 
 
@@ -341,6 +343,8 @@ class ErgonomicContext:
     pacing_style: str = ""
     recovery_style: str = ""
     task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = field(default_factory=dict)
+    task_avoid_tod_mask: Dict[str, Tuple[bool, ...]] = field(default_factory=dict)
+    task_max_days_span: Dict[str, int] = field(default_factory=dict)
     # Whether grid has free Peak (>=2 energy) span per chunk length (for CRIT check accuracy)
     has_non_low_energy_span_cache: Dict[int, bool] = field(default_factory=dict)
 
@@ -490,6 +494,8 @@ class ErgonomicContext:
         task_is_habit: Dict[str, bool] = {}
         task_is_deadline: Dict[str, bool] = {}
         task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = {}
+        task_avoid_tod_mask: Dict[str, Tuple[bool, ...]] = {}
+        task_max_days_span: Dict[str, int] = {}
         preds_map: Dict[str, List[str]] = {}
         succs_map: Dict[str, List[str]] = {}
 
@@ -526,6 +532,24 @@ class ErgonomicContext:
                 ew, ee = resolve_avoid_day_rules(ad_list)
                 if ew or ee:
                     task_avoid_day_rules[tid] = (ew, ee)
+            if getattr(t, "max_days_span", None):
+                task_max_days_span[tid] = int(t.max_days_span)
+            aw_mask = resolve_avoid_window_mask(getattr(t, "avoid_windows", None))
+            if aw_mask is not None:
+                win_start = raw_earliest[tid]
+                win_end = min(H, dl if dl is not None else H)
+                surviving = 0
+                day_rules = task_avoid_day_rules.get(tid)
+                for s_chk in range(win_start, win_end):
+                    if not is_free_base[s_chk] or aw_mask[s_chk % SLOTS_PER_DAY]:
+                        continue
+                    if day_rules:
+                        d_chk = s_chk // SLOTS_PER_DAY
+                        if d_chk in day_rules[1] or (d_chk % 7) in day_rules[0]:
+                            continue
+                    surviving += 1
+                if surviving >= p_slots:
+                    task_avoid_tod_mask[tid] = aw_mask
 
             def_chunks = solver_split_fn(t, original_order=idx, week_start_iso=week_start_iso)
             default_chunks_by_task[tid] = def_chunks
@@ -670,15 +694,20 @@ class ErgonomicContext:
             pacing_style=pacing_style,
             recovery_style=recovery_style,
             task_avoid_day_rules=task_avoid_day_rules,
+            task_avoid_tod_mask=task_avoid_tod_mask,
+            task_max_days_span=task_max_days_span,
         )
         return ctx
 
     def is_span_allowed_for_task(self, task_id: str, start_slot: int, end_slot: int) -> bool:
+        dur = end_slot - start_slot
         rules = self.task_avoid_day_rules.get(task_id)
-        if not rules:
-            return True
-        excl_w, excl_e = rules
-        return not is_slot_span_on_avoided_days(start_slot, end_slot - start_slot, excl_w, excl_e)
+        if rules and is_slot_span_on_avoided_days(start_slot, dur, rules[0], rules[1]):
+            return False
+        aw_mask = self.task_avoid_tod_mask.get(task_id)
+        if aw_mask and is_slot_span_in_avoided_windows(start_slot, dur, aw_mask):
+            return False
+        return True
 
     def is_span_base_free(self, start_slot: int, end_slot: int) -> bool:
         if start_slot < 0 or end_slot > self.horizon_slots or start_slot >= end_slot:
@@ -1078,7 +1107,13 @@ def score_candidate_unit(
         if prev_end_gap < left_shock:
             cost += 5.5
 
-    # 8. Preferred Window & Habits + Habit Day Spreading
+    # 8. Preferred Window & Habits + Habit Day Spreading + Avoid Windows soft fallback
+    raw_aw = getattr(task, "avoid_windows", None)
+    if raw_aw:
+        aw_mask_soft = resolve_avoid_window_mask(raw_aw)
+        if is_slot_span_in_avoided_windows(start_slot, dur, aw_mask_soft):
+            warn_pen += 12
+            cost += 25.0
     pref = task.preferred_window
     if pref and pref.strip().upper() not in ("", "ANYTIME", "NONE"):
         w_frac = _window_match_fraction(start_slot, dur, pref)
@@ -1629,6 +1664,7 @@ def _place_multichunk_chain(
     tot_flags = 0
     tot_cost = 0.0
     cur_earliest = earliest_slot
+    max_days_span = ctx.task_max_days_span.get(tid)
 
     for idx, ch in enumerate(chunks):
         dur = ch.duration_slots
@@ -1641,12 +1677,17 @@ def _place_multichunk_chain(
 
         best_c_score: Optional[Tuple[int, float]] = None
         best_s: Optional[int] = None
+        used_days = {u.start_slot // SLOTS_PER_DAY for u in chosen}
+        first_day = chosen[0].start_slot // SLOTS_PER_DAY if chosen else None
         last_day = chosen[-1].start_slot // SLOTS_PER_DAY if chosen else -1
 
         for s in range(cur_earliest, max_st + 1):
             if not ctx.is_free_base[s] or temp.slot_owner[s]:
                 continue
             e = s + dur
+            if first_day is not None and max_days_span is not None:
+                if ((e - 1) // SLOTS_PER_DAY) - first_day >= max_days_span:
+                    continue
             if not ctx.is_span_allowed_for_task(tid, s, e):
                 continue
             if not temp.is_span_available(s, e):
@@ -1654,11 +1695,12 @@ def _place_multichunk_chain(
             flags, cost = score_candidate_unit(temp, task, ch, s, strategy_mode=strategy_mode)
             if strict_crit_zero and flags >= 35:
                 continue
-            # Spread chunks across different days when possible (boosts TStd + avoids L3 daily cap!)
-            if (s // SLOTS_PER_DAY) != last_day:
-                cost -= 2.5
-            else:
-                cost += 1.5
+            # Spread chunks across distinct days within horizon (boosts TStd + respects multi-day pacing!)
+            s_day = s // SLOTS_PER_DAY
+            if s_day not in used_days:
+                cost -= 6.0 if max_days_span is not None else 2.5
+            elif s_day == last_day:
+                cost += 4.5 if max_days_span is not None else 1.5
             c_sc = (flags, cost)
             if best_c_score is None or c_sc < best_c_score:
                 best_c_score = c_sc
