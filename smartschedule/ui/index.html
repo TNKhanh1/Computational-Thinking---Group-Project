@@ -171,6 +171,7 @@
                 </div>
                 <button type="button" class="btn btn-sm" id="btnSettingsImportIcs" title="Nhập thời khóa biểu .ics" style="width:100%;margin-top:4px;">📅 Nhập .ics</button>
                 <input type="file" id="inpSettingsIcsFile" accept=".ics" hidden />
+                <button type="button" class="btn btn-sm" id="btnClearAllChats" style="width:100%;margin-top:4px;">🧹 Xóa lịch sử trò chuyện</button>
                 <button type="button" class="btn btn-sm btn-danger" id="btnClearAllSchedule" style="width:100%;margin-top:4px;">Xóa tất cả lịch…</button>
                 <button type="button" class="btn btn-sm" id="btnResetRealWeek" style="width:100%;margin-top:4px;">🔄 Đặt lại tuần hiện tại (Real-time)</button>
                 <button type="button" class="btn btn-sm dev-mode-only" id="btnResetState" style="width:100%;margin-top:4px;">Đặt lại về lịch mẫu</button>
@@ -241,11 +242,14 @@
         <!-- DEFAULT ENTRY POINT: SPACIOUS EMPTY CHAT FRAME -->
         <div class="view-panel active" id="viewChat" role="tabpanel"></div>
 
-        <!-- CALENDAR + RIGHT DOCKED AI COPILOT -->
+        <!-- CALENDAR + RIGHT DOCKED AI COPILOT + DOCKED PAST UNCONFIRMED BAR -->
         <div class="view-panel" id="viewCalendar" role="tabpanel">
           <div class="calendar-with-copilot-layout" id="calendarCopilotLayout">
             <div class="calendar-main-stage" id="calendarMainStage"></div>
-            <aside class="calendar-copilot-drawer" id="calendarCopilotDrawer" aria-label="Trợ lý tinh chỉnh trực tiếp"></aside>
+            <div class="calendar-right-rail" id="calendarRightRail">
+              <aside class="calendar-copilot-drawer" id="calendarCopilotDrawer" aria-label="Trợ lý tinh chỉnh trực tiếp"></aside>
+              <div class="unconfirmed-past-drawer" id="unconfirmedPastDrawer" hidden role="region" aria-label="Công việc quá khứ chưa xác nhận"></div>
+            </div>
             <button type="button" class="btn btn-primary copilot-expand-fab" id="btnExpandCopilotDrawer" title="Mở lại Trợ lý tinh chỉnh trực tiếp" hidden>
               💬 Mở trợ lý
             </button>
@@ -498,9 +502,6 @@
 
   <!-- FLOATING RIGHT-CLICK CONTEXT MENU FOR WORKBENCH TRAY CELLS -->
   <div class="wb-context-menu" id="wbContextMenu" hidden></div>
-
-  <!-- BOTTOM-LEFT COLLAPSIBLE UNCONFIRMED PAST TASKS BAR (`^`, M5_more02 Line 9) -->
-  <div class="unconfirmed-past-drawer" id="unconfirmedPastDrawer" hidden role="region" aria-label="Công việc quá khứ chưa xác nhận"></div>
 
   <!-- MODAL: PAST UNCONFIRMED TASK CONFIRMATION & DEADLINE RESCUE (M5_more02 Line 7 & Q2) -->
   <div class="modal-backdrop" id="pastConfirmModal" role="dialog" aria-modal="true" aria-labelledby="pastConfirmModalTitle">

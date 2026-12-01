@@ -154,6 +154,14 @@ class ScheduleController:
         buffered_tasks = cls.apply_estimate_buffer(profile, all_tasks)
         rhythm_tasks = cls.apply_profile_work_rhythm(profile, buffered_tasks)
         out, grid = solver.solve(profile, rhythm_tasks, pinned_blocks=pinned_blocks)
+        seen_bids: set[str] = set()
+        for blk in out.blocks:
+            if blk.block_id in seen_bids:
+                suffix = 2
+                while f"{blk.task_id}_P{suffix}" in seen_bids:
+                    suffix += 1
+                blk.block_id = f"{blk.task_id}_P{suffix}"
+            seen_bids.add(blk.block_id)
         cls.annotate_estimate_buffer(profile, rhythm_tasks, out)
         OverloadTriageEngine.enrich_schedule_overload(out, profile, rhythm_tasks)
         return out, grid

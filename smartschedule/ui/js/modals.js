@@ -356,7 +356,7 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
   const isDev = Boolean(state.developerMode);
   const nowSlot = resolveNowSlot(state.commitments);
   const pinnedIds = new Set((state.pinnedBlocks || []).map((b) => b.block_id));
-  const isPinned = pinnedIds.has(block.block_id) || block.state === "PINNED";
+  const isPinned = pinnedIds.has(block.block_id);
   const doneInfo = state.completedBlocks[block.block_id];
   const srcTask = state.tasks.find((t) => t.task_id === block.task_id);
   const srcHabit = !srcTask

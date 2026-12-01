@@ -400,7 +400,7 @@ export function renderCalendarView(container, callbacks) {
 
         const isPastBlock = b.end_slot <= nowSlot;
         const isNowBlock = b.start_slot <= nowSlot && nowSlot < b.end_slot;
-        const isPinned = pinnedIds.has(b.block_id) || b.state === "PINNED";
+        const isPinned = pinnedIds.has(b.block_id);
         const isProposed = b.state === "PROPOSED";
         const doneInfo = state.completedBlocks[b.block_id];
         const isUnconfirmedPast = inPlan(d) && (unconfIdSet.has(b.block_id) || (isPastBlock && !doneInfo));
@@ -722,7 +722,7 @@ export function renderCalendarView(container, callbacks) {
           blocks: (blocks || []).map((blk) => ({
             blockId: blk.block_id,
             title: blk.title,
-            pinned: pinnedIds.has(blk.block_id) || blk.state === "PINNED",
+            pinned: pinnedIds.has(blk.block_id),
             startSlot: blk.start_slot,
             endSlot: blk.end_slot,
           })),

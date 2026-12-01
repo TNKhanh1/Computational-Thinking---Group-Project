@@ -963,12 +963,19 @@ def _repack_workbench_calendar(
 
     new_blocks: List[Dict[str, Any]] = []
     placed_synth_ids: Set[str] = set()
+    seen_out_bids: Set[str] = set()
     for b in out.blocks:
         placed_synth_ids.add(b.task_id)
         orig_meta = meta_by_synth_tid.get(b.task_id, {})
         orig_bid = str(orig_meta.get("block_id") or b.block_id)
         orig_tid = str(orig_meta.get("task_id") or b.task_id)
         is_hi = orig_bid in highlighted_ids
+        if orig_bid in seen_out_bids:
+            suf = 2
+            while f"{orig_tid}_P{suf}" in seen_out_bids:
+                suf += 1
+            orig_bid = f"{orig_tid}_P{suf}"
+        seen_out_bids.add(orig_bid)
         b_dict = b.model_dump(mode="json")
         b_dict.update(
             {

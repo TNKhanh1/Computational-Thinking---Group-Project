@@ -425,7 +425,7 @@ function _renderChatSurface(container, { compact = false, channel = "main" } = {
           <div style="font-size:11.5px;color:var(--p-muted);">Khung trò chuyện riêng trên lịch tuần</div>
         </div>
         <div style="display:flex;gap:4px;align-items:center;">
-          ${hasMessages ? `<button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới đoạn chat này (giữ nguyên lịch)">🧹</button>` : ""}
+          ${hasMessages ? `<button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Xóa lịch sử đoạn chat này (giữ nguyên lịch)">🧹 Xóa chat</button>` : ""}
           <button type="button" class="btn btn-sm btn-ghost" id="btnToggleCopilotDrawer" title="Thu gọn trợ lý để mở rộng lịch trình" aria-label="Thu gọn trợ lý">⇥</button>
         </div>
       </div>
@@ -433,7 +433,7 @@ function _renderChatSurface(container, { compact = false, channel = "main" } = {
     : hasMessages
       ? `<div class="chat-full-head">
            <span style="font-size:12px;color:var(--p-muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Lịch sử trò chuyện được giữ tự động qua F5 ${aiBadgeHtml}</span>
-           <button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Làm mới chat (giữ nguyên lịch)">🧹 Làm mới chat</button>
+           <button type="button" class="btn btn-sm btn-ghost" data-clear-chat-history title="Xóa lịch sử đoạn chat này (giữ nguyên lịch)">🧹 Xóa chat</button>
          </div>`
       : "";
 

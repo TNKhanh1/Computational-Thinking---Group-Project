@@ -522,9 +522,15 @@
   .calendar-with-copilot-layout {
     grid-template-columns: 1fr;
   }
+  .calendar-right-rail {
+    position: static;
+    height: auto;
+    max-height: none;
+  }
   .calendar-copilot-drawer {
     position: static;
-    height: 480px;
+    height: 460px;
+    flex: none;
   }
   .left-nav-sidebar {
     width: 100%;

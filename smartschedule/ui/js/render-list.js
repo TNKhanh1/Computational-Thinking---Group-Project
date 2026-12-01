@@ -392,7 +392,7 @@ export function renderListView(container, callbacks) {
         category: b.category || "DEADLINE",
         load,
         energy,
-        isPinned: pinnedIds.has(b.block_id) || b.state === "PINNED",
+        isPinned: pinnedIds.has(b.block_id),
         doneInfo: state.completedBlocks[b.block_id],
         reasonSummary,
         temporal,

@@ -624,28 +624,17 @@
   transform: translateY(-1px);
 }
 
-/* Bottom-Right Collapsible Unconfirmed Past Bar (`^`) */
+/* Docked Unconfirmed Past Bar (`^`) directly underneath Calendar Right Chatbot */
 .unconfirmed-past-drawer {
-  position: fixed;
-  right: 18px;
-  left: auto;
-  bottom: 14px;
+  position: relative;
   z-index: 55;
-  width: min(410px, calc(100vw - 36px));
-  border-radius: 12px;
+  width: 100%;
+  flex: 0 0 auto;
+  border-radius: 14px;
   background: var(--p-surface);
   border: 1.5px solid rgba(239, 68, 68, 0.55);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--sh-sm);
   overflow: hidden;
-  transition: right 0.2s ease, transform 0.18s ease;
-}
-
-@media (max-width: 860px) {
-  .unconfirmed-past-drawer {
-    right: 14px;
-    left: auto;
-    width: calc(100vw - 28px);
-  }
 }
 
 .unconfirmed-past-bar {

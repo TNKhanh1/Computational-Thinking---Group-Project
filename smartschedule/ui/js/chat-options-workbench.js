@@ -623,6 +623,67 @@ function _renderWorkbench(root, modal, callbacks) {
             <button type="button" class="btn btn-sm btn-ghost" data-wb-cancel-tool>Hủy</button>
           </div>
         </div>`;
+    } else if (it.mode === "FIXED") {
+      const slp = wbState.commitments?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
+      inlineToolHtml = `
+        <div class="wb-inline-tool-bar" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <strong>😴 Giờ ngủ &amp; 📌 Thêm lịch cố định (Ăn, Lớp, Ca làm)</strong>
+            <button type="button" class="btn btn-sm btn-ghost" data-wb-cancel-tool>Đóng</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-size:11.5px;color:var(--p-muted);">Ngủ:</span>
+            <input type="time" id="inpWbSleepStart" class="input mono" value="${esc(slp.daily_start_time || "23:30")}" style="width:94px;min-height:28px;padding:2px 5px;font-size:11.5px;" />
+            <span>→</span>
+            <input type="time" id="inpWbSleepEnd" class="input mono" value="${esc(slp.daily_end_time || "06:30")}" style="width:94px;min-height:28px;padding:2px 5px;font-size:11.5px;" />
+            <button type="button" class="btn btn-sm btn-tonal" id="btnWbSaveSleep">Lưu giờ ngủ</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1.2fr 0.9fr 86px 86px;gap:5px;">
+            <input type="text" id="inpWbFixedTitle" class="input" placeholder="Tên: Ăn trưa, Đi học..." style="min-height:28px;padding:3px 6px;font-size:11.5px;" />
+            <select id="selWbFixedCat" class="select" style="min-height:28px;padding:2px 5px;font-size:11.5px;">
+              <option value="MEAL">🍽️ Bữa ăn</option>
+              <option value="ACADEMIC_CLASS">🏫 Lớp học</option>
+              <option value="WORK">💼 Làm thêm</option>
+              <option value="PERSONAL">🏠 Sinh hoạt</option>
+            </select>
+            <input type="time" id="inpWbFixedStart" class="input mono" value="12:00" style="min-height:28px;padding:2px 4px;font-size:11.5px;" />
+            <input type="time" id="inpWbFixedEnd" class="input mono" value="12:45" style="min-height:28px;padding:2px 4px;font-size:11.5px;" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${WEEKDAYS_EN.map(
+                (en, i) => `<label style="display:inline-flex;align-items:center;gap:2px;font-size:11px;cursor:pointer;">
+                  <input type="checkbox" data-wb-fixed-day="${en}" checked />
+                  <span>${WEEKDAYS_VI_SHORT[i]}</span>
+                </label>`
+              ).join("")}
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="btnWbConfirmAddFixed">➕ Thêm cố định</button>
+          </div>
+        </div>`;
+    } else if (it.mode === "HABIT") {
+      inlineToolHtml = `
+        <div class="wb-inline-tool-bar" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <strong>🔁 Thêm thói quen hằng ngày / hằng tuần</strong>
+            <button type="button" class="btn btn-sm btn-ghost" data-wb-cancel-tool>Đóng</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1.3fr 0.9fr 64px 70px;gap:5px;align-items:center;">
+            <input type="text" id="inpWbHabitName" class="input" placeholder="Tên: Chạy bộ, Đọc sách..." style="min-height:28px;padding:3px 6px;font-size:11.5px;" />
+            <select id="selWbHabitWin" class="select" style="min-height:28px;padding:2px 5px;font-size:11.5px;">
+              <option value="MORNING">Sáng</option>
+              <option value="AFTERNOON">Chiều</option>
+              <option value="EVENING" selected>Tối</option>
+              <option value="ANYTIME">Linh hoạt</option>
+            </select>
+            <input type="number" id="inpWbHabitFreq" class="input mono" min="1" max="7" value="7" title="Số buổi/tuần (7 = hằng ngày)" style="min-height:28px;padding:2px 5px;font-size:11.5px;" />
+            <input type="number" id="inpWbHabitDur" class="input mono" min="15" max="180" step="15" value="30" title="Phút/buổi" style="min-height:28px;padding:2px 5px;font-size:11.5px;" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span style="font-size:11px;color:var(--p-muted);">Số buổi/tuần (7 = mỗi ngày) · Thời lượng phút</span>
+            <button type="button" class="btn btn-sm btn-primary" id="btnWbConfirmAddHabit">➕ Thêm thói quen</button>
+          </div>
+        </div>`;
     }
   }
 
@@ -696,10 +757,12 @@ function _renderWorkbench(root, modal, callbacks) {
       <!-- RIGHT 1/3 TRAY + DIRECT ACTION MINI-CHAT -->
       <div class="wb-right-pane">
         <div class="wb-tray-section">
-          <div class="wb-pane-toolbar">
+          <div class="wb-pane-toolbar" style="flex-wrap:wrap;gap:6px;">
             <span>📦 <strong>Khay Task Cell (${wbState.trayCells.length})</strong></span>
-            <div style="display:flex;gap:5px;">
-              <button type="button" class="btn btn-sm" id="btnWbAddBlankCell" title="Tạo thêm 1 ô mới vào khay">+ Ô mới</button>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="btnWbAddBlankCell" title="Tạo thêm 1 ô công việc mới">+ Ô việc</button>
+              <button type="button" class="btn btn-sm" id="btnWbOpenFixedTool" title="Thêm giờ ăn, giờ ngủ hoặc lịch cố định">📌 + Cố định/Ngủ</button>
+              <button type="button" class="btn btn-sm" id="btnWbOpenHabitTool" title="Thêm thói quen hằng ngày / hằng tuần">🔁 + Thói quen</button>
               <button type="button" class="btn btn-sm ${selCount >= 2 ? "btn-primary" : ""}" id="btnWbMergeSelected" ${selCount < 2 ? "disabled" : ""}>
                 🔗 Gộp (${selCount})
               </button>
@@ -924,6 +987,86 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       due: _defaultRollingDueIso(wbState.commitments, wbState.windowStartDay || 0),
     });
     wbState.inlineTool = { mode: "RESIZE", targetCellId: newId };
+    _renderWorkbench(root, modal, callbacks);
+  });
+
+  root.querySelector("#btnWbOpenFixedTool")?.addEventListener("click", () => {
+    wbState.inlineTool = wbState.inlineTool?.mode === "FIXED" ? null : { mode: "FIXED" };
+    _renderWorkbench(root, modal, callbacks);
+  });
+
+  root.querySelector("#btnWbOpenHabitTool")?.addEventListener("click", () => {
+    wbState.inlineTool = wbState.inlineTool?.mode === "HABIT" ? null : { mode: "HABIT" };
+    _renderWorkbench(root, modal, callbacks);
+  });
+
+  root.querySelector("#btnWbSaveSleep")?.addEventListener("click", () => {
+    const s = root.querySelector("#inpWbSleepStart")?.value || "23:30";
+    const e = root.querySelector("#inpWbSleepEnd")?.value || "06:30";
+    const [sh, sm] = s.split(":").map(Number);
+    const [eh, em] = e.split(":").map(Number);
+    const diffMin = ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440 || 1440;
+    if (diffMin < 360) {
+      callbacks.onToast?.("Giờ ngủ cần ít nhất 6 tiếng mỗi đêm.", "danger");
+      return;
+    }
+    wbState.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+    wbState.inlineTool = null;
+    callbacks.onToast?.(`😴 Đã đặt giờ ngủ ${s} – ${e} trên bàn thủ công (bấm Lưu ở cuối để áp dụng).`, "ok");
+    _renderWorkbench(root, modal, callbacks);
+  });
+
+  root.querySelector("#btnWbConfirmAddFixed")?.addEventListener("click", () => {
+    const title = root.querySelector("#inpWbFixedTitle")?.value.trim();
+    const category = root.querySelector("#selWbFixedCat")?.value || "MEAL";
+    const start_time = root.querySelector("#inpWbFixedStart")?.value || "12:00";
+    const end_time = root.querySelector("#inpWbFixedEnd")?.value || "12:45";
+    const days = [...root.querySelectorAll("[data-wb-fixed-day]:checked")].map((c) => c.getAttribute("data-wb-fixed-day"));
+    if (!title || days.length === 0 || end_time <= start_time) {
+      callbacks.onToast?.("Vui lòng nhập tên, chọn ít nhất 1 thứ và giờ kết thúc sau giờ bắt đầu.", "warn");
+      return;
+    }
+    const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
+    wbState.commitments.fixed_events = [
+      ...(wbState.commitments.fixed_events || []),
+      { event_id: `FE_${Date.now().toString().slice(-5)}`, title, category, start_time, end_time, day_of_week },
+    ];
+    wbState.inlineTool = null;
+    callbacks.onToast?.(`📌 Đã thêm "${title}" lên lịch bên trái!`, "ok");
+    _renderWorkbench(root, modal, callbacks);
+  });
+
+  root.querySelector("#btnWbConfirmAddHabit")?.addEventListener("click", () => {
+    const name = root.querySelector("#inpWbHabitName")?.value.trim();
+    if (!name) {
+      callbacks.onToast?.("Vui lòng nhập tên thói quen.", "warn");
+      return;
+    }
+    const preferred_window = root.querySelector("#selWbHabitWin")?.value || "EVENING";
+    const frequency_per_week = Math.max(1, Math.min(7, Number(root.querySelector("#inpWbHabitFreq")?.value || 7)));
+    const duration_min = snap15(root.querySelector("#inpWbHabitDur")?.value || 30);
+    const habit_id = `HABIT_${Date.now().toString().slice(-4)}`;
+    wbState.commitments.personal_habits = [
+      ...(wbState.commitments.personal_habits || []),
+      { habit_id, name, preferred_window, frequency_per_week, duration_min, category: "HABIT", cognitive_load: 1 },
+    ];
+    for (let occ = 1; occ <= frequency_per_week; occ++) {
+      const cid = `CELL_H_${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      wbState.trayCells.unshift({
+        cell_id: cid,
+        task_id: frequency_per_week > 1 ? `${habit_id}_${occ}` : habit_id,
+        title: frequency_per_week > 1 ? `${name} (#${occ})` : name,
+        duration_min,
+        category: "HABIT",
+        priority: 1,
+        cognitive_load: 1,
+        deadline_day: null,
+        deadline_time: "23:59",
+        due: _defaultRollingDueIso(wbState.commitments, wbState.windowStartDay || 0),
+      });
+    }
+    wbState.inlineTool = null;
+    callbacks.onToast?.(`🔁 Đã thêm thói quen "${name}" (${frequency_per_week} buổi) vào khay!`, "ok");
     _renderWorkbench(root, modal, callbacks);
   });
 

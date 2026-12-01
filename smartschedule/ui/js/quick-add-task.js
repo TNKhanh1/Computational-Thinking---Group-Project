@@ -11,15 +11,372 @@ import {
   CATEGORY_LABELS,
   USER_LOAD_LABELS,
   WEEKDAYS_EN,
+  WEEKDAYS_VI_SHORT,
+  WINDOW_LABELS,
   addDays,
+  computeSleepHours,
   dateAndTimeToDeadlineDay,
   esc,
   fmtDDMM,
   fmtISODate,
+  humanizeWeekdaysVi,
   parseWeekStartDate,
   resolveNowSlot,
   slotToDayIndex,
 } from "./utils.js";
+
+let activeQuickTab = "task"; // "task" | "fixed" | "habit"
+let editingQuickFixedId = null;
+let editingQuickHabitId = null;
+
+function _renderQuickFixedPane(bodyEl, modalRoot, callbacks) {
+  const comm = state.commitments || {};
+  const sleep = comm.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
+  const sleepHrs = computeSleepHours(sleep.daily_start_time, sleep.daily_end_time);
+  const fixedList = Array.isArray(comm.fixed_events) ? comm.fixed_events : [];
+  const editingEv = editingQuickFixedId ? fixedList.find((e) => e.event_id === editingQuickFixedId) : null;
+  const selDays = editingEv
+    ? Array.isArray(editingEv.day_of_week)
+      ? new Set(editingEv.day_of_week)
+      : String(editingEv.day_of_week || "").toUpperCase() === "ALL"
+        ? new Set(WEEKDAYS_EN)
+        : new Set([editingEv.day_of_week])
+    : new Set(WEEKDAYS_EN);
+
+  const rowsHtml = fixedList.length
+    ? fixedList
+        .map((ev) => {
+          const dayTxt =
+            String(ev.day_of_week || "").toUpperCase() === "ALL"
+              ? "Hằng ngày (T2–CN)"
+              : humanizeWeekdaysVi(Array.isArray(ev.day_of_week) ? ev.day_of_week.join(", ") : ev.day_of_week);
+          return `
+            <div class="summary-row" style="padding:8px 10px;">
+              <div>
+                <strong>${esc(ev.title)}</strong>
+                <div class="mono" style="font-size:11px;color:var(--p-muted);">${esc(CATEGORY_LABELS[ev.category] || ev.category)} · ${esc(dayTxt)} · ${esc(ev.start_time)}–${esc(ev.end_time)}</div>
+              </div>
+              <div style="display:flex;gap:5px;flex-shrink:0;">
+                <button type="button" class="btn btn-sm" data-quick-edit-fixed="${esc(ev.event_id)}">✏️ Sửa</button>
+                <button type="button" class="btn btn-sm btn-danger" data-quick-del-fixed="${esc(ev.event_id)}">🗑️</button>
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div style="padding:12px;text-align:center;color:var(--p-muted);font-size:12.5px;">Chưa có bữa ăn hoặc lịch cố định nào.</div>`;
+
+  const pane = bodyEl.querySelector("#quickSubPaneBody");
+  if (!pane) return;
+  pane.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>😴 <strong>Giờ ngủ hằng đêm:</strong></span>
+          <input type="time" id="inpQuickSleepStart" class="input mono" value="${esc(sleep.daily_start_time || "23:30")}" style="width:108px;min-height:32px;padding:3px 6px;" />
+          <span>→</span>
+          <input type="time" id="inpQuickSleepEnd" class="input mono" value="${esc(sleep.daily_end_time || "06:30")}" style="width:108px;min-height:32px;padding:3px 6px;" />
+          <span class="badge ${sleepHrs < 6 ? "badge-danger" : "badge-ok"} mono">${sleepHrs}h/đêm</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" id="btnQuickSaveSleep">💾 Lưu giờ ngủ</button>
+      </div>
+
+      <form id="frmQuickFixedInline" class="card" style="padding:13px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>${editingEv ? `✏️ Đang sửa: ${esc(editingEv.title)}` : "📌 Thêm lịch cố định (Ăn uống, Lớp học, Ca làm...)"}</strong>
+          ${
+            editingEv
+              ? `<button type="button" class="btn btn-sm" id="btnQuickCancelEditFixed">Hủy sửa</button>`
+              : `<button type="button" class="btn btn-sm btn-tonal" id="btnQuickAdd3Meals">+ Thêm nhanh 3 bữa ăn (Sáng/Trưa/Tối)</button>`
+          }
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(145px, 1fr));gap:8px;">
+          <div class="field">
+            <label>Tên hoạt động *</label>
+            <input type="text" id="inpQuickFixedTitle" class="input" value="${esc(editingEv?.title || "")}" placeholder="VD: Ăn trưa, Lớp Giải tích..." required />
+          </div>
+          <div class="field">
+            <label>Phân loại</label>
+            <select id="selQuickFixedCat" class="select">
+              <option value="MEAL" ${(editingEv?.category || "MEAL") === "MEAL" ? "selected" : ""}>🍽️ Bữa ăn hằng ngày</option>
+              <option value="ACADEMIC_CLASS" ${editingEv?.category === "ACADEMIC_CLASS" ? "selected" : ""}>🏫 Lớp học trên trường</option>
+              <option value="WORK" ${editingEv?.category === "WORK" ? "selected" : ""}>💼 Làm thêm / Họp</option>
+              <option value="PERSONAL" ${editingEv?.category === "PERSONAL" ? "selected" : ""}>🏠 Sinh hoạt cố định</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Từ giờ</label>
+            <input type="time" id="inpQuickFixedStart" class="input mono" value="${esc(editingEv?.start_time || "12:00")}" required />
+          </div>
+          <div class="field">
+            <label>Đến giờ</label>
+            <input type="time" id="inpQuickFixedEnd" class="input mono" value="${esc(editingEv?.end_time || "12:45")}" required />
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-size:12px;color:var(--p-muted);">Lặp vào:</span>
+            ${WEEKDAYS_EN.map(
+              (en, i) => `<label style="display:inline-flex;align-items:center;gap:3px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" data-quick-fixed-day="${en}" ${selDays.has(en) ? "checked" : ""} />
+                <span>${WEEKDAYS_VI_SHORT[i]}</span>
+              </label>`
+            ).join("")}
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary">${editingEv ? "💾 Lưu thay đổi" : "➕ Thêm vào lịch"}</button>
+        </div>
+      </form>
+
+      <div style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto;">
+        <strong style="font-size:12.5px;">Danh sách lịch cố định hiện có (${fixedList.length})</strong>
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+
+  pane.querySelector("#btnQuickSaveSleep")?.addEventListener("click", async () => {
+    const s = pane.querySelector("#inpQuickSleepStart")?.value || "23:30";
+    const e = pane.querySelector("#inpQuickSleepEnd")?.value || "06:30";
+    const hrs = computeSleepHours(s, e);
+    if (hrs < 6) {
+      callbacks.onToast?.("Giờ ngủ cần ít nhất 6 tiếng mỗi đêm.", "danger");
+      return;
+    }
+    await callbacks.onMutateCommitments?.(
+      () => {
+        state.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+      },
+      "cập nhật giờ ngủ",
+      `😴 Đã lưu khung giờ ngủ ${s} – ${e}!`
+    );
+    _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelector("#btnQuickAdd3Meals")?.addEventListener("click", async () => {
+    const meals = [
+      { event_id: "MEAL_BREAKFAST", title: "Ăn sáng", day_of_week: "ALL", start_time: "07:00", end_time: "07:30", category: "MEAL" },
+      { event_id: "MEAL_LUNCH", title: "Ăn trưa", day_of_week: "ALL", start_time: "12:00", end_time: "12:45", category: "MEAL" },
+      { event_id: "MEAL_DINNER", title: "Ăn tối", day_of_week: "ALL", start_time: "18:30", end_time: "19:15", category: "MEAL" },
+    ];
+    await callbacks.onMutateCommitments?.(
+      () => {
+        const list = [...(state.commitments.fixed_events || [])];
+        const ids = new Set(list.map((x) => x.event_id));
+        for (const m of meals) {
+          if (!ids.has(m.event_id)) list.push(m);
+        }
+        state.commitments.fixed_events = list;
+      },
+      "thêm 3 bữa ăn hằng ngày",
+      "🍽️ Đã thêm khung 3 bữa ăn hằng ngày vào lịch!"
+    );
+    _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelector("#btnQuickCancelEditFixed")?.addEventListener("click", () => {
+    editingQuickFixedId = null;
+    _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelector("#frmQuickFixedInline")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const title = pane.querySelector("#inpQuickFixedTitle")?.value.trim();
+    const category = pane.querySelector("#selQuickFixedCat")?.value || "MEAL";
+    const start_time = pane.querySelector("#inpQuickFixedStart")?.value || "12:00";
+    const end_time = pane.querySelector("#inpQuickFixedEnd")?.value || "12:45";
+    const days = [...pane.querySelectorAll("[data-quick-fixed-day]:checked")].map((c) => c.getAttribute("data-quick-fixed-day"));
+    if (!title || days.length === 0 || end_time <= start_time) {
+      callbacks.onToast?.("Vui lòng nhập tên, chọn ít nhất 1 ngày và giờ kết thúc sau giờ bắt đầu.", "warn");
+      return;
+    }
+    const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
+    const editId = editingQuickFixedId;
+    editingQuickFixedId = null;
+    await callbacks.onMutateCommitments?.(
+      () => {
+        const list = [...(state.commitments.fixed_events || [])];
+        if (editId) {
+          const idx = list.findIndex((x) => x.event_id === editId);
+          if (idx >= 0) list[idx] = { ...list[idx], title, category, start_time, end_time, day_of_week };
+        } else {
+          list.push({ event_id: `FE_${Date.now().toString().slice(-5)}`, title, category, start_time, end_time, day_of_week });
+        }
+        state.commitments.fixed_events = list;
+      },
+      editId ? `sửa lịch cố định "${title}"` : `thêm lịch cố định "${title}"`,
+      `📌 Đã lưu lịch cố định "${title}"!`
+    );
+    _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelectorAll("[data-quick-edit-fixed]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      editingQuickFixedId = btn.getAttribute("data-quick-edit-fixed");
+      _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+    })
+  );
+  pane.querySelectorAll("[data-quick-del-fixed]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-quick-del-fixed");
+      if (editingQuickFixedId === id) editingQuickFixedId = null;
+      await callbacks.onMutateCommitments?.(
+        () => {
+          state.commitments.fixed_events = (state.commitments.fixed_events || []).filter((e) => e.event_id !== id);
+        },
+        "xóa lịch cố định",
+        "🗑️ Đã xóa lịch cố định."
+      );
+      _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+    })
+  );
+}
+
+function _renderQuickHabitPane(bodyEl, modalRoot, callbacks) {
+  const habits = Array.isArray(state.commitments?.personal_habits) ? state.commitments.personal_habits : [];
+  const editingH = editingQuickHabitId ? habits.find((h) => h.habit_id === editingQuickHabitId) : null;
+  const presets = [
+    { label: "🏃 Thể dục · 4×45p", name: "Tập thể dục", win: "AFTERNOON", freq: 4, dur: 45 },
+    { label: "📖 Đọc sách · 7×30p", name: "Đọc sách hằng ngày", win: "EVENING", freq: 7, dur: 30 },
+    { label: "🌐 Ngoại ngữ · 5×30p", name: "Ôn ngoại ngữ", win: "MORNING", freq: 5, dur: 30 },
+    { label: "🧘 Giãn cơ · 7×15p", name: "Thiền / Giãn cơ", win: "MORNING", freq: 7, dur: 15 },
+  ];
+
+  const rowsHtml = habits.length
+    ? habits
+        .map(
+          (h) => `
+          <div class="summary-row" style="padding:8px 10px;">
+            <div>
+              <strong>${esc(h.name)}</strong>
+              <div class="mono" style="font-size:11px;color:var(--p-muted);">${h.frequency_per_week === 7 ? "Hằng ngày (7 buổi/tuần)" : `${h.frequency_per_week} buổi/tuần`} · ${h.duration_min}p/buổi · ${esc(WINDOW_LABELS[h.preferred_window] || h.preferred_window)}</div>
+            </div>
+            <div style="display:flex;gap:5px;flex-shrink:0;">
+              <button type="button" class="btn btn-sm" data-quick-edit-habit="${esc(h.habit_id)}">✏️ Sửa</button>
+              <button type="button" class="btn btn-sm btn-danger" data-quick-del-habit="${esc(h.habit_id)}">🗑️</button>
+            </div>
+          </div>`
+        )
+        .join("")
+    : `<div style="padding:12px;text-align:center;color:var(--p-muted);font-size:12.5px;">Chưa có thói quen nào — chọn mẫu nhanh ở trên hoặc điền bên dưới nhé.</div>`;
+
+  const pane = bodyEl.querySelector("#quickSubPaneBody");
+  if (!pane) return;
+  pane.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:12px;color:var(--p-muted);">Mẫu nhanh:</span>
+        ${presets.map((p, i) => `<button type="button" class="btn btn-sm btn-tonal" data-quick-habit-preset="${i}">+ ${esc(p.label)}</button>`).join("")}
+      </div>
+
+      <form id="frmQuickHabitInline" class="card" style="padding:13px 14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <strong>${editingH ? `✏️ Đang sửa thói quen: ${esc(editingH.name)}` : "🔁 Thêm thói quen hằng ngày / hằng tuần"}</strong>
+          ${editingH ? `<button type="button" class="btn btn-sm" id="btnQuickCancelEditHabit">Hủy sửa</button>` : ""}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));gap:8px;align-items:end;">
+          <div class="field">
+            <label>Tên thói quen *</label>
+            <input type="text" id="inpQuickHabitName" class="input" value="${esc(editingH?.name || "")}" placeholder="VD: Chạy bộ, Học từ vựng..." required />
+          </div>
+          <div class="field">
+            <label>Buổi ưu tiên</label>
+            <select id="selQuickHabitWin" class="select">
+              <option value="MORNING" ${editingH?.preferred_window === "MORNING" ? "selected" : ""}>Buổi sáng</option>
+              <option value="AFTERNOON" ${editingH?.preferred_window === "AFTERNOON" ? "selected" : ""}>Buổi chiều</option>
+              <option value="EVENING" ${(editingH?.preferred_window || "EVENING") === "EVENING" ? "selected" : ""}>Buổi tối</option>
+              <option value="ANYTIME" ${editingH?.preferred_window === "ANYTIME" ? "selected" : ""}>Linh hoạt</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Số buổi/tuần (7 = hằng ngày)</label>
+            <input type="number" id="inpQuickHabitFreq" class="input mono" min="1" max="7" value="${editingH?.frequency_per_week || 7}" required />
+          </div>
+          <div class="field">
+            <label>Phút / buổi</label>
+            <input type="number" id="inpQuickHabitDur" class="input mono" min="15" max="180" step="15" value="${editingH?.duration_min || 30}" required />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn btn-sm btn-primary">${editingH ? "💾 Lưu thay đổi" : "➕ Thêm thói quen"}</button>
+        </div>
+      </form>
+
+      <div style="display:flex;flex-direction:column;gap:6px;max-height:195px;overflow-y:auto;">
+        <strong style="font-size:12.5px;">Danh sách thói quen hiện có (${habits.length})</strong>
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+
+  pane.querySelectorAll("[data-quick-habit-preset]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const p = presets[Number(btn.getAttribute("data-quick-habit-preset"))];
+      if (!p) return;
+      await callbacks.onMutateCommitments?.(
+        () => {
+          state.commitments.personal_habits = [
+            ...(state.commitments.personal_habits || []),
+            { habit_id: `HABIT_${Date.now().toString().slice(-4)}`, name: p.name, preferred_window: p.win, frequency_per_week: p.freq, duration_min: p.dur, category: "HABIT", cognitive_load: 1 },
+          ];
+        },
+        `thêm thói quen "${p.name}"`,
+        `🔁 Đã thêm thói quen "${p.name}"!`
+      );
+      _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+    })
+  );
+
+  pane.querySelector("#btnQuickCancelEditHabit")?.addEventListener("click", () => {
+    editingQuickHabitId = null;
+    _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelector("#frmQuickHabitInline")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = pane.querySelector("#inpQuickHabitName")?.value.trim();
+    if (!name) return;
+    const preferred_window = pane.querySelector("#selQuickHabitWin")?.value || "EVENING";
+    const frequency_per_week = Math.max(1, Math.min(7, Number(pane.querySelector("#inpQuickHabitFreq")?.value || 7)));
+    const duration_min = Math.max(15, Math.ceil((Number(pane.querySelector("#inpQuickHabitDur")?.value || 30) / 15) * 15);
+    const editId = editingQuickHabitId;
+    editingQuickHabitId = null;
+    await callbacks.onMutateCommitments?.(
+      () => {
+        const list = [...(state.commitments.personal_habits || [])];
+        if (editId) {
+          const idx = list.findIndex((h) => h.habit_id === editId);
+          if (idx >= 0) list[idx] = { ...list[idx], name, preferred_window, frequency_per_week, duration_min };
+        } else {
+          list.push({ habit_id: `HABIT_${Date.now().toString().slice(-4)}`, name, preferred_window, frequency_per_week, duration_min, category: "HABIT", cognitive_load: 1 });
+        }
+        state.commitments.personal_habits = list;
+      },
+      editId ? `sửa thói quen "${name}"` : `thêm thói quen "${name}"`,
+      `🔁 Đã lưu thói quen "${name}"!`
+    );
+    _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+  });
+
+  pane.querySelectorAll("[data-quick-edit-habit]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      editingQuickHabitId = btn.getAttribute("data-quick-edit-habit");
+      _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+    })
+  );
+  pane.querySelectorAll("[data-quick-del-habit]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-quick-del-habit");
+      if (editingQuickHabitId === id) editingQuickHabitId = null;
+      await callbacks.onMutateCommitments?.(
+        () => {
+          state.commitments.personal_habits = (state.commitments.personal_habits || []).filter((h) => h.habit_id !== id);
+        },
+        "xóa thói quen",
+        "🗑️ Đã xóa thói quen."
+      );
+      _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+    })
+  );
+}
 
 function parseLocalDateTime(ymd, hhmm) {
   const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -99,19 +456,37 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
   let selectedMeta = null;
   let busySuggest = false;
 
+  if (editingTask) {
+    activeQuickTab = "task";
+  }
+
+  const tabsHtml = !editingTask
+    ? `<div class="tracker-tabs" style="margin-bottom:14px;">
+         <button type="button" class="tracker-tab ${activeQuickTab === "task" ? "active" : ""}" data-quick-mode-tab="task">📋 Nhiệm vụ mới</button>
+         <button type="button" class="tracker-tab ${activeQuickTab === "fixed" ? "active" : ""}" data-quick-mode-tab="fixed">📌 Lịch cố định (Ăn, Ngủ, Lớp)</button>
+         <button type="button" class="tracker-tab ${activeQuickTab === "habit" ? "active" : ""}" data-quick-mode-tab="habit">🔁 Thói quen hằng ngày</button>
+       </div>`
+    : "";
+
+  if (!editingTask && activeQuickTab !== "task") {
+    bodyEl.innerHTML = `${tabsHtml}<div id="quickSubPaneBody"></div>`;
+    bodyEl.querySelectorAll("[data-quick-mode-tab]").forEach((tBtn) =>
+      tBtn.addEventListener("click", () => {
+        activeQuickTab = tBtn.getAttribute("data-quick-mode-tab") || "task";
+        renderQuickAddTaskModal(modalRoot, callbacks, { editingTask });
+      })
+    );
+    if (activeQuickTab === "fixed") {
+      _renderQuickFixedPane(bodyEl, modalRoot, callbacks);
+    } else {
+      _renderQuickHabitPane(bodyEl, modalRoot, callbacks);
+    }
+    return;
+  }
+
   bodyEl.innerHTML = `
+    ${tabsHtml}
     <form id="frmQuickAddTask" class="quick-add-form" novalidate>
-      ${
-        !editingTask
-          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--p-surface-2, var(--p-bg));border:1px solid var(--p-border);font-size:12px;">
-               <span style="color:var(--p-muted);">Chỉnh lịch lặp hằng ngày / hằng tuần:</span>
-               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                 <button type="button" class="btn btn-sm" id="btnQuickGoFixed">📌 Sửa/Thêm lịch cố định</button>
-                 <button type="button" class="btn btn-sm" id="btnQuickGoHabits">🔁 Sửa/Thêm thói quen</button>
-               </div>
-             </div>`
-          : ""
-      }
       <div class="doc-upload-bar">
         <span>📄 Có đề bài / đề cương (<code>.pdf</code>, <code>.md</code>, <code>.txt</code>)?</span>
         <div>
@@ -283,8 +658,12 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     });
   };
 
-  bodyEl.querySelector("#btnQuickGoFixed")?.addEventListener("click", () => callbacks.onOpenCommitmentsEditor?.());
-  bodyEl.querySelector("#btnQuickGoHabits")?.addEventListener("click", () => callbacks.onOpenHabitsEditor?.());
+  bodyEl.querySelectorAll("[data-quick-mode-tab]").forEach((tBtn) =>
+    tBtn.addEventListener("click", () => {
+      activeQuickTab = tBtn.getAttribute("data-quick-mode-tab") || "task";
+      renderQuickAddTaskModal(modalRoot, callbacks, { editingTask });
+    })
+  );
   uploadDocBtn?.addEventListener("click", () => uploadDocInp?.click());
   uploadDocInp?.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
