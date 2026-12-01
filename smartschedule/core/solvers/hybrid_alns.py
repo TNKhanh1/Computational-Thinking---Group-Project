@@ -54,7 +54,10 @@ class HybridALNSSolver(BaseScheduler):
         pinned_blocks: Optional[List[ScheduleBlock]] = None,
     ) -> Tuple[ScheduleOutput, TimeGridManager]:
         t0 = time.perf_counter()
-        total_budget_sec = 0.65
+        # Callers (e.g. ScheduleController.solve_adaptive) may shrink the budget so an escalation
+        # never pushes the end-to-end request past the 1000 ms SLA.
+        override = getattr(self, "time_budget_override", None)
+        total_budget_sec = min(0.65, float(override)) if override else 0.65
 
         (
             ctx,

@@ -1,0 +1,414 @@
+metric                                  before           after
+cases                                       60              60
+high_productivity                           29              30
+g1_violations_total                          0               0
+unplaced_on_feasible                         1               0
+mean_deadline_value_pct                  93.94           95.87
+mean_heavy_peak_pct                      71.59           74.23
+off_peak_heavy_total                        45              17
+mean_recovery_pct                        91.65           90.56
+forced_advance_total                        13               0
+mean_last10h_crowding_pct                 1.75            1.27
+mean_shock25_pct                         86.36           88.78
+mean_shock50_pct                          75.3           67.53
+context_switches_total                     394             427
+adjacent_heavy_total                        56              95
+post_class_viol_total                        6               5
+mean_daily_std_min                      103.55            95.9
+mean_preferred_window_pct                69.79           70.35
+critical_breaches_total                     90             100
+moderate_warnings_total                    116              95
+escalations                                  0               1
+wall_ms_mean                             268.1           308.4
+wall_ms_p95                             1015.1           810.6
+wall_ms_max                             1117.0           855.6
+verdicts before: {'HIGH_PRODUCTIVITY': 29, 'FEASIBLE_BUT_LOW_PRODUCTIVITY': 16, 'OVERLOAD_TRIAGE': 15}
+verdicts after:  {'HIGH_PRODUCTIVITY': 30, 'FEASIBLE_BUT_LOW_PRODUCTIVITY': 15, 'OVERLOAD_TRIAGE': 15}
+
+Per-case verdict changes:
+  [same-tier] REGIME_1_LOOSE_FEASIBLE#42: HIGH_PRODUCTIVITY -> HIGH_PRODUCTIVITY | unplaced 0->0
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=62.43%, <10h=4.35%)
+  [same-tier] REGIME_1_LOOSE_FEASIBLE#101: HIGH_PRODUCTIVITY -> HIGH_PRODUCTIVITY | unplaced 0->0
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=63.49%, <10h=2.93%)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=67.18%, <10h=1.46%)
+  [BETTER] REGIME_1_LOOSE_FEASIBLE#202: FEASIBLE_BUT_LOW_PRODUCTIVITY -> HIGH_PRODUCTIVITY | unplaced 0->0
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=66.58%, <10h=0.0%)
+      - fixed MOD : PACE-BALANCE: SJL=187.5p (PHASE_DELAY)
+  [same-tier] REGIME_2_TIGHT_DEADLINE_CLUSTER#42: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 5/22 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 5)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=65.52%, <10h=12.05%)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 70.37%
+      + new   MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 3/22 phiên nặng
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 5)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=64.83%, <10h=8.43%)
+      + new   MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 78.52%
+  [same-tier] REGIME_2_TIGHT_DEADLINE_CLUSTER#101: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 5 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 780p (>600p)
+      + new   CRIT: BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng quá thấp (17.72%)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 255p (>180p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 9/26 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 19 lần (ngưỡng 5)
+      - fixed MOD : PACE-BALANCE: SJL=300.0p (PHASE_DELAY)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 81.97%
+      + new   MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 6/26 phiên nặng
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 21 lần (ngưỡng 5)
+      + new   MOD : PACE-BALANCE: SJL=255.0p (PHASE_DELAY)
+      + new   MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 83.61%
+  [same-tier] REGIME_2_TIGHT_DEADLINE_CLUSTER#202: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 2 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (5 ngày)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (4 ngày)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 8/23 phiên nặng
+      - fixed MOD : BREAK-SAFE: Có 1 block nặng load=3 đặt sát ngay sau giờ lớp dài không đệm nghỉ
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 5)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=69.86%, <10h=4.22%)
+      - fixed MOD : PACE-BALANCE: SJL=270.0p (PHASE_DELAY)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 76.34%
+      + new   MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 6/23 phiên nặng
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 17 lần (ngưỡng 5)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=70.18%, <10h=9.64%)
+      + new   MOD : PACE-BALANCE: SJL=285.0p (PHASE_DELAY)
+      + new   MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 80.92%
+  [same-tier] REGIME_2_TIGHT_DEADLINE_CLUSTER#303: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng quá thấp (21.28%)
+      - fixed CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 210p (>180p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 765p (>600p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 4/17 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 5)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=73.09%, <10h=5.42%)
+      - fixed MOD : PACE-BALANCE: SJL=255.0p (PHASE_DELAY)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 79.41%
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (36.17%)
+      + new   MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 2/17 phiên nặng
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 5)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=67.66%, <10h=5.42%)
+      + new   MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 76.47%
+  [same-tier] REGIME_2_TIGHT_DEADLINE_CLUSTER#404: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng quá thấp (18.31%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      + new   CRIT: BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng quá thấp (22.54%)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 270p (>180p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 720p (>600p)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 165p (>120p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 4/24 phiên nặng
+      - fixed MOD : BREAK-SAFE: Có 1 block nặng load=3 đặt sát ngay sau giờ lớp dài không đệm nghỉ
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 5)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=67.75%, <10h=4.91%)
+      - fixed MOD : PACE-BALANCE: SJL=270.0p (PHASE_DELAY)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 84.03%
+      + new   MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 2/24 phiên nặng
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 16 lần (ngưỡng 5)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=73.1%, <10h=10.43%)
+      + new   MOD : PACE-BALANCE: SJL=217.5p (PHASE_DELAY)
+      + new   MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 81.51%
+  [same-tier] REGIME_5_OVERLOAD_INFEASIBLE#42: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 5->4
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/5 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/5 phiên nặng (60.0%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 840p (>600p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : PACE-BALANCE: SJL=585.0p (PHASE_DELAY)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=370.21p > 312.23p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.07%
+      + new   MOD : BREAK-SAFE: Có 1 block nặng load=3 đặt sát ngay sau giờ lớp dài không đệm nghỉ
+      + new   MOD : PACE-BALANCE: SJL=712.5p (PHASE_ADVANCE)
+      + new   MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=387.34p > 312.23p)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.48%
+  [same-tier] REGIME_5_OVERLOAD_INFEASIBLE#101: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 5->4
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/5 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/5 phiên nặng (60.0%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 840p (>600p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : PACE-BALANCE: SJL=585.0p (PHASE_DELAY)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=370.21p > 312.23p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.07%
+      + new   MOD : BREAK-SAFE: Có 1 block nặng load=3 đặt sát ngay sau giờ lớp dài không đệm nghỉ
+      + new   MOD : PACE-BALANCE: SJL=712.5p (PHASE_ADVANCE)
+      + new   MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=387.34p > 312.23p)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.48%
+  [same-tier] REGIME_5_OVERLOAD_INFEASIBLE#202: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 5->4
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/5 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/5 phiên nặng (60.0%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 840p (>600p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : PACE-BALANCE: SJL=585.0p (PHASE_DELAY)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=370.21p > 312.23p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.07%
+      + new   MOD : PACE-BALANCE: SJL=712.5p (PHASE_ADVANCE)
+      + new   MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=387.51p > 312.23p)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.48%
+  [same-tier] REGIME_5_OVERLOAD_INFEASIBLE#303: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 5->4
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/5 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/5 phiên nặng (60.0%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 840p (>600p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : PACE-BALANCE: SJL=585.0p (PHASE_DELAY)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=370.21p > 312.23p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.07%
+      + new   MOD : PACE-BALANCE: SJL=712.5p (PHASE_ADVANCE)
+      + new   MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=387.51p > 312.23p)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.48%
+  [same-tier] REGIME_5_OVERLOAD_INFEASIBLE#404: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 5->4
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/5 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 225p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/5 phiên nặng (60.0%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 840p (>600p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : PACE-BALANCE: SJL=585.0p (PHASE_DELAY)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=370.21p > 312.23p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.07%
+      + new   MOD : PACE-BALANCE: SJL=712.5p (PHASE_ADVANCE)
+      + new   MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=387.51p > 312.23p)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.48%
+  [same-tier] FUZZ_TIGHT#1001: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 795p (>600p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 825p (>600p)
+      - fixed MOD : PACE-BALANCE: SJL=195.0p (PHASE_DELAY)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (32.09%)
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (41.79%)
+  [same-tier] FUZZ_TIGHT#1002: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 7 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 360p (>180p)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (5 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 795p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 12.77% priority sống sót
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 675p (>600p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 19/24 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 23 lần (ngưỡng 11)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=312.05p > 180.0p)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (30.87%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 21 lần (ngưỡng 14)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 79.79%
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (44.81%)
+  [same-tier] FUZZ_TIGHT#1003: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 660p (>600p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 705p (>600p)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (47.59%)
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (45.61%)
+  [same-tier] FUZZ_TIGHT#1004: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 690p (>600p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 705p (>600p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 7)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (29.56%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 10 lần (ngưỡng 7)
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (38.92%)
+  [same-tier] FUZZ_TIGHT#1005: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 150p (>120p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (1)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 13 lần (ngưỡng 7)
+      - fixed MOD : SHOCK-SAFE: Buffer=92.31%, Shock@+25% còn 83.33%
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (39.76%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 7)
+      + new   MOD : SHOCK-SAFE: Buffer=92.31%, Shock@+25% còn 79.49%
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (46.59%)
+  [same-tier] FUZZ_TIGHT#1006: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 8 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 285p (>180p)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (4 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 795p (>600p)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (3 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 750p (>600p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 9/23 phiên nặng
+      - fixed MOD : BREAK-SAFE: Có 1 block nặng load=3 đặt sát ngay sau giờ lớp dài không đệm nghỉ
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 21 lần (ngưỡng 13)
+      - fixed MOD : PACE-BALANCE: SJL=195.0p (PHASE_DELAY)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 81.4%
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (39.23%)
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (32.18%)
+      + new   MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 180p (>120p)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 17 lần (ngưỡng 14)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=71.99%, <10h=0.72%)
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (38.67%)
+  [same-tier] FUZZ_TIGHT#1007: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 1->0
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 750p (>600p)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      - fixed MOD : DAILY-CAP: Cụm nặng sát nhau (0) hoặc kẹp sát bữa ăn load>=2 (2)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 18 lần (ngưỡng 7)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (46.06%)
+      - fixed MOD : USER-PREF: Tỷ lệ giữ thói quen HABIT thấp (75.0%)
+      + new   MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 165p (>120p)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 7)
+  [same-tier] FUZZ_TIGHT#1008: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 7 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 330p (>180p)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (4 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 750p (>600p)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 690p (>600p)
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 13/22 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 14)
+      - fixed MOD : PACE-BALANCE: Tổng tải ngày (lớp+tự học) lệch cao (std=209.81p > 180.0p)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 72.38%
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (35.84%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 19 lần (ngưỡng 14)
+  [same-tier] FUZZ_TIGHT#1009: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 780p (>600p)
+      + new   CRIT: BIO-SYNC: Đặt 2 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 675p (>600p)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      - fixed MOD : USER-PREF: Khớp khung giờ ưa thích thấp (47.46%)
+  [same-tier] FUZZ_TIGHT#1010: FEASIBLE_BUT_LOW_PRODUCTIVITY -> FEASIBLE_BUT_LOW_PRODUCTIVITY | unplaced 0->0
+      - fixed CRIT: BIO-SYNC: Đặt 1 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 65.43% priority sống sót
+      - fixed MOD : BREAK-SAFE: Crunch Tier 1 cắt nghỉ >10p ở 1/13 phiên nặng
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 13 lần (ngưỡng 7)
+      - fixed MOD : SHOCK-SAFE: Buffer=0.0%, Shock@+25% còn 75.31%
+      + new   MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 150p (>120p)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 17 lần (ngưỡng 7)
+      + new   MOD : USER-PREF: Khớp khung giờ ưa thích thấp (38.69%)
+  [same-tier] FUZZ_OVERLOAD#1001: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 9->7
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 765p (>600p)
+      + new   CRIT: BIO-SYNC: Đặt 2 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 3/16 phiên nặng (81.25%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (3 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      - fixed MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (44.23%)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 11 lần (ngưỡng 7)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 77.22%
+      + new   MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 180p (>120p)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 17 lần (ngưỡng 7)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.68%
+  [same-tier] FUZZ_OVERLOAD#1002: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 26->20
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/28 phiên nặng (96.43%)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 705p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 55.67% priority sống sót
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 270p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 10/37 phiên nặng (72.97%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (8 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 780p (>600p)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 40.89% priority sống sót
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 22 lần (ngưỡng 14)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 25 lần (ngưỡng 14)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=60.57%, <10h=0.32%)
+  [same-tier] FUZZ_OVERLOAD#1003: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 13->9
+      - fixed CRIT: BIO-SYNC: Đặt 2 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/8 phiên nặng (87.5%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 705p (>600p)
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 270p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 5/13 phiên nặng (61.54%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 10 lần (ngưỡng 7)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 72.34%
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (32.08%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 12 lần (ngưỡng 7)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=77.02%, <10h=0.0%)
+  [same-tier] FUZZ_OVERLOAD#1004: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 12->12
+      - fixed CRIT: BIO-SYNC: Đặt 1 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (1 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      + new   CRIT: BIO-SYNC: Đặt 4 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 195p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/16 phiên nặng (93.75%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 765p (>600p)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 23 lần (ngưỡng 7)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=66.19%, <10h=1.06%)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 71.03%
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 18 lần (ngưỡng 7)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=62.44%, <10h=1.38%)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 72.9%
+  [same-tier] FUZZ_OVERLOAD#1005: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 15->15
+      - fixed CRIT: BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng quá thấp (12.5%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 58.2% priority sống sót
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 750p (>600p)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 62.3% priority sống sót
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 14 lần (ngưỡng 7)
+      - fixed MOD : NO-CRAM: Khởi phát muộn (heavy onset=79.25%, <10h=2.66%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 19 lần (ngưỡng 7)
+  [same-tier] FUZZ_OVERLOAD#1006: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 14->9
+      - fixed CRIT: BIO-SYNC: Đặt 1 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/15 phiên nặng (93.33%)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 690p (>600p)
+      + new   CRIT: BIO-SYNC: Đặt 2 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 345p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 11/24 phiên nặng (54.17%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (4 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 855p (>600p)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 64.89% priority sống sót
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 12 lần (ngưỡng 7)
+      - fixed MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 73.4%
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 20 lần (ngưỡng 7)
+  [same-tier] FUZZ_OVERLOAD#1007: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 12->10
+      - fixed CRIT: BIO-SYNC: Đặt 4 block load=3 vào giờ năng lượng thấp (energy=1) dù còn khe tốt hơn
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/10 phiên nặng (80.0%)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 735p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 61.86% priority sống sót
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 285p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 4/14 phiên nặng (71.43%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (3 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 780p (>600p)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 150p (>120p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 9 lần (ngưỡng 7)
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (41.27%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 7)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=70.28%, <10h=0.0%)
+      + new   MOD : SHOCK-SAFE: Buffer=100.0%, Shock@+25% còn 74.23%
+  [same-tier] FUZZ_OVERLOAD#1008: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 27->16
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/23 phiên nặng (95.65%)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (3 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 675p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 63.8% priority sống sót
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 345p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 16/38 phiên nặng (57.89%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (7 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 765p (>600p)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 58.9% priority sống sót
+      - fixed MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (46.43%)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (43.75%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 29 lần (ngưỡng 14)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=71.14%, <10h=0.47%)
+  [same-tier] FUZZ_OVERLOAD#1009: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 18->13
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 4/17 phiên nặng (76.47%)
+      - fixed CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (2 ngày)
+      - fixed CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 810p (>600p)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 39.71% priority sống sót
+      + new   CRIT: BREAK-SAFE: Chuỗi học liên tục load>=2 kéo dài 360p (>180p)
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 10/17 phiên nặng (41.18%)
+      + new   CRIT: DAILY-CAP: Dồn >2 phiên nặng trong cùng 1 ngày (3 ngày)
+      + new   CRIT: DAILY-CAP: Tổng tải ngày (lớp+tự học) đỉnh 855p (>600p)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 40.44% priority sống sót
+      - fixed MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (40.54%)
+      - fixed MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 135p (>120p)
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 19 lần (ngưỡng 7)
+      + new   MOD : BIO-SYNC: Khớp giờ đỉnh khả thi cho việc nặng dưới kỳ vọng (29.73%)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 18 lần (ngưỡng 7)
+      + new   MOD : NO-CRAM: Khởi phát muộn (heavy onset=63.84%, <10h=0.82%)
+  [same-tier] FUZZ_OVERLOAD#1010: OVERLOAD_TRIAGE -> OVERLOAD_TRIAGE | unplaced 14->13
+      - fixed CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 1/21 phiên nặng (95.24%)
+      - fixed CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 55.12% priority sống sót
+      + new   CRIT: BREAK-SAFE: Thiếu nghỉ >10p sau 2/21 phiên nặng (90.48%)
+      + new   CRIT: SHOCK-SAFE: Dưới sốc +25% chỉ còn 57.48% priority sống sót
+      - fixed MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 15 lần (ngưỡng 7)
+      + new   MOD : BREAK-SAFE: Chuỗi học liên tục load>=2 dài 150p (>120p)
+      + new   MOD : FOCUS-FLOW: Đổi loại việc/môn liên tiếp 20 lần (ngưỡng 7)

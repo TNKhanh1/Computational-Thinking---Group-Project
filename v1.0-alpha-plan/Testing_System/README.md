@@ -34,3 +34,12 @@ group03-smartschedule-baseline\.venv\Scripts\python.exe -B -m Testing_System.cli
 group03-smartschedule-baseline\.venv\Scripts\python.exe -B -m Testing_System.cli --mode fuzz --seeds 1041 1001 1049 --tier auto
 ```
 Trên Windows console nên đặt `$env:PYTHONIOENCODING="utf-8"` trước khi chạy CLI để in được tiếng Việt.
+
+## Benchmark thuật toán sản phẩm (`production_bench.py`)
+Đo riêng thuật toán duy nhất đang chạy trong app (`solve_adaptive` → `SCORED_GREEDY`) trên 60 đề chính hoặc 100 đề holdout, chấm bằng `ScheduleEvaluator`, và so sánh 2 lần chạy. Chạy từ thư mục `v1.0-alpha-plan/`, không chạy song song 2 benchmark (pha ALNS bị giới hạn theo thời gian thực):
+```powershell
+..\group03-smartschedule-baseline\.venv\Scripts\python.exe -B -m Testing_System.production_bench --out Testing_System/reports/algo_opt/final.json
+..\group03-smartschedule-baseline\.venv\Scripts\python.exe -B -m Testing_System.production_bench --corpus holdout --out Testing_System/reports/algo_opt/holdout_final.json
+..\group03-smartschedule-baseline\.venv\Scripts\python.exe -B -m Testing_System.production_bench --compare Testing_System/reports/algo_opt/baseline.json Testing_System/reports/algo_opt/final.json
+```
+Kết quả & giải thích các tối ưu: [`../Testing_Plan/Algorithm_Optimization_Notes.md`](../Testing_Plan/Algorithm_Optimization_Notes.md).

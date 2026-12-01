@@ -5,6 +5,7 @@ Local Repair (M4), Estimate Buffer (Feature 001 + Presentation2 COGNITIVE_LOAD),
 """
 
 from datetime import datetime, timedelta, timezone
+import time
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
@@ -44,6 +45,9 @@ class ScheduleController:
     """Central domain facade used by both CLI benchmarks and FastAPI endpoints."""
 
     SOLVER_REGISTRY: Dict[str, Type[BaseScheduler]] = SOLVER_REGISTRY
+    # End-to-end wall budget for solve_adaptive (greedy + optional escalation), under the 1000 ms SLA.
+    ADAPTIVE_SLA_BUDGET_SEC: float = 0.90
+    ADAPTIVE_MIN_ESCALATION_SEC: float = 0.30
 
     @classmethod
     def get_solver(cls, algorithm: str = "EDF") -> BaseScheduler:
@@ -148,8 +152,11 @@ class ScheduleController:
         tasks: List[Task],
         algorithm: str = "EDF",
         pinned_blocks: Optional[List[ScheduleBlock]] = None,
+        time_budget_sec: Optional[float] = None,
     ) -> Tuple[ScheduleOutput, TimeGridManager]:
         solver = cls.get_solver(algorithm)
+        if time_budget_sec is not None:
+            setattr(solver, "time_budget_override", float(time_budget_sec))
         all_tasks = cls.expand_personal_habits(profile, tasks)
         buffered_tasks = cls.apply_estimate_buffer(profile, all_tasks)
         rhythm_tasks = cls.apply_profile_work_rhythm(profile, buffered_tasks)
@@ -173,6 +180,7 @@ class ScheduleController:
         100% unchanged for deterministic benchmark suites.
         """
         req_algo = (algorithm or "SCORED_GREEDY").strip().upper()
+        t_start = time.perf_counter()
         out, grid = cls.solve_schedule(
             profile=profile,
             tasks=tasks,
@@ -185,17 +193,23 @@ class ScheduleController:
             and getattr(out.overload, "error_type", "") == "CAPACITY_SHORTAGE"
             and int(getattr(out.overload, "shortage_minutes", 0) or 0) > 120
         )
+        # improve-algorithm O6: SCORED_GREEDY already runs a warm-started ALNS refinement on its own
+        # leftovers, so the cold HYBRID_ALNS second opinion only runs with whatever is left of the
+        # end-to-end SLA budget (never the old fixed +650 ms that pushed overloaded weeks past 1 s).
+        remaining_sec = cls.ADAPTIVE_SLA_BUDGET_SEC - (time.perf_counter() - t_start)
         if (
             req_algo == "SCORED_GREEDY"
             and out.summary.tasks_unplaced > 0
             and "HYBRID_ALNS" in cls.SOLVER_REGISTRY
             and not is_hard_capacity_overload
+            and remaining_sec >= cls.ADAPTIVE_MIN_ESCALATION_SEC
         ):
             alns_out, alns_grid = cls.solve_schedule(
                 profile=profile,
                 tasks=tasks,
                 algorithm="HYBRID_ALNS",
                 pinned_blocks=pinned_blocks,
+                time_budget_sec=remaining_sec - 0.05,
             )
             if (
                 alns_out.summary.tasks_unplaced < out.summary.tasks_unplaced

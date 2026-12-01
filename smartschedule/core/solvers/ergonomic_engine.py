@@ -165,10 +165,6 @@ def _is_habit_task(task: Task, deadline_slot: Optional[int]) -> bool:
     return deadline_slot is None or cat in ("HABIT", "PERSONAL_HABIT", "CHORE", "CHORES")
 
 
-def _shock25_extra_slots(dur_slots: int) -> int:
-    return int(math.ceil(dur_slots * 0.25))
-
-
 def _make_chunks_from_durations(
     task: Task,
     durations_slots: Sequence[int],
@@ -341,8 +337,86 @@ class ErgonomicContext:
     pacing_style: str = ""
     recovery_style: str = ""
     task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = field(default_factory=dict)
-    # Whether grid has free Peak (>=2 energy) span per chunk length (for CRIT check accuracy)
-    has_non_low_energy_span_cache: Dict[int, bool] = field(default_factory=dict)
+    # --- improve-algorithm (O1/O2): evaluator-exact shock & circadian models -------------------
+    # Prefix count of HARD-locked slots (SLEEP or OCCUPIED: class/meal/fixed) -> O(1) shock collision test.
+    pref_hard: List[int] = field(default_factory=list)
+    # peak_run[s] = length of the contiguous (FREE and energy==3) run ending at slot s (inclusive).
+    peak_run: List[int] = field(default_factory=list)
+    # Raw (un-buffered) estimate per task; None for tasks synthesized from profile.personal_habits
+    # (the evaluator has no raw counterpart for those and shocks their planned duration instead).
+    task_raw_min: Dict[str, Optional[int]] = field(default_factory=dict)
+    task_planned_min: Dict[str, int] = field(default_factory=dict)
+    shock25_slots_cache: Dict[Tuple[str, int], int] = field(default_factory=dict)
+    peak_window_cache: Dict[Tuple[int, int, int], bool] = field(default_factory=dict)
+    better_window_cache: Dict[Tuple[int, int, int], bool] = field(default_factory=dict)
+
+    def shock25_slots(self, task_id: str, dur_slots: int) -> int:
+        """
+        Slots a unit of `dur_slots` really occupies under a +25% overrun of the RAW estimate
+        (exact mirror of Testing_System `_simulate_shock_survival`). The planning-fallacy buffer
+        absorbs part (often all) of the shock, so this is usually <= dur_slots.
+        """
+        key = (task_id, dur_slots)
+        cached = self.shock25_slots_cache.get(key)
+        if cached is not None:
+            return cached
+        raw_min = self.task_raw_min.get(task_id)
+        chunk_min = dur_slots * MINUTES_PER_SLOT
+        if raw_min is not None:
+            total_planned = max(MINUTES_PER_SLOT, self.task_planned_min.get(task_id, chunk_min))
+            raw_chunk_min = raw_min * (chunk_min / float(total_planned))
+            raw_base = max(1, int(math.ceil(raw_chunk_min / float(MINUTES_PER_SLOT) - 1e-9)))
+            out = max(raw_base, int(math.ceil((raw_chunk_min * 1.25) / float(MINUTES_PER_SLOT) - 1e-9)))
+        else:
+            out = max(dur_slots, int(math.ceil((chunk_min * 1.25) / float(MINUTES_PER_SLOT) - 1e-9)))
+        self.shock25_slots_cache[key] = out
+        return out
+
+    def shock25_overflow_slots(self, task_id: str, dur_slots: int) -> int:
+        """Slots spilling PAST the planned end under +25% shock (0 when the buffer absorbs it)."""
+        return max(0, self.shock25_slots(task_id, dur_slots) - dur_slots)
+
+    def span_has_hard_lock(self, start_slot: int, end_slot: int) -> bool:
+        end_slot = min(end_slot, self.horizon_slots)
+        if end_slot <= start_slot:
+            return False
+        return (self.pref_hard[end_slot] - self.pref_hard[start_slot]) > 0
+
+    def has_peak_window(self, ready_slot: int, limit_slot: int, span: int) -> bool:
+        """Mirror of evaluator `_has_contiguous_peak_slot`: a FREE all-energy-3 run of `span` inside [ready, limit)."""
+        ready_slot = max(0, ready_slot)
+        limit_slot = min(self.horizon_slots, limit_slot)
+        key = (ready_slot, limit_slot, span)
+        cached = self.peak_window_cache.get(key)
+        if cached is not None:
+            return cached
+        ok = False
+        run = self.peak_run
+        for s in range(ready_slot + span - 1, limit_slot):
+            if run[s] >= span:
+                ok = True
+                break
+        self.peak_window_cache[key] = ok
+        return ok
+
+    def has_better_energy_window(self, ready_slot: int, limit_slot: int, span: int) -> bool:
+        """Base-grid version of evaluator `_has_better_energy_window` (avg energy >= 2 inside [ready, limit))."""
+        ready_slot = max(0, ready_slot)
+        limit_slot = min(self.horizon_slots, limit_slot)
+        key = (ready_slot, limit_slot, span)
+        cached = self.better_window_cache.get(key)
+        if cached is not None:
+            return cached
+        ok = False
+        req_e = 2 * span
+        pf, pe = self.pref_free, self.pref_energy_sum
+        for s in range(ready_slot, limit_slot - span + 1):
+            e = s + span
+            if (pf[e] - pf[s]) == span and (pe[e] - pe[s]) >= req_e:
+                ok = True
+                break
+        self.better_window_cache[key] = ok
+        return ok
 
     @classmethod
     def build(
@@ -671,6 +745,30 @@ class ErgonomicContext:
             recovery_style=recovery_style,
             task_avoid_day_rules=task_avoid_day_rules,
         )
+
+        # O1: hard-lock prefix (SLEEP / OCCUPIED) + raw estimates for the evaluator-exact shock model
+        pref_hard = [0] * (H + 1)
+        for s in range(H):
+            pref_hard[s + 1] = pref_hard[s] + (1 if (is_sleep[s] or is_occupied[s]) else 0)
+        ctx.pref_hard = pref_hard
+        synthesized_habit_ids: Set[str] = set()
+        for h in getattr(profile, "personal_habits", None) or []:
+            freq = max(1, int(getattr(h, "frequency_per_week", 1) or 1))
+            if freq > 1:
+                synthesized_habit_ids.update(f"{h.habit_id}_{occ}" for occ in range(1, freq + 1))
+            else:
+                synthesized_habit_ids.add(h.habit_id)
+        for tid, t in tasks_by_id.items():
+            ctx.task_planned_min[tid] = t.get_planned_duration_min()
+            ctx.task_raw_min[tid] = None if tid in synthesized_habit_ids else int(t.duration_min)
+
+        # O2: contiguous FREE energy==3 run lengths for the evaluator-exact "achievable peak" test
+        peak_run = [0] * H
+        run = 0
+        for s in range(H):
+            run = run + 1 if (is_free_base[s] and energy_levels[s] == 3) else 0
+            peak_run[s] = run
+        ctx.peak_run = peak_run
         return ctx
 
     def is_span_allowed_for_task(self, task_id: str, start_slot: int, end_slot: int) -> bool:
@@ -689,23 +787,6 @@ class ErgonomicContext:
     def span_energy_sum(self, start_slot: int, end_slot: int) -> int:
         return self.pref_energy_sum[end_slot] - self.pref_energy_sum[start_slot]
 
-    def has_non_low_energy_span(self, dur_slots: int) -> bool:
-        """True iff there exists at least one locked-free span of `dur_slots` with avg_energy >= 2.0."""
-        cached = self.has_non_low_energy_span_cache.get(dur_slots)
-        if cached is not None:
-            return cached
-        ok = False
-        limit = self.horizon_slots - dur_slots + 1
-        req_e = 2 * dur_slots
-        for s in range(self.now_slot, limit):
-            e = s + dur_slots
-            if (self.pref_free[e] - self.pref_free[s]) == dur_slots and (
-                self.pref_energy_sum[e] - self.pref_energy_sum[s]
-            ) >= req_e:
-                ok = True
-                break
-        self.has_non_low_energy_span_cache[dur_slots] = ok
-        return ok
 
 
 class ScheduleState:
@@ -924,8 +1005,10 @@ def score_candidate_unit(
         has_low_slot = (ctx.pref_low[end_slot] - ctx.pref_low[start_slot]) > 0
         peak_cnt = ctx.pref_peak[end_slot] - ctx.pref_peak[start_slot]
         if is_l3:
-            if has_low_slot and ctx.has_non_low_energy_span(dur):
-                crit_pen += 50  # CRIT: off_peak_heavy_mismatch_count
+            if has_low_slot and ctx.has_better_energy_window(
+                ctx.eff_earliest[task.task_id], raw_dl if raw_dl is not None else ctx.horizon_slots, dur
+            ):
+                crit_pen += 50  # CRIT: off_peak_heavy_mismatch_count (only if THIS task's window has a better span)
             elif avg_e < 2.0:
                 warn_pen += 10
             # Reward Peak energy==3 strongly (> SJL/onset) so L3 prioritizes Peak slots first (#5 before #10)
@@ -1059,22 +1142,25 @@ def score_candidate_unit(
     if left_unit is not None and left_unit.category == task.category and prev_end_gap is not None and prev_end_gap <= 4:
         cost -= 2.5  # Category batch bonus
 
-    # 7. +25% Shock Headroom Check (crucial for shock25_pct >= 85% / 100%)
-    shock_extra = _shock25_extra_slots(dur)
-    shock_limit = min(ctx.horizon_slots, end_slot + shock_extra)
-    if end_slot + shock_extra > ctx.horizon_slots:
-        cost += 18.0
-    else:
-        for s in range(end_slot, shock_limit):
-            if not ctx.is_free_base[s]:
-                cost += 16.0  # Direct collision with SLEEP or OCCUPIED under +25% shock!
-                break
-            if state.slot_owner[s]:
-                cost += 6.0   # Would cascade into next study block
-                break
+    # 7. +25% Shock Headroom Check (O1: only the part of a +25% RAW overrun the buffer cannot absorb)
+    shock_extra = ctx.shock25_overflow_slots(task.task_id, dur)
+    if shock_extra > 0:
+        shock_end = end_slot + shock_extra
+        if shock_end > ctx.horizon_slots:
+            cost += 18.0
+        elif ctx.span_has_hard_lock(end_slot, shock_end):
+            cost += 16.0  # Direct collision with SLEEP or OCCUPIED under +25% shock!
+        elif raw_dl is not None and shock_end > raw_dl:
+            cost += 16.0  # Overrun would blow the deadline
+        else:
+            owners = state.slot_owner
+            for s in range(end_slot, shock_end):
+                if owners[s]:
+                    cost += 6.0   # Would cascade into next study block
+                    break
     # Also avoid placing immediately inside an existing block's +25% shock tail!
     if left_unit is not None and prev_end_gap is not None:
-        left_shock = _shock25_extra_slots(left_unit.duration_slots)
+        left_shock = ctx.shock25_overflow_slots(left_unit.task_id, left_unit.duration_slots)
         if prev_end_gap < left_shock:
             cost += 5.5
 
@@ -1168,31 +1254,91 @@ def score_candidate_unit(
     return flags, cost
 
 
-def _simulate_shock25_rate(state: ScheduleState) -> float:
-    """Exact replica of Testing_System _simulate_shock_survival(..., +25%)."""
+def _has_counterfactual_better_window(state: ScheduleState, unit: UnitPlacement, ready_slot: int, limit_slot: int) -> bool:
+    """
+    Mirror of the checker's off-peak test: with every OTHER block kept in place and `unit` lifted
+    out, is there a FREE span of the same length with average energy >= 2 inside [ready, limit)?
+    """
     ctx = state.ctx
-    units = state.all_units()
-    if not units:
-        return 100.0
-    placed_tids = {u.task_id for u in units}
-    failed_tids: Set[str] = set()
-    cur_end = -1
+    span = unit.duration_slots
+    ready_slot = max(0, ready_slot)
+    limit_slot = min(ctx.horizon_slots, limit_slot)
+    if limit_slot - ready_slot < span or not ctx.has_better_energy_window(ready_slot, limit_slot, span):
+        return False
+    owners = state.slot_owner
+    free_base = ctx.is_free_base
+    energy = ctx.energy_levels
+    u_tid, u_s, u_e = unit.task_id, unit.start_slot, unit.end_slot
+    req_e = 2 * span
+    ok_run = 0
+    e_win = 0
+    for s in range(ready_slot, limit_slot):
+        free = free_base[s] and (not owners[s] or (owners[s] == u_tid and u_s <= s < u_e))
+        ok_run = ok_run + 1 if free else 0
+        e_win += energy[s]
+        if s - ready_slot >= span:
+            e_win -= energy[s - span]
+        if ok_run >= span and e_win >= req_e:
+            return True
+    return False
+
+
+def _simulate_shock25_rate(state: ScheduleState, units: Optional[List[UnitPlacement]] = None) -> float:
+    """
+    Evaluator-exact replica of Testing_System `_simulate_shock_survival(..., +25%)` (improve-algorithm O1).
+
+    The previous engine model diverged from the checker in four ways, which made the optimiser
+    chase phantom SHOCK-SAFE breaches on tight weeks and miss real ones on overloaded weeks:
+      1. it shocked the BUFFERED duration (+25% on top of the 1.20/1.35 planning-fallacy buffer)
+         instead of the RAW estimate the buffer was built to absorb;
+      2. it scored survival as an unweighted share of PLACED tasks (habits included, unplaced
+         deadline tasks silently excluded) instead of the PRIORITY share of all DEADLINE tasks;
+      3. it ignored deadline overruns and prerequisite (DAG) domino failures;
+      4. it treated soft-blocked FREE slots as collisions while the checker only fails on SLEEP/OCCUPIED.
+    """
+    ctx = state.ctx
+    if units is None:
+        units = state.all_units()
+    H = ctx.horizon_slots
+    failed: Set[str] = set()
+    actual_end: Dict[str, int] = {}
+    prev_end = -1
     for u in units:
-        eff_start = u.start_slot if cur_end <= u.start_slot else cur_end
-        shock_slots = u.duration_slots + _shock25_extra_slots(u.duration_slots)
-        eff_end = eff_start + shock_slots
-        if eff_end > ctx.horizon_slots:
-            failed_tids.add(u.task_id)
-        else:
-            for s in range(eff_start, eff_end):
-                if not ctx.is_free_base[s]:
-                    failed_tids.add(u.task_id)
-                    break
-        cur_end = eff_end
-    total = len(placed_tids)
-    if total == 0:
+        tid = u.task_id
+        shocked = ctx.shock25_slots(tid, u.duration_slots)
+        eff_start = prev_end if prev_end > u.start_slot else u.start_slot
+        eff_end = eff_start + shocked
+        for pid in ctx.preds_map.get(tid, ()):
+            if pid in failed or actual_end.get(pid, 0) > eff_start:
+                failed.add(tid)
+                break
+        if eff_end > H or ctx.span_has_hard_lock(u.start_slot, eff_end):
+            failed.add(tid)
+        dl = ctx.raw_deadline.get(tid)
+        if dl is not None and eff_end > dl:
+            failed.add(tid)
+        if eff_end > actual_end.get(tid, 0):
+            actual_end[tid] = eff_end
+        prev_end = eff_end
+
+    total_prio = 0
+    survived_prio = 0
+    for tid, is_dl in ctx.task_is_deadline.items():
+        if not is_dl:
+            continue
+        pr = ctx.tasks_by_id[tid].priority
+        total_prio += pr
+        if tid in failed or not state.is_task_fully_placed(tid):
+            continue
+        t_units = state.units_by_task.get(tid) or []
+        dl = ctx.raw_deadline.get(tid)
+        if dl is None:
+            dl = H
+        if t_units and max(x.end_slot for x in t_units) <= dl:
+            survived_prio += pr
+    if total_prio == 0:
         return 100.0
-    return 100.0 * float(total - len(failed_tids)) / float(total)
+    return round(100.0 * survived_prio / float(total_prio), 2)
 
 
 def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
@@ -1236,7 +1382,7 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
 
     off_peak_heavy_mismatch = 0
     l3_slots_total = 0
-    l3_weighted_e = 0.0
+    l3_free_units: List[UnitPlacement] = []
     l3_total_blocks = 0
     l3_recovered_blocks = 0
     post_class_viol = 0
@@ -1278,11 +1424,8 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
         if is_l3:
             l3_total_blocks += 1
             l3_slots_total += dur
-            if ctx.energy_aware:
-                esum = ctx.pref_energy_sum[u.end_slot] - ctx.pref_energy_sum[u.start_slot]
-                l3_weighted_e += esum
-                if (ctx.pref_low[u.end_slot] - ctx.pref_low[u.start_slot]) > 0 and ctx.has_non_low_energy_span(dur):
-                    off_peak_heavy_mismatch += 1
+            if ctx.energy_aware and not u.is_pinned:
+                l3_free_units.append(u)
             if state.crunch_tier_used == 0 and state.is_recovery_slot(u.end_slot):
                 l3_recovered_blocks += 1
             if ctx.after_long_class[u.start_slot]:
@@ -1321,14 +1464,37 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
 
         prev_u = u
 
-    if ctx.energy_aware and l3_slots_total > 0:
-        apk_pct = 100.0 * (l3_weighted_e / float(l3_slots_total) - 1.0) / 2.0
-        if off_peak_heavy_mismatch >= 1 or apk_pct < 25.0:
+    # O2: evaluator-exact P2.1 — "achievable" peak share + counterfactual off-peak mismatch.
+    # Old model: avg-energy normalisation (energy 2 everywhere scored 50%, the checker scores 0%)
+    # and a global "any non-low span exists" test that ignored the task's own [ready, deadline)
+    # window and the slots other blocks already use -> both false alarms and missed breaches.
+    apk_pct = 100.0
+    if ctx.energy_aware and l3_free_units:
+        ach_slots = 0
+        ach_peak = 0
+        for u in l3_free_units:
+            tid_u = u.task_id
+            ready_u = ctx.raw_earliest[tid_u]
+            for p in ctx.preds_map[tid_u]:
+                pe = task_last_end.get(p)
+                if pe is not None and pe > ready_u:
+                    ready_u = pe
+            dl_u = ctx.raw_deadline[tid_u]
+            limit_u = min(ctx.horizon_slots, dl_u) if dl_u is not None else ctx.horizon_slots
+            span_u = u.duration_slots
+            if ctx.has_peak_window(ready_u, limit_u, span_u):
+                ach_slots += span_u
+                ach_peak += ctx.pref_peak[u.end_slot] - ctx.pref_peak[u.start_slot]
+            if (ctx.pref_low[u.end_slot] - ctx.pref_low[u.start_slot]) > 0 and _has_counterfactual_better_window(
+                state, u, ready_u, limit_u
+            ):
+                off_peak_heavy_mismatch += 1
+        if ach_slots > 0:
+            apk_pct = 100.0 * ach_peak / float(ach_slots)
+        if off_peak_heavy_mismatch >= 1 or (ach_slots > 0 and apk_pct < 25.0):
             crit_count += 1
-        elif apk_pct < 50.0:
+        elif ach_slots > 0 and apk_pct < 50.0:
             warn_count += 1
-    else:
-        apk_pct = 100.0
 
     rec_pct = 100.0 * float(l3_recovered_blocks) / float(l3_total_blocks) if l3_total_blocks > 0 else 100.0
     if state.crunch_tier_used == 0 and l3_total_blocks > 0 and l3_recovered_blocks < l3_total_blocks:
@@ -1358,14 +1524,13 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
     elif max_day_tot > ERGONOMIC_DAILY_TOTAL_SOFT_SLOTS:
         warn_count += 1
 
-    if adj_heavy_pairs >= 1:
-        warn_count += 1
-
+    # O4: checker raises ONE DAILY-CAP warning for "adjacent heavy OR meal sandwich", and only
+    # when no heavy-overload critical already fired (verdict_and_icee `elif`).
     meal_l2_offenses = len(meal_left_l2.intersection(meal_right_l2))
-    if meal_l2_offenses >= 1:
+    if heavy_overload_days == 0 and (adj_heavy_pairs >= 1 or meal_l2_offenses >= 1):
         warn_count += 1
 
-    shock25_pct = _simulate_shock25_rate(state)
+    shock25_pct = _simulate_shock25_rate(state, units)
     if shock25_pct < 70.0:
         crit_count += 1
     elif shock25_pct < 85.0:
@@ -2016,25 +2181,131 @@ def build_constructive_solution(
     return state
 
 
+def fill_unplaced_flexible_tasks(
+    state: ScheduleState,
+    max_candidates: int = 12,
+    deadline_ts: Optional[float] = None,
+) -> ScheduleState:
+    """
+    improve-algorithm O9: last-chance insertion of still-unplaced NON-deadline work (habits).
+
+    Habit completion sits near the bottom of the lexicographic key, so construction / polish /
+    ALNS will happily trade a habit for a slightly better shock bucket or peak share. On a week
+    that still has room this silently drops "Đọc sách #3" although it fits. Here each such task
+    is tried at its `max_candidates` best-scored legal starts and is committed only if the top
+    verdict-relevant part of the key (missed deadlines, CRITICAL count, WARNING count) does not
+    get worse -- so it can never cost the student a deadline or a health breach.
+    """
+    ctx = state.ctx
+    base_key = evaluate_state_lex_key(state)
+    for tid in ctx.topo_order:
+        if ctx.task_is_deadline[tid] or state.has_task_placed(tid):
+            continue
+        if deadline_ts is not None and time.perf_counter() > deadline_ts:
+            break
+        if any(not state.is_task_fully_placed(p) for p in ctx.preds_map[tid]):
+            continue
+        if ctx.pinned_chunk_indices_by_task.get(tid):
+            continue
+        t = ctx.tasks_by_id[tid]
+        earliest = ctx.raw_earliest[tid]
+        for p in ctx.preds_map[tid]:
+            pe = state.task_max_end_slot(p)
+            if pe is not None and pe > earliest:
+                earliest = pe
+        latest = ctx.horizon_slots
+        candidates: List[List[UnitPlacement]] = []
+        for chunks in ctx.split_options_by_task[tid][:2]:
+            if len(chunks) != 1:
+                units = _find_best_chunks_assignment(state, t, [chunks], strategy_mode="ERGONOMIC", strict_crit_zero=False)
+                if units:
+                    candidates.append(units)
+                continue
+            ch = chunks[0]
+            dur = ch.duration_slots
+            scored: List[Tuple[int, float, int]] = []
+            for s in range(earliest, latest - dur + 1):
+                if not ctx.is_span_allowed_for_task(tid, s, s + dur):
+                    continue
+                if not state.is_span_available(s, s + dur):
+                    continue
+                f, c = score_candidate_unit(state, t, ch, s, strategy_mode="ERGONOMIC")
+                scored.append((f, c, s))
+            scored.sort()
+            for _f, _c, s in scored[:max_candidates]:
+                candidates.append(
+                    [
+                        UnitPlacement(
+                            task_id=tid,
+                            chunk_index=ch.chunk_index,
+                            total_chunks=ch.total_chunks,
+                            start_slot=s,
+                            end_slot=s + dur,
+                            duration_slots=dur,
+                            cognitive_load=ctx.task_load[tid],
+                            priority=t.priority,
+                            category=t.category,
+                            preferred_window=t.preferred_window,
+                            deadline_slot=ctx.raw_deadline[tid],
+                        )
+                    ]
+                )
+        best: Optional[Tuple[Tuple[Any, ...], ScheduleState]] = None
+        for units in candidates:
+            trial = state.clone()
+            for u in units:
+                trial.add_unit(u)
+            k = evaluate_state_lex_key(trial)
+            if k[:6] <= base_key[:6] and (best is None or k < best[0]):
+                best = (k, trial)
+        if best is not None:
+            base_key, state = best
+    return state
+
+
 def build_feasibility_first_fit_state(
     ctx: ErgonomicContext,
     pinned_units: List[UnitPlacement],
+    order_key_fn: Optional[Any] = None,
+    prefer_recovery: bool = False,
 ) -> ScheduleState:
     """
     Ultra-fast chronological First-Fit EDF feasibility floor (`min_gap=0` across multi-chunks).
     Guarantees <= EDF suboptimal rate whenever deadlines are tightly packable (~10 ms).
+
+    `order_key_fn(ctx, tid)` (improve-algorithm O5) lets the overload portfolio reuse the same
+    gap-free packer with a value-density (knapsack) order instead of EDF.
+    `prefer_recovery=True` takes, per chunk, the first start that keeps a recovery slot after
+    every heavy (load 3) block and never glues work onto the end of one; when no such start exists
+    for a chunk it falls back to that chunk's plain first fit. Both variants are scored on the same
+    lexicographic key by the caller, so the recovery-aware pack only wins when it keeps as much
+    deadline priority as the plain one.
     """
+    H = ctx.horizon_slots
+
+    def _ergo_ok(st: ScheduleState, s: int, dur: int, ld_: int) -> bool:
+        if s > 0:
+            prev = st.slot_owner[s - 1]
+            if prev and ctx.task_load.get(prev, 1) == 3:
+                return False
+        if ld_ == 3:
+            e = s + dur
+            if e < H and (st.slot_owner[e] or not (ctx.is_free_base[e] or ctx.is_sleep[e] or ctx.is_meal[e])):
+                return False
+        return True
+
     state = ScheduleState(ctx, pinned_units=pinned_units)
-    order = _topological_ordered_ids(
-        ctx,
-        key_fn=lambda tid: (
+    if order_key_fn is not None:
+        key_fn = lambda tid: order_key_fn(ctx, tid)  # noqa: E731
+    else:
+        key_fn = lambda tid: (  # noqa: E731
             0 if ctx.task_is_deadline[tid] else 1,
             ctx.raw_deadline[tid] if ctx.raw_deadline[tid] is not None else 999999,
             ctx.eff_deadline[tid] if ctx.eff_deadline[tid] is not None else 999999,
             -ctx.tasks_by_id[tid].priority,
             tid,
-        ),
-    )
+        )
+    order = _topological_ordered_ids(ctx, key_fn=key_fn)
     for tid in order:
         if state.is_task_fully_placed(tid):
             continue
@@ -2086,14 +2357,20 @@ def build_feasibility_first_fit_state(
                 dur = ch.duration_slots
                 max_st = upper_end - dur
                 placed_s: Optional[int] = None
+                fallback_s: Optional[int] = None
                 for s in range(cur, max_st + 1):
                     if not ctx.is_free_base[s] or state.slot_owner[s]:
                         continue
                     if not ctx.is_span_allowed_for_task(tid, s, s + dur):
                         continue
                     if state.is_span_available(s, s + dur):
-                        placed_s = s
-                        break
+                        if not prefer_recovery or _ergo_ok(state, s, dur, ld):
+                            placed_s = s
+                            break
+                        if fallback_s is None:
+                            fallback_s = s
+                if placed_s is None:
+                    placed_s = fallback_s
                 if placed_s is None:
                     ok = False
                     break
@@ -2624,9 +2901,9 @@ def _identify_culprit_tasks(state: ScheduleState) -> List[str]:
         if u.deadline_slot is not None and u.start_slot >= u.deadline_slot - ERGONOMIC_CRAM_WINDOW_SLOTS:
             culprits.add(u.task_id)
         # Shock collision
-        sh = _shock25_extra_slots(u.duration_slots)
+        sh = ctx.shock25_overflow_slots(u.task_id, u.duration_slots)
         for s in range(u.end_slot, min(ctx.horizon_slots, u.end_slot + sh)):
-            if not ctx.is_free_base[s] or state.slot_owner[s]:
+            if ctx.is_sleep[s] or ctx.is_occupied[s] or state.slot_owner[s]:
                 culprits.add(u.task_id)
                 break
         if prev_u is not None:
@@ -2672,6 +2949,8 @@ def run_alns_deterministic(
     initial_states: List[ScheduleState],
     max_iters: int = ALNS_MAX_ITERS,
     time_budget_sec: float = ALNS_TIME_BUDGET_SEC,
+    stall_limit: Optional[int] = None,
+    polish_if_unchanged: bool = True,
 ) -> ScheduleState:
     """
     Deterministic Adaptive Large Neighborhood Search (ALNS) with Regret-2 Insertion:
@@ -2704,8 +2983,13 @@ def run_alns_deterministic(
     eff_iters = min(max_iters, 40) if ctx.horizon_slots > 700 else max_iters
     alns_search_budget = time_budget_sec * 0.72
 
+    last_improve_it = -1
     for it in range(eff_iters):
         if time.perf_counter() - t0 > alns_search_budget:
+            break
+        # improve-algorithm O8: stagnation stop (warm-started refinement only). Deterministic,
+        # since the iteration counter -- not the clock -- decides it.
+        if stall_limit is not None and it - last_improve_it > stall_limit:
             break
         # Stop early ONLY if already perfect (0 unplaced DL, 0 CRIT, 0 WARN, 100% shock25, 100% APk, TStd<=90)
         if best_key[0] == 0 and best_key[3] == 0 and best_key[5] == 0 and best_key[7] <= -99.9 and best_key[13] <= -99.9 and best_key[25] <= 90.0:
@@ -2908,6 +3192,7 @@ def run_alns_deterministic(
             current = work
             cur_key = work_key
             reward = 5.0
+            last_improve_it = it
         elif work_key < cur_key:
             current = work
             cur_key = work_key
@@ -2921,7 +3206,10 @@ def run_alns_deterministic(
         ruin_weights[ruin_idx] = 0.85 * ruin_weights[ruin_idx] + 0.15 * (1.0 + reward)
         repair_weights[rep_idx] = 0.85 * repair_weights[rep_idx] + 0.15 * (1.0 + reward)
 
-    # Final strict polish pass
+    # Final strict polish pass (skippable when the caller already polished the start state and
+    # the search never beat it: polishing the same state twice only burns budget).
+    if not polish_if_unchanged and last_improve_it < 0:
+        return best
     return polish_schedule_deterministic(
         best, max_passes=ALNS_POLISH_MAX_PASSES, time_budget_sec=time_budget_sec, start_ts=t0
     )

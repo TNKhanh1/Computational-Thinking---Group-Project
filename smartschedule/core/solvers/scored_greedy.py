@@ -29,6 +29,7 @@ from smartschedule.core.solvers.ergonomic_engine import (
     build_constructive_solution,
     build_feasibility_first_fit_state,
     evaluate_state_lex_key,
+    fill_unplaced_flexible_tasks,
     is_perfect_ergonomic_key,
     materialize_schedule_output,
     order_key_dag_slack_urgency,
@@ -39,7 +40,9 @@ from smartschedule.core.solvers.ergonomic_engine import (
     order_key_wspt_value,
     polish_schedule_deterministic,
     prepare_solver_context,
+    run_alns_deterministic,
 )
+from smartschedule.core.config import ALNS_MAX_ITERS
 from smartschedule.core.utils import MINUTES_PER_SLOT
 
 
@@ -47,6 +50,21 @@ class ScoredGreedySolver(BaseScheduler):
     """Upgraded Circadian-Aware Ergonomic Portfolio Greedy Scheduler."""
 
     solver_name = "SCORED_GREEDY"
+    # End-to-end wall budget (construct + polish + warm ALNS refinement); keeps the whole
+    # production call comfortably under the 1000 ms checker SLA with headroom for triage/IO.
+    total_budget_sec: float = 0.80
+    # Warm ALNS stops after this many consecutive non-improving iterations (O8).
+    refine_stall_limit: int = 20
+
+    @staticmethod
+    def _has_recoverable_leftovers(state: ScheduleState) -> bool:
+        ctx = state.ctx
+        for tid in ctx.tasks_by_id:
+            if state.is_task_fully_placed(tid):
+                continue
+            if ctx.task_is_deadline[tid] or ctx.rho_total <= 1.0:
+                return True
+        return False
 
     @staticmethod
     def should_prefer_energy_placement(profile: CommitmentsProfile, chunk: TaskChunk) -> bool:
@@ -182,12 +200,61 @@ class ScoredGreedySolver(BaseScheduler):
                 best_state = ff_state
                 best_key = ff_key
 
+        # O5: Overload dense-pack floor. Ergonomic construction leaves recovery gaps / sub-90m
+        # crumbs; on a structurally overloaded week those crumbs can cost a whole deadline task.
+        # Gap-free first-fit packs (value-density and EDF orders, ~10 ms each) compete on the same
+        # lexicographic key, so they only win when they actually rescue missed priority.
+        if best_key[0] > 0 and ctx.rho_deadline > 1.05:
+            for ord_fn, keep_rest in (
+                (order_key_overload_knapsack, True),
+                (order_key_overload_knapsack, False),
+                (None, True),
+                (None, False),
+            ):
+                dense = build_feasibility_first_fit_state(
+                    ctx, pinned_units, order_key_fn=ord_fn, prefer_recovery=keep_rest
+                )
+                d_key = evaluate_state_lex_key(dense)
+                if d_key < best_key:
+                    best_state = dense
+                    best_key = d_key
+
         best_state = polish_schedule_deterministic(
             best_state,
             max_passes=3,
             time_budget_sec=budget_sec,
             start_ts=t0,
         )
+
+        # O6: warm-started ALNS refinement. When work is still left on the table (a deadline task,
+        # or a habit on a week that is not over capacity), spend what is left of the end-to-end
+        # budget on ruin-and-recreate starting FROM the polished greedy plan. This replaces the old
+        # cold escalation (a second, independent ~650 ms HYBRID_ALNS run that rebuilt the whole
+        # portfolio from scratch and pushed overloaded weeks past the 1000 ms SLA).
+        # O7: the same refinement also targets CRITICAL ergonomic breaches on weeks that fit
+        # (rho_deadline <= 1): ALNS' worst-pillar / congested-day ruin operators are exactly the
+        # moves greedy construction + local polish cannot make (multi-task day swaps).
+        final_key = evaluate_state_lex_key(best_state)
+        if self._has_recoverable_leftovers(best_state) or (ctx.rho_deadline <= 1.0 and final_key[3] > 0):
+            remaining = self.total_budget_sec - (time.perf_counter() - t0)
+            if remaining >= 0.12:
+                refined = run_alns_deterministic(
+                    initial_states=[best_state],
+                    max_iters=ALNS_MAX_ITERS,
+                    time_budget_sec=remaining,
+                    stall_limit=self.refine_stall_limit,
+                    polish_if_unchanged=False,
+                )
+                if evaluate_state_lex_key(refined) <= evaluate_state_lex_key(best_state):
+                    best_state = refined
+
+        # O9: never silently drop a habit that still fits without a new CRITICAL / WARNING.
+        if any(
+            not ctx.task_is_deadline[tid] and not best_state.has_task_placed(tid) for tid in ctx.tasks_by_id
+        ):
+            best_state = fill_unplaced_flexible_tasks(
+                best_state, deadline_ts=t0 + self.total_budget_sec + 0.05
+            )
 
         exec_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return materialize_schedule_output(
