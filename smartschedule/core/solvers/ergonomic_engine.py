@@ -338,6 +338,8 @@ class ErgonomicContext:
     task_is_habit: Dict[str, bool]
     task_is_deadline: Dict[str, bool]
     crunch_tier_used: int = 0
+    pacing_style: str = ""
+    recovery_style: str = ""
     task_avoid_day_rules: Dict[str, Tuple[Set[int], Set[int]]] = field(default_factory=dict)
     # Whether grid has free Peak (>=2 energy) span per chunk length (for CRIT check accuracy)
     has_non_low_energy_span_cache: Dict[int, bool] = field(default_factory=dict)
@@ -363,6 +365,8 @@ class ErgonomicContext:
         is_occupied = [st.startswith(TimeGridManager.STATE_OCCUPIED) for st in locked_mask]
 
         # Extract MEAL vs >=6-slot Class spans directly from profile.fixed_events
+        pacing_style = str(getattr(profile, "pacing_style", None) or "").strip().upper()
+        recovery_style = str(getattr(profile, "recovery_style", None) or "").strip().upper()
         is_meal = [False] * H
         is_class = [False] * H
         after_long_class = [False] * H
@@ -411,7 +415,11 @@ class ErgonomicContext:
                         anchor_slots.append(s)
                         class_slots_per_day[s // SLOTS_PER_DAY] += 1
                     if dur >= 6 and abs_en < H:
-                        after_long_class[abs_en] = True
+                        if recovery_style == "SEPARATE_SESSION":
+                            for s in range(abs_en, min(H, abs_en + 4)):
+                                after_long_class[s] = True
+                        else:
+                            after_long_class[abs_en] = True
 
         # Fallback: mark any remaining OCCUPIED slots (not flagged meal) into class_slots if needed
         for s in range(H):
@@ -659,6 +667,8 @@ class ErgonomicContext:
             task_load=task_load,
             task_is_habit=task_is_habit,
             task_is_deadline=task_is_deadline,
+            pacing_style=pacing_style,
+            recovery_style=recovery_style,
             task_avoid_day_rules=task_avoid_day_rules,
         )
         return ctx
@@ -950,8 +960,15 @@ def score_candidate_unit(
             crit_pen += 60
 
     # 3. Post-class buffer violation (L3 starting immediately after >=6-slot class)
-    if is_l3 and ctx.after_long_class[start_slot]:
-        warn_pen += 12  # 1 WARN, 2 CRIT
+    if ctx.after_long_class[start_slot]:
+        if ctx.recovery_style == "SHORT_BREAK":
+            if is_l3:
+                warn_pen += 4
+        elif ctx.recovery_style == "SEPARATE_SESSION":
+            if is_l2p:
+                warn_pen += 14
+        elif is_l3:
+            warn_pen += 12  # 1 WARN, 2 CRIT
 
     # 4. Daily Heavy Cap (load==3 blocks <= 2 per day)
     if is_l3:
@@ -1087,19 +1104,29 @@ def score_candidate_unit(
             cost += 10.0 + 18.0 * frac
         span_avail = max(1, raw_dl - ctx.raw_earliest[task.task_id])
         pos_frac = float(start_slot - ctx.raw_earliest[task.task_id]) / float(span_avail)
+        onset_mult = 0.5 if ctx.pacing_style == "DEADLINE_DRIVEN" else 1.0
         if is_l3:
             if pos_frac > 0.55:
-                cost += 22.0 + 45.0 * (pos_frac - 0.55)
+                cost += (22.0 + 45.0 * (pos_frac - 0.55)) * onset_mult
             elif pos_frac > 0.40:
-                cost += 14.0 * (pos_frac - 0.40)
-        cost += 1.8 * pos_frac
+                cost += 14.0 * (pos_frac - 0.40) * onset_mult
+        pos_weight = (
+            4.5
+            if ctx.pacing_style == "EARLY_FINISH"
+            else 0.3
+            if ctx.pacing_style == "DEADLINE_DRIVEN"
+            else 1.8
+        )
+        cost += pos_weight * pos_frac
     else:
         cost += 0.05 * day
 
     # 10. Daily TStd Load Balancing (O(1) using incremental total_study_slots)
     avg_tot = float(ctx.total_base_class_slots + state.total_study_slots + dur) / float(ctx.num_days)
-    cost += 0.9 * max(0.0, float(new_tot) - avg_tot)
-    cost += 0.35 * float(state.day_study_slots[day])
+    bal_excess_w = 1.8 if ctx.pacing_style == "EVEN_SPREAD" else 0.9
+    bal_study_w = 0.85 if ctx.pacing_style == "EVEN_SPREAD" else 0.35
+    cost += bal_excess_w * max(0.0, float(new_tot) - avg_tot)
+    cost += bal_study_w * float(state.day_study_slots[day])
 
     # 11. Exact Smarr & Schirmer SJL guard (O(1) via pref_tod_sin/cos)
     cand_cday = ctx.is_class_day[day] if 0 <= day < ctx.num_days else False

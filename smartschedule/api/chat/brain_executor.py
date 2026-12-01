@@ -23,8 +23,10 @@ from smartschedule.api.chat.lifecycle_intents import (
 )
 from smartschedule.api.chat.scope_guard import OUT_OF_SCOPE_CHIPS, OUT_OF_SCOPE_REPLY_VI, reply_is_out_of_scope
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
+from smartschedule.core.estimate_buffer import alphas_for_estimate_habit
 from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import (
+    CircadianEnergyProfile,
     CommitmentsProfile,
     FixedEvent,
     PersonalHabit,
@@ -32,6 +34,7 @@ from smartschedule.core.models import (
     Task,
 )
 from smartschedule.core.solvers.base_solver import BaseScheduler
+from smartschedule.core.storage import load_workspace_state
 from smartschedule.core.task_tracer import enrich_task_trace_metadata, resolve_target_task_from_prompt
 from smartschedule.core.utils import (
     SLOTS_PER_DAY,
@@ -1273,6 +1276,10 @@ def _execute_brain_plan_inner(
         return disruption_handler(delegated)
 
     if action == "ADAPT_NEXT_WEEK":
+        try:
+            loaded_ws = (load_workspace_state(workspace_id) or {}).get("state") or {}
+        except Exception:
+            loaded_ws = {}
         ctx = ChatTurnContext(
             prompt=raw_prompt or "cập nhật thói quen cho tuần sau",
             profile=profile,
@@ -1287,7 +1294,7 @@ def _execute_brain_plan_inner(
             last_task_id=last_task_id,
             pending_draft=pending_draft,
             payload=payload,
-            saved_state={},
+            saved_state=loaded_ws,
         )
         return handle_adapt_next_week(ctx, finalize_fn, adapt_handler)
 
@@ -1315,6 +1322,7 @@ def _execute_brain_plan_inner(
 
     mutated_tid: Optional[str] = None
     created_ids: List[str] = []
+    affected_items: List[Dict[str, str]] = []
     traced_task: Optional[Dict[str, Any]] = None
     pattern_rules: List[Dict[str, str]] = []
     has_any_dag = False
@@ -1431,17 +1439,50 @@ def _execute_brain_plan_inner(
                 default_replies.append(f"Đã xóa thói quen **{rem_h.name}**.")
                 continue
 
-            # TASK deletion
-            target_tid = dt.target_id if any(t.get("task_id") == dt.target_id for t in work_tasks) else None
-            if not target_tid and hint_folded:
+            # TASK deletion (supports both single and plural/group deletion like "xóa các task học lý thuyết")
+            valid_task_ids = {str(t.get("task_id") or "") for t in work_tasks}
+            target_tids: List[str] = []
+            for cid in (getattr(dt, "target_ids", None) or []):
+                cid_s = str(cid or "")
+                if cid_s in valid_task_ids and cid_s not in target_tids:
+                    target_tids.append(cid_s)
+            if dt.target_id and str(dt.target_id) in valid_task_ids and str(dt.target_id) not in target_tids:
+                target_tids.append(str(dt.target_id))
+
+            norm_del_prompt = _strip_accents(raw_prompt or "").lower()
+            is_plural_delete = bool(
+                re.search(r"\b(?:cac|nhung|tat\s*ca|het|toan\s*bo|may|all)\b", norm_del_prompt)
+            )
+            if is_plural_delete and len(target_tids) <= 1:
+                search_phrase = hint_folded
+                if not search_phrase:
+                    cleaned_p = re.sub(
+                        r"\b(?:xoa|bo|huy|go|delete|remove|cac|nhung|tat\s*ca|het|toan\s*bo|may|all|task|cong\s*viec|viec|giup|minh|di|nhe|nha)\b",
+                        " ",
+                        norm_del_prompt,
+                    )
+                    search_phrase = re.sub(r"\s+", " ", cleaned_p).strip()
+                if not search_phrase and len(target_tids) == 1:
+                    first_title = next((str(t.get("title") or "") for t in work_tasks if str(t.get("task_id") or "") == target_tids[0]), "")
+                    search_phrase = re.sub(r"[\s#\-_]*\d+\s*$", "", _strip_accents(first_title).lower()).strip()
+                if len(search_phrase) >= 2:
+                    kw_tokens = [w for w in re.findall(r"[a-z0-9]+", search_phrase) if len(w) >= 2]
+                    for t in work_tasks:
+                        tid_s = str(t.get("task_id") or "")
+                        t_fold = _strip_accents(str(t.get("title") or "")).lower()
+                        if search_phrase in t_fold or (kw_tokens and all(w in t_fold for w in kw_tokens)):
+                            if tid_s and tid_s not in target_tids:
+                                target_tids.append(tid_s)
+
+            if not target_tids and hint_folded:
                 tr = resolve_target_task_from_prompt(dt.target_title_hint or "", work_tasks, last_task_id=last_task_id)
                 if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
-                    target_tid = tr.get("task_id")
-            if not target_tid and raw_prompt:
+                    target_tids.append(str(tr.get("task_id")))
+            if not target_tids and raw_prompt:
                 tr = resolve_target_task_from_prompt(raw_prompt, work_tasks, last_task_id=last_task_id)
                 if tr.get("matched") and float(tr.get("confidence") or 0.0) >= 0.50:
-                    target_tid = tr.get("task_id")
-            if not target_tid:
+                    target_tids.append(str(tr.get("task_id")))
+            if not target_tids:
                 return _rollback(
                     _non_applied(
                         status="NEEDS_CLARIFICATION",
@@ -1455,19 +1496,30 @@ def _execute_brain_plan_inner(
                         meta=meta,
                     )
                 )
-            removed_title = next((t.get("title") for t in work_tasks if t.get("task_id") == target_tid), target_tid)
+            target_tid_set = set(target_tids)
+            removed_titles = [
+                str(t.get("title") or t.get("task_id"))
+                for t in work_tasks
+                if str(t.get("task_id") or "") in target_tid_set
+            ]
             kept_tasks: List[Dict[str, Any]] = []
             for t in work_tasks:
-                if t.get("task_id") == target_tid:
+                if str(t.get("task_id") or "") in target_tid_set:
                     continue
                 item = dict(t)
                 if item.get("depends_on"):
-                    item["depends_on"] = [d for d in item["depends_on"] if d != target_tid]
+                    item["depends_on"] = [d for d in item["depends_on"] if str(d) not in target_tid_set]
                 kept_tasks.append(item)
             work_tasks = kept_tasks
-            work_pins = [p for p in work_pins if p.get("task_id") != target_tid]
-            notes_vi.append(f"Đã xóa **{removed_title}** và dọn phụ thuộc DAG.")
-            default_replies.append(f"Đã xóa **{removed_title}**.")
+            work_pins = [p for p in work_pins if str(p.get("task_id") or "") not in target_tid_set]
+            if len(removed_titles) == 1:
+                notes_vi.append(f"Đã xóa **{removed_titles[0]}**.")
+                default_replies.append(f"Đã xóa **{removed_titles[0]}**.")
+            else:
+                notes_vi.append(f"Đã xóa {len(removed_titles)} công việc: {', '.join(removed_titles)}.")
+                shown_names = ", ".join(f"**{nm}**" for nm in removed_titles[:3])
+                more_txt = f" và {len(removed_titles) - 3} việc khác" if len(removed_titles) > 3 else ""
+                default_replies.append(f"Đã xóa {len(removed_titles)} công việc ({shown_names}{more_txt}).")
 
         elif act == "COMPLETE_TASK":
             ct = plan.complete_target
@@ -1785,6 +1837,7 @@ def _execute_brain_plan_inner(
             work_tasks[target_idx] = updated
             work_pins = [p for p in work_pins if p.get("task_id") != tid]
             mutated_tid = tid
+            affected_items.append({"kind": "task", "id": tid, "title": str(updated.get("title") or tid)})
             traced_task = {"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")}
             notes_vi.append(f"Cập nhật công việc **{updated['title']}**.")
             default_replies.append(f"Đã cập nhật **{updated['title']}**.")
@@ -2386,6 +2439,7 @@ def _execute_brain_plan_inner(
 
                 work_tasks.append(enriched)
                 created_ids.append(new_tid)
+                affected_items.append({"kind": "task", "id": new_tid, "title": str(enriched.get("title") or title)})
                 mutated_tid = new_tid
                 traced_task = {
                     "task_id": new_tid,
@@ -2514,10 +2568,96 @@ def _execute_brain_plan_inner(
                 is_hard_lock=True,
             ).model_dump(mode="json")
 
+            focus_updated = False
             if pu.focus_preference and pu.focus_preference.upper() in _VALID_FOCUS:
-                comm["focus_preference"] = pu.focus_preference.upper()
+                fp = pu.focus_preference.upper()
+                comm["focus_preference"] = fp
+                comm["energy_profile"] = CircadianEnergyProfile.from_preference(fp).model_dump(mode="json")
+                focus_updated = True
+
+            period_levels_in = {
+                "morning_level": getattr(pu, "morning_level", None),
+                "afternoon_level": getattr(pu, "afternoon_level", None),
+                "evening_level": getattr(pu, "evening_level", None),
+                "night_level": getattr(pu, "night_level", None),
+            }
+            valid_period_levels = {
+                k: max(1, min(3, int(v)))
+                for k, v in period_levels_in.items()
+                if v is not None
+            }
+            if valid_period_levels:
+                base_ep = (
+                    dict(comm["energy_profile"])
+                    if focus_updated or isinstance(comm.get("energy_profile"), dict)
+                    else work_profile.get_energy_profile().model_dump(mode="json")
+                )
+                base_ep.update(valid_period_levels)
+                period_to_field = {
+                    "MORNING": "morning_level",
+                    "AFTERNOON": "afternoon_level",
+                    "EVENING": "evening_level",
+                }
+                best_period = max(
+                    (
+                        (
+                            p,
+                            (
+                                int(base_ep.get(fld, 2)),
+                                1 if fld in valid_period_levels else 0,
+                            ),
+                        )
+                        for p, fld in period_to_field.items()
+                    ),
+                    key=lambda x: x[1],
+                )[0]
+                if (
+                    not pu.focus_preference
+                    and base_ep.get("morning_level") == base_ep.get("afternoon_level") == base_ep.get("evening_level")
+                ):
+                    best_period = "BALANCED"
+                base_ep["focus_preference"] = best_period
+                comm["energy_profile"] = base_ep
+                comm["focus_preference"] = best_period
+                focus_updated = True
+
+            est_updated = False
             if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
-                comm["estimate_habit"] = pu.estimate_habit.upper()
+                eh = pu.estimate_habit.upper()
+                a_light, a_heavy = alphas_for_estimate_habit(eh)
+                comm["estimate_habit"] = eh
+                comm["buffer_mode"] = "COGNITIVE_LOAD"
+                comm["alpha_light"] = a_light
+                comm["alpha_heavy"] = a_heavy
+                est_updated = True
+
+            rhythm_updated = False
+            raw_rhythm = str(getattr(pu, "default_work_rhythm", None) or "").strip().upper()
+            if raw_rhythm in {"LIGHT", "BALANCED", "FLOW"}:
+                comm["default_work_rhythm"] = raw_rhythm
+                rhythm_updated = True
+
+            pacing_updated = False
+            raw_pacing = str(getattr(pu, "pacing_style", None) or "").strip().upper()
+            if raw_pacing in {"EARLY_FINISH", "EVEN_SPREAD", "DEADLINE_DRIVEN"}:
+                comm["pacing_style"] = raw_pacing
+                pacing_updated = True
+
+            recovery_updated = False
+            raw_recovery = str(getattr(pu, "recovery_style", None) or "").strip().upper()
+            if raw_recovery in {"SHORT_BREAK", "MODERATE_BREAK", "SEPARATE_SESSION"}:
+                comm["recovery_style"] = raw_recovery
+                recovery_updated = True
+
+            if rhythm_updated or pacing_updated or recovery_updated:
+                bio_meta = dict(comm.get("bio_quiz_meta") or {})
+                if rhythm_updated:
+                    bio_meta["work_rhythm"] = comm["default_work_rhythm"]
+                if pacing_updated:
+                    bio_meta["pacing_style"] = comm["pacing_style"]
+                if recovery_updated:
+                    bio_meta["recovery_style"] = comm["recovery_style"]
+                comm["bio_quiz_meta"] = bio_meta
 
             habits_list = list(comm.get("personal_habits") or [])
             fixed_from_habit_msg: Optional[str] = None
@@ -2610,6 +2750,7 @@ def _execute_brain_plan_inner(
                                 list(cur_h.get("avoid_days") or []) + habit_avoid_days
                             )
                         habits_list[existing_idx] = cur_h
+                        affected_items.append({"kind": "habit", "id": str(cur_h.get("habit_id") or ""), "title": str(cur_h.get("name") or h_name_clean)})
                         upserted_habit_msg = f"cập nhật thói quen **{cur_h.get('name') or h_name_clean}**"
                         if habit_avoid_days:
                             days_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in habit_avoid_days)
@@ -2629,6 +2770,7 @@ def _execute_brain_plan_inner(
                             avoid_days=habit_avoid_days,
                         ).model_dump(mode="json")
                         habits_list.append(new_h)
+                        affected_items.append({"kind": "habit", "id": str(new_h["habit_id"]), "title": h_name_clean})
                         upserted_habit_msg = f"thêm thói quen **{h_name_clean}**"
             else:
                 upserted_habit_msg = None
@@ -2637,10 +2779,16 @@ def _execute_brain_plan_inner(
             profile_changes: List[str] = []
             if pu.sleep_start or pu.sleep_end:
                 profile_changes.append(f"giờ ngủ **{s_start}–{s_end}**")
-            if pu.focus_preference and pu.focus_preference.upper() in _VALID_FOCUS:
+            if focus_updated:
                 profile_changes.append("khung giờ tập trung")
-            if pu.estimate_habit and pu.estimate_habit.upper() in {"RARELY", "SOMETIMES", "OFTEN"}:
+            if est_updated:
                 profile_changes.append("thói quen ước lượng")
+            if rhythm_updated:
+                profile_changes.append("nhịp mỗi ca học")
+            if pacing_updated:
+                profile_changes.append("tiến độ hạn chót")
+            if recovery_updated:
+                profile_changes.append("nhịp nghỉ sau giờ học")
             if upserted_habit_msg and not fixed_from_habit_msg:
                 profile_changes.append(upserted_habit_msg)
             if pu.remove_habit_name:
@@ -2665,8 +2813,11 @@ def _execute_brain_plan_inner(
                 last_log = None
         extra_fields["completion_log"] = last_log
 
+    if affected_items:
+        extra_fields["affected_items"] = affected_items
+
     # Single-task ADD_TASKS gets exact task id on mutated_tid; batch stays None unless 1 task
-    if action == "ADD_TASKS" and len(created_ids) > 1 and len(ordered_actions) == 1:
+    if len(affected_items) > 1 or (action == "ADD_TASKS" and len(created_ids) > 1 and len(ordered_actions) == 1):
         effective_mutated = None
     else:
         effective_mutated = mutated_tid

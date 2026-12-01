@@ -67,6 +67,11 @@
             <span class="weekly-review-badge mono" id="weeklyReviewBadge" hidden>0</span>
           </button>
 
+          <!-- Manual Workbench (Sửa thủ công) -->
+          <button type="button" class="btn chat-or-calendar-only" id="btnOpenManualWorkbench" title="Mở bàn xếp lịch thủ công (kéo thả, tách/gộp ô &amp; trợ lý thao tác)">
+            <span>🛠️ Sửa thủ công</span>
+          </button>
+
           <!-- Quick Add Task (User-first 3-field + AI options) -->
           <button type="button" class="btn btn-primary" id="btnOpenQuickAddTask" title="Tự thêm công việc mới (có AI gợi ý nếu để trống)">
             <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
@@ -137,38 +142,6 @@
                 <button type="button" class="btn btn-sm btn-ghost" id="btnOpenDisruption" style="width:100%;justify-content:flex-start;">⚡ Báo bận đột xuất</button>
               </div>
 
-              <div class="settings-section" id="userProfileSettingsSection">
-                <div class="popover-section-title">Hồ sơ cá nhân</div>
-                <div class="form-grid-2" style="gap:6px;">
-                  <div class="field">
-                    <label for="inpUserSleepStart" style="font-size:11px;">Giờ ngủ</label>
-                    <input type="time" id="inpUserSleepStart" class="input mono" value="23:30" style="min-height:30px;padding:3px 6px;font-size:12px;" />
-                  </div>
-                  <div class="field">
-                    <label for="inpUserSleepEnd" style="font-size:11px;">Thức dậy</label>
-                    <input type="time" id="inpUserSleepEnd" class="input mono" value="06:30" style="min-height:30px;padding:3px 6px;font-size:12px;" />
-                  </div>
-                </div>
-                <div class="form-grid-2" style="gap:6px;margin-top:6px;">
-                  <select id="selUserFocusPref" class="select" aria-label="Nhịp sinh học" style="min-height:30px;padding:3px 6px;font-size:11.5px;">
-                    <option value="BALANCED">Cân bằng</option>
-                    <option value="MORNING">Tỉnh táo sáng</option>
-                    <option value="AFTERNOON">Tỉnh táo chiều</option>
-                    <option value="EVENING">Tỉnh táo tối</option>
-                  </select>
-                  <select id="selUserEstimateHabit" class="select" aria-label="Thói quen ước lượng" style="min-height:30px;padding:3px 6px;font-size:11.5px;">
-                    <option value="RARELY">Hiếm khi trễ</option>
-                    <option value="SOMETIMES">Thỉnh thoảng lố</option>
-                    <option value="OFTEN">Hay làm lâu hơn</option>
-                  </select>
-                </div>
-                <div style="display:flex;gap:6px;margin-top:6px;">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSaveUserProfile" style="flex:1;">Lưu hồ sơ</button>
-                  <button type="button" class="btn btn-sm" id="btnSettingsImportIcs" title="Nhập thời khóa biểu .ics">📅 Nhập .ics</button>
-                  <input type="file" id="inpSettingsIcsFile" accept=".ics" hidden />
-                </div>
-              </div>
-
               <div class="settings-section" id="aiConfigSettingsSection">
                 <div class="popover-section-title">🤖 AI Chatbot (Gemini / DeepSeek)</div>
                 <div id="txtGeminiKeyStatus" style="font-size:11.5px;color:var(--p-muted);margin-bottom:6px;">Đang kiểm tra trạng thái AI…</div>
@@ -191,6 +164,8 @@
                   <button type="button" class="btn btn-sm" id="btnExportCsv">Xuất .csv</button>
                   <button type="button" class="btn btn-sm" id="btnExportJson">Xuất .json</button>
                 </div>
+                <button type="button" class="btn btn-sm" id="btnSettingsImportIcs" title="Nhập thời khóa biểu .ics" style="width:100%;margin-top:4px;">📅 Nhập .ics</button>
+                <input type="file" id="inpSettingsIcsFile" accept=".ics" hidden />
                 <button type="button" class="btn btn-sm btn-danger" id="btnClearAllSchedule" style="width:100%;margin-top:4px;">Xóa tất cả lịch…</button>
                 <button type="button" class="btn btn-sm" id="btnResetRealWeek" style="width:100%;margin-top:4px;">🔄 Đặt lại tuần hiện tại (Real-time)</button>
                 <button type="button" class="btn btn-sm dev-mode-only" id="btnResetState" style="width:100%;margin-top:4px;">Đặt lại về lịch mẫu</button>
@@ -238,7 +213,7 @@
             <button type="button" class="rules-help-qbtn" id="btnScheduleRulesHelp" aria-label="Xem quy tắc xếp lịch hiện tại" aria-describedby="scheduleRulesFloatingCard">?</button>
           </div>
 
-          <label class="dev-mode-switch" for="chkDeveloperMode" title="Bật để kiểm tra thông số ẩn (nhịp sinh học, buffer, chia nhỏ, SHA-256)">
+          <label class="dev-mode-switch" for="chkDeveloperMode" hidden style="display:none;" title="Bật để kiểm tra thông số ẩn (nhịp sinh học, buffer, chia nhỏ, SHA-256)">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
               <span class="left-nav-ico" aria-hidden="true">🛠️</span>
               <div class="left-nav-label" style="display:flex;flex-direction:column;">
@@ -420,7 +395,7 @@
     <div class="modal-dialog modal-quick-add">
       <div class="modal-header">
         <div>
-          <h2 id="quickAddTaskModalTitle" style="font-size:16px;">Thêm công việc mới</h2>
+          <h2 id="quickAddTaskModalTitle" style="font-size:20px;">Thêm công việc mới</h2>
           <p style="font-size:12.5px;color:var(--p-muted);">Nhập nhanh tên việc, thời lượng và hạn chót — bỏ trống mục nào AI sẽ gợi ý giúp bạn.</p>
         </div>
         <button type="button" class="btn btn-sm btn-icon" data-close-modal="quickAddTaskModal" aria-label="Đóng">✕</button>

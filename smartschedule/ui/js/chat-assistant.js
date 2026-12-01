@@ -146,13 +146,19 @@ function _renderProposalBundle(msg) {
   const opts = Array.isArray(bundle.options) ? bundle.options : [];
   const cardsHtml = opts
     .map(
-      (opt, idx) => `
+      (opt, idx) => {
+        const changesList = Array.isArray(opt.changes_vi) && opt.changes_vi.length
+          ? opt.changes_vi
+              .map((line) => `<div>${esc(line).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>`)
+              .join("")
+          : esc(opt.diff_tag_vi || opt.placement_summary_vi || "");
+        return `
       <div class="chat-option-card">
         <div class="chat-option-card-top">
           <span class="chat-option-title">Phương án ${opt.option_number || idx + 1}</span>
-          <span class="chat-option-eye">${esc(opt.badge_vi || "Gợi ý")}</span>
+          ${opt.badge_vi ? `<span class="chat-option-eye">${esc(opt.badge_vi)}</span>` : ""}
         </div>
-        <div class="chat-option-diff">${esc(opt.diff_tag_vi || opt.placement_summary_vi || "Xem trước trên lưới lịch")}</div>
+        <div class="chat-option-diff">${changesList}</div>
         <div class="chat-option-card-actions">
           <button type="button"
                   class="btn btn-sm btn-ghost chat-option-direct-btn"
@@ -163,7 +169,8 @@ function _renderProposalBundle(msg) {
                   data-accept-opt-id="${esc(opt.option_id)}"
                   data-accept-msg-id="${esc(msg.id)}">✓ Chọn ngay</button>
         </div>
-      </div>`
+      </div>`;
+      }
     )
     .join("");
 
@@ -206,6 +213,7 @@ function _renderMessageBubble(msg) {
     .join("");
 
   const postActionsHtml = (msg.postActions || [])
+    .filter((act) => !(act.action === "OPEN_CALENDAR" && state.activeView === "calendar"))
     .map((act) => {
       const isPrimary = act.action === "OPEN_CALENDAR";
       return `
@@ -218,16 +226,9 @@ function _renderMessageBubble(msg) {
     })
     .join("");
 
-  const remHtml = msg.remainingEstimation
-    ? `<div class="chat-rem-box">
-         <strong>⏳ Tính lại thời gian theo thói quen:</strong>
-         <span>${esc(msg.remainingEstimation.remaining_raw_min)}p còn lại + ${esc(msg.remainingEstimation.extra_buffer_min)}p dự phòng (×${Number(msg.remainingEstimation.applied_alpha).toFixed(2)}) = <strong>${esc(msg.remainingEstimation.buffered_duration_min)}p</strong></span>
-       </div>`
-    : "";
+  const remHtml = "";
 
-  const finalizedHtml = msg.finalizedMessage
-    ? `<div class="chat-finalized-pill">${esc(msg.finalizedMessage)}</div>`
-    : "";
+  const finalizedHtml = "";
 
   const tracedTaskObj = msg.tracedTaskId
     ? (state.tasks || []).find((t) => t.task_id === msg.tracedTaskId)
@@ -279,39 +280,33 @@ function _renderMessageBubble(msg) {
         </div>`);
     }
   }
-  if (msg.conflict === "USER_VS_DOC_UNDERESTIMATE") {
-    metaParts.push(
-      `<div class="chat-meta-card is-warn">⚠️ Thời lượng bạn nhập đang thấp hơn đáng kể so với phân tích từ file đính kèm — hãy chọn một phương án bên dưới.</div>`
-    );
-  } else if (msg.conflict === "CIRCULAR_DEPENDENCY") {
-    metaParts.push(
-      `<div class="chat-meta-card is-warn">🔁 Phát hiện vòng lặp phụ thuộc (A → B → A) nên hệ thống tạm giữ thứ tự an toàn.</div>`
-    );
-  } else if (msg.conflict === "TIME_IN_PAST") {
-    metaParts.push(
-      `<div class="chat-meta-card is-warn">⏰ Thời gian hoặc hạn chót bạn yêu cầu đã ở quá khứ nên hệ thống chưa thêm vào lịch.</div>`
-    );
-  }
   if (msg.adaptation?.preference_shifts?.length) {
     metaParts.push(
-      `<div class="chat-meta-card">🔄 <strong>Thích nghi tuần mới:</strong> ${esc(msg.adaptation.preference_shifts.map((s) => s.reason_vi || s.shift || "").filter(Boolean).slice(0, 2).join(" · "))}</div>`
+      `<div class="chat-meta-card">🔄 ${esc(msg.adaptation.preference_shifts.map((s) => s.reason_vi || s.shift || "").filter(Boolean).slice(0, 2).join(" · "))}</div>`
+    );
+  }
+  if (msg.unplacedNote) {
+    metaParts.push(
+      `<div class="chat-meta-card is-warn">${esc(msg.unplacedNote)}</div>`
     );
   }
   if (msg.chatEngine?.error_vi) {
+    const simpleErr = msg.chatEngine.error_code === "INVALID_API_KEY" ? "API key không hợp lệ." : "Hệ thống quá tải.";
     metaParts.push(
-      `<div class="chat-meta-card is-warn">${esc(msg.chatEngine.error_vi)}</div>`
+      `<div class="chat-meta-card is-warn">${esc(simpleErr)}</div>`
     );
   }
 
-  const engineTagHtml = msg.chatEngine
-    ? `<div style="margin-top:6px;font-size:11px;color:var(--p-muted);display:flex;align-items:center;gap:6px;">
-         ${
-           msg.chatEngine.mode === "gemini" || msg.chatEngine.mode === "deepseek"
-             ? `<span>✨ ${esc(msg.chatEngine.model || (msg.chatEngine.mode === "deepseek" ? "DeepSeek AI" : "Gemini AI"))}</span>`
-             : `<span>⚙️ Offline Regex${msg.chatEngine.error_code ? ` (${esc(msg.chatEngine.error_code)})` : ""}</span>`
-         }
-       </div>`
-    : "";
+  const engineTagHtml =
+    state.developerMode && msg.chatEngine
+      ? `<div style="margin-top:6px;font-size:11px;color:var(--p-muted);display:flex;align-items:center;gap:6px;">
+           ${
+             msg.chatEngine.mode === "gemini" || msg.chatEngine.mode === "deepseek"
+               ? `<span>✨ ${esc(msg.chatEngine.model || (msg.chatEngine.mode === "deepseek" ? "DeepSeek AI" : "Gemini AI"))}</span>`
+               : `<span>⚙️ Offline${msg.chatEngine.error_code ? ` (${esc(msg.chatEngine.error_code)})` : ""}</span>`
+           }
+         </div>`
+      : "";
 
   const hasPendingProposal = Boolean(msg.proposalBundle && msg.proposalBundle.status !== "ACCEPTED");
 
@@ -321,11 +316,10 @@ function _renderMessageBubble(msg) {
       <div class="chat-bubble ai">
         ${_renderThinkingStage(msg.thinkingSummary)}
         ${finalizedHtml}
-        <div class="chat-ai-text">${esc(msg.text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>
+        <div class="chat-ai-text">${esc(msg.text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>")}</div>
         ${metaParts.join("")}
         ${remHtml}
         ${_renderProposalBundle(msg)}
-        ${_renderEdgeCaseCard(msg.edgeCase, msg.id)}
         ${_renderHiddenParamDebugCard(tracedTaskObj)}
         ${chipsHtml ? `<div class="chat-chip-row">${chipsHtml}</div>` : ""}
         ${!hasPendingProposal && postActionsHtml ? `<div class="chat-post-actions">${postActionsHtml}</div>` : ""}

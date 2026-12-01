@@ -394,7 +394,9 @@ export function renderCalendarView(container, callbacks) {
       for (const { b, bStartMin, s, e, laneId } of visibleStudyBlocks) {
         const top = (s - startHour * 60) * pxPerMin;
         const height = Math.max(28, (e - s) * pxPerMin - 2);
-        const isCompact15 = height < 36 || e - s <= 25;
+        const visibleMin = e - s;
+        const isCompact15 = height < 36 || visibleMin <= 25;
+        const isShortBlock = !isCompact15 && height < 52;
 
         const isPastBlock = b.end_slot <= nowSlot;
         const isNowBlock = b.start_slot <= nowSlot && nowSlot < b.end_slot;
@@ -409,26 +411,18 @@ export function renderCalendarView(container, callbacks) {
         const isEnter = diffFresh && diffAddedSet.has(b.block_id);
         const isMoved = diffFresh && diffMovedSet.has(b.block_id);
 
-        const stateCls = [
-          `load-${load}`,
-          isCompact15 ? "is-compact-15m" : "",
-          isUnconfirmedPast ? "state-past-unconfirmed" : isPastBlock ? "state-past" : "",
-          isNowBlock ? "state-now" : "",
-          isPinned && !isUnconfirmedPast ? "state-pinned is-lock-highlighted" : "",
-          isProposed ? "state-proposed" : "",
-          isEnter ? "cal-block-enter" : "",
-          isMoved ? "cal-block-moved" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-
         const tagChips = [];
-        if (isUnconfirmedPast) tagChips.push(`<span class="badge badge-danger" style="padding:1px 6px;font-size:9.5px;">Chưa xác nhận</span>`);
-        if (isEnter && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-ok" style="padding:1px 6px;font-size:9.5px;">Mới thêm</span>`);
-        if (isMoved && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Đã dời</span>`);
-        if (isNowBlock) tagChips.push(`<span class="badge badge-danger" style="padding:1px 6px;font-size:9.5px;">Đang làm</span>`);
-        if (doneInfo) tagChips.push(`<span class="badge badge-ok" style="padding:1px 6px;font-size:9.5px;">Xong</span>`);
-        if (isPinned && !isUnconfirmedPast) tagChips.push(`<span class="badge badge-info" style="padding:1px 6px;font-size:9.5px;">Ghim</span>`);
+        const tagLabels = [];
+        const pushTag = (badgeCls, label) => {
+          tagChips.push(`<span class="badge ${badgeCls}">${label}</span>`);
+          tagLabels.push(label);
+        };
+        if (isUnconfirmedPast) pushTag("badge-danger", "Chưa xác nhận");
+        if (isNowBlock) pushTag("badge-danger", "Đang làm");
+        if (isEnter && !isUnconfirmedPast) pushTag("badge-ok", "Mới thêm");
+        if (isMoved && !isUnconfirmedPast) pushTag("badge-info", "Đã dời");
+        if (doneInfo) pushTag("badge-ok", "Xong");
+        if (isPinned && !isUnconfirmedPast) pushTag("badge-info", "Ghim");
 
         // User mode stays 100% clean & abstract; Developer Mode exposes hidden parameters right on the block
         const srcTask = taskById.get(b.task_id);
@@ -446,6 +440,30 @@ export function renderCalendarView(container, callbacks) {
             ? `<button type="button" class="cal-pin-toggle-btn ${isPinned ? "is-pinned" : ""}" data-cal-pin-btn="${esc(b.block_id)}" title="Bật/Tắt ghim cố định">${isPinned ? "📌" : "📍"}</button>`
             : "";
 
+        const hasDevLine = Boolean(!isCompact15 && height >= 54 && devHiddenLine);
+        const showBottomTags =
+          tagChips.length > 0 &&
+          !isCompact15 &&
+          visibleMin >= (hasDevLine ? 90 : 75) &&
+          height >= (hasDevLine ? 84 : 68);
+
+        const stateCls = [
+          `load-${load}`,
+          isCompact15 ? "is-compact-15m" : "",
+          isShortBlock ? "is-short-block" : "",
+          pinBtnHtml ? "has-pin-btn" : "",
+          isUnconfirmedPast ? "state-past-unconfirmed" : isPastBlock ? "state-past" : "",
+          isNowBlock ? "state-now" : "",
+          isPinned && !isUnconfirmedPast ? "state-pinned is-lock-highlighted" : "",
+          isProposed ? "state-proposed" : "",
+          isEnter ? "cal-block-enter" : "",
+          isMoved ? "cal-block-moved" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const tagSummarySuffix = tagLabels.length > 0 ? ` [${tagLabels.join(" · ")}]` : "";
+
         eventsLayer.push(`
           <div class="cal-event task-block ${stateCls}"
                draggable="${!isPastBlock && !isUnconfirmedPast}"
@@ -453,10 +471,10 @@ export function renderCalendarView(container, callbacks) {
                data-duration-slots="${Math.max(1, Number(b.end_slot - b.start_slot) || 4)}"
                ${isUnconfirmedPast ? `data-past-unconfirmed="1"` : ""}
                style="top:${top}px;height:${height}px;${laneStyleFor(laneId)}"
-               title="${esc(b.title)} (${b.start_time}–${b.end_time}) — ${isUnconfirmedPast ? "Nhấp để Xác nhận Hoàn thành hoặc Chưa hoàn thành" : "Chuột trái: Chi tiết · Chuột phải: Bật/Tắt khóa Highlight · Kéo thả để dời giờ"}">
+               title="${esc(b.title)} (${b.start_time}–${b.end_time})${esc(tagSummarySuffix)} — ${isUnconfirmedPast ? "Nhấp để Xác nhận Hoàn thành hoặc Chưa hoàn thành" : "Chuột trái: Chi tiết · Chuột phải: Bật/Tắt khóa Highlight · Kéo thả để dời giờ"}">
+            ${pinBtnHtml}
             <div class="cal-ev-top">
               <span class="cal-ev-title">${esc(b.title)}</span>
-              <span style="display:inline-flex;gap:3px;align-items:center;">${tagChips.join("")}${pinBtnHtml}</span>
             </div>
             ${
               !isCompact15 && height >= 40
@@ -465,7 +483,8 @@ export function renderCalendarView(container, callbacks) {
                   </div>`
                 : ""
             }
-            ${!isCompact15 && height >= 54 ? devHiddenLine : ""}
+            ${hasDevLine ? devHiddenLine : ""}
+            ${showBottomTags ? `<div class="cal-ev-tags ${height < 92 ? "is-single-row" : ""}">${tagChips.join("")}</div>` : ""}
           </div>`);
       }
 

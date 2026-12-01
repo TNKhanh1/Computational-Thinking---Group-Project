@@ -85,6 +85,7 @@ def test_v1_alpha_ui_contracts_and_dom_ids_preserved():
     state_js = Path("smartschedule/ui/js/state.js").read_text(encoding="utf-8")
     undo_js = Path("smartschedule/ui/js/undo-history.js").read_text(encoding="utf-8")
     onboard_js = Path("smartschedule/ui/js/onboarding.js").read_text(encoding="utf-8")
+    bio_js = Path("smartschedule/ui/js/render-biorhythm.js").read_text(encoding="utf-8")
 
     for required_id in (
         "viewChat",
@@ -100,12 +101,19 @@ def test_v1_alpha_ui_contracts_and_dom_ids_preserved():
         "chkSettingEnergy",
         "btnOpenDisruption",
         "onboardingModal",
+        "btnSettingsImportIcs",
+    ):
+        assert f'id="{required_id}"' in index_html
+
+    assert 'id="userProfileSettingsSection"' not in index_html
+    for bio_profile_id in (
         "inpUserSleepStart",
         "inpUserSleepEnd",
         "selUserFocusPref",
+        "selUserEstimateHabit",
         "btnSaveUserProfile",
     ):
-        assert f'id="{required_id}"' in index_html
+        assert f'id="{bio_profile_id}"' in bio_js
 
     utils_js = Path("smartschedule/ui/js/utils.js").read_text(encoding="utf-8")
     calendar_js = Path("smartschedule/ui/js/render-calendar.js").read_text(encoding="utf-8")

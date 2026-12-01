@@ -557,6 +557,10 @@ def compute_solver_weights(
         "estimate_habit": profile.estimate_habit,
         "alpha_light": profile.alpha_light,
         "alpha_heavy": profile.alpha_heavy,
+        "default_work_rhythm": profile.default_work_rhythm,
+        "pacing_style": profile.pacing_style,
+        "recovery_style": profile.recovery_style,
+        "late_evening_energy": profile.late_evening_energy,
     }
 
     config_constants = {

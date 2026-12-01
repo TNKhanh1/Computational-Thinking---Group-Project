@@ -19,7 +19,7 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
-from smartschedule.core.estimate_buffer import multiplier_for_load
+from smartschedule.core.estimate_buffer import habit_for_alpha_heavy, multiplier_for_load
 from smartschedule.core.models import (
     CIRCADIAN_PROFILE_DEFAULTS,
     CircadianEnergyProfile,
@@ -459,6 +459,7 @@ def adapt_preferences_for_next_week(
             adapted_profile.alpha_light,
             _shrink_alpha(global_ewma, n_tot, ALPHA_HEAVY_DEFAULT, eff_kappa),
         )
+        adapted_profile.estimate_habit = habit_for_alpha_heavy(adapted_profile.alpha_heavy)
 
     adapted_tasks: List[Task] = []
     for t in raw_tasks_copy:
@@ -630,6 +631,9 @@ def adapt_preferences_for_next_week(
     )
 
     if pacing_adjusted:
+        adapted_profile.default_work_rhythm = "BALANCED"
+        if isinstance(adapted_profile.bio_quiz_meta, dict):
+            adapted_profile.bio_quiz_meta = {**adapted_profile.bio_quiz_meta, "work_rhythm": "BALANCED"}
         paced_tasks: List[Task] = []
         paced_count = 0
         for t in adapted_tasks:

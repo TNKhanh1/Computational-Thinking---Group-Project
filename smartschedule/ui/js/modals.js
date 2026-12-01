@@ -24,32 +24,81 @@ import {
   resolveNowSlot,
 } from "./utils.js";
 
+const MAX_VISIBLE_TOASTS = 5;
+
 export function showToast(message, tone = "ok", options = {}) {
   const stack = document.getElementById("toastStack");
   if (!stack) return;
   const el = document.createElement("div");
   el.className = `toast ${tone}`;
-  el.innerHTML = `<span>${esc(message)}</span>`;
+  el.setAttribute("role", "status");
+  el.title = "Nhấn để đóng";
+  el.innerHTML = `<span class="toast-msg">${esc(message)}</span>`;
+
+  let dismissed = false;
+  let timerId = null;
+  const dismiss = (immediate = false) => {
+    if (dismissed && !immediate) return;
+    dismissed = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (!el.isConnected) return;
+    if (immediate) {
+      el.remove();
+      return;
+    }
+    el.style.opacity = "0";
+    el.style.transition = "opacity 180ms ease";
+    setTimeout(() => el.remove(), 200);
+  };
+  el._dismissToast = dismiss;
+
   const hasUndo = typeof options?.onUndo === "function";
   if (hasUndo) {
     const undoBtn = document.createElement("button");
     undoBtn.type = "button";
     undoBtn.className = "btn btn-sm toast-undo-btn";
     undoBtn.textContent = "↩ Hoàn tác";
-    undoBtn.addEventListener("click", () => {
-      el.remove();
+    undoBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      dismiss(true);
       options.onUndo();
     });
     el.appendChild(undoBtn);
   }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close-btn";
+  closeBtn.setAttribute("aria-label", "Đóng thông báo");
+  closeBtn.title = "Đóng";
+  closeBtn.innerHTML = `<svg class="toast-close-icon" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>`;
+  closeBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    dismiss();
+  });
+  el.appendChild(closeBtn);
+
+  el.addEventListener("click", (ev) => {
+    if (ev.target.closest(".toast-undo-btn")) return;
+    dismiss();
+  });
+
   stack.appendChild(el);
+  while (stack.children.length > MAX_VISIBLE_TOASTS) {
+    const oldest = stack.firstElementChild;
+    if (!oldest) break;
+    if (typeof oldest._dismissToast === "function") {
+      oldest._dismissToast(true);
+    } else {
+      oldest.remove();
+    }
+  }
+
   const ttl = Number(options?.durationMs || (hasUndo ? 6000 : 3600));
-  setTimeout(() => {
-    if (!el.isConnected) return;
-    el.style.opacity = "0";
-    el.style.transition = "opacity 220ms ease";
-    setTimeout(() => el.remove(), 240);
-  }, ttl);
+  timerId = setTimeout(() => dismiss(), ttl);
 }
 
 export function renderTestSuitePopover(popoverEl, callbacks) {
@@ -435,7 +484,7 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
         </div>
 
         <div class="form-grid-2">
-          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;" id="secCheckinM7">
+          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;" id="secCheckinM7">
             <h4>${isDev ? "Check-in thực tế (M7)" : "Nhập số phút thực tế"}</h4>
             <div class="field">
               <label for="inpActualMin">Số phút thực tế bạn đã làm</label>
@@ -444,16 +493,14 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
             <button type="button" class="btn btn-primary btn-sm" id="btnSubmitCheckin">${isDev ? "Ghi nhận hoàn thành M7" : "Xác nhận theo số phút này"}</button>
           </div>
 
-          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;">
+          <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;">
             <h4>Đổi tổng thời lượng</h4>
             <div class="field">
               <label for="inpSetTaskDuration">Tổng thời lượng mới (phút)</label>
-              <div style="display:flex;gap:6px;align-items:center;">
-                <input type="number" id="inpSetTaskDuration" class="input mono" min="15" step="15" value="${currentTaskDur}" style="width:90px;" />
-                <button type="button" class="btn btn-sm" id="btnSetTaskDuration" style="flex:1;border-color:var(--p-accent);color:var(--p-accent);">Đặt thời lượng mới</button>
-              </div>
-              <span style="font-size:11px;color:var(--p-muted);">Đang đặt: ${currentTaskDur}p (làm tròn lên bội 15p).</span>
+              <input type="number" id="inpSetTaskDuration" class="input mono" min="15" step="15" value="${currentTaskDur}" />
             </div>
+            <button type="button" class="btn btn-sm" id="btnSetTaskDuration" style="width:100%;border-color:var(--p-accent);color:var(--p-accent);">Đặt thời lượng mới</button>
+            <span style="font-size:11px;color:var(--p-muted);">Đang đặt: ${currentTaskDur}p (làm tròn lên bội 15p).</span>
           </div>
         </div>
       </div>

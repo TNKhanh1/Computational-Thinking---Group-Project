@@ -497,30 +497,33 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
 
   const renderAiOptionsPanel = (res, { autoTriggered = false, missingLabels = [] } = {}) => {
     lastOptions = Array.isArray(res?.options) ? res.options : [];
-    const isGemini = res?.source === "gemini";
-    const sourceBadge = isGemini
-      ? `<span class="badge badge-ok">✨ Gemini AI${res?.model ? ` (${esc(res.model)})` : ""}</span>`
-      : `<span class="badge badge-info">⚡ Gợi ý từ lịch trống</span>`;
 
     const missingNotice =
       autoTriggered && missingLabels.length
         ? `<div class="quick-add-ai-notice">
-             <span>Bạn đang bỏ trống <strong>${esc(missingLabels.join(", "))}</strong> — chọn 1 phương án AI gợi ý bên dưới để chốt nhanh:</span>
+             <span>Chọn 1 khung giờ gợi ý bên dưới:</span>
              ${
                titleEl.value.trim()
-                 ? `<button type="button" class="btn btn-sm btn-ghost" id="btnQuickTaskForceAdd">Bỏ qua &amp; thêm mặc định (60p · linh hoạt)</button>`
+                 ? `<button type="button" class="btn btn-sm btn-ghost" id="btnQuickTaskForceAdd">Bỏ qua &amp; thêm mặc định (60p)</button>`
                  : ""
              }
            </div>`
         : "";
 
+    const formatOptionTime = (opt) => {
+      const raw = String(opt?.deadline_label_vi || "").trim();
+      if (!raw || raw.toLowerCase().includes("linh hoạt")) {
+        return "Tự chọn giờ trống";
+      }
+      return raw;
+    };
+
+    const applyBtnLabel = editingTask ? "Chọn" : "Chọn &amp; Thêm";
+
     aiPanelEl.hidden = false;
     aiPanelEl.innerHTML = `
       <div class="quick-add-ai-head">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          ${sourceBadge}
-          <span style="font-size:12px;color:var(--p-muted);">${esc(res?.schedule_context_vi || "")}</span>
-        </div>
+        <strong style="font-size:15px;">Gợi ý khung giờ</strong>
         <button type="button" class="btn btn-sm btn-ghost" id="btnQuickRefreshSuggest" title="Tạo lại gợi ý khác">↻ Làm mới</button>
       </div>
       ${missingNotice}
@@ -530,19 +533,13 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
             (opt) => `
             <div class="quick-add-option-card ${selectedOptionId === opt.id ? "selected" : ""}" data-opt-id="${esc(opt.id)}" role="button" tabindex="0">
               <div class="quick-add-option-top">
-                <div style="min-width:0;">
-                  <span class="badge badge-neutral" style="margin-bottom:4px;">${esc(opt.label)}</span>
-                  <div class="quick-add-option-title">${esc(opt.title)}</div>
-                </div>
-                <button type="button" class="btn btn-sm btn-primary" data-apply-option="${esc(opt.id)}">Chọn &amp; Thêm</button>
+                <div class="quick-add-option-title">${esc(opt.title)}</div>
+                <button type="button" class="btn btn-sm btn-primary" data-apply-option="${esc(opt.id)}">${applyBtnLabel}</button>
               </div>
               <div class="quick-add-option-meta">
+                <span>📅 ${esc(formatOptionTime(opt))}</span>
                 <span class="mono">⏱️ ${Number(opt.duration_min || 60)}p</span>
-                <span>📅 ${esc(opt.deadline_label_vi || "Linh hoạt")}</span>
-                <span>🎯 ${esc(USER_LOAD_LABELS[opt.cognitive_load] || "Mức vừa")}</span>
-                <span>📂 ${esc(CATEGORY_LABELS[opt.category] || opt.category)}</span>
               </div>
-              <div class="quick-add-option-reason">${esc(opt.reason_vi || "")}</div>
             </div>`
           )
           .join("")}

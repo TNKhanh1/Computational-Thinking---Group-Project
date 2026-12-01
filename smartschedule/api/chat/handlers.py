@@ -304,7 +304,64 @@ def _finalize_solve_and_package(
     placed_for_task = [b for b in out.blocks if mutated_task_id and b.task_id == mutated_task_id]
     mutated_title = next((str(t.get("title") or "") for t in tasks_raw if t.get("task_id") == mutated_task_id), "")
 
-    if mutated_task_id and str(mutated_task_id) in unplaced_by_id:
+    # Collect multi-item affected tasks/habits so multi-task turns list EVERY item's placed times clearly
+    multi_items: List[Dict[str, str]] = []
+    seen_multi_keys: set[str] = set()
+    raw_affected = (extra_fields or {}).get("affected_items") if isinstance(extra_fields, dict) else None
+    if isinstance(raw_affected, list):
+        for it in raw_affected:
+            if isinstance(it, dict) and it.get("id"):
+                k = f"{it.get('kind', 'task')}:{it['id']}"
+                if k not in seen_multi_keys:
+                    seen_multi_keys.add(k)
+                    multi_items.append(
+                        {
+                            "kind": str(it.get("kind") or "task"),
+                            "id": str(it["id"]),
+                            "title": str(it.get("title") or it["id"]),
+                        }
+                    )
+    elif isinstance(extra_fields, dict) and isinstance(extra_fields.get("created_task_ids"), list):
+        for cid in extra_fields["created_task_ids"]:
+            cid_s = str(cid or "")
+            if cid_s and f"task:{cid_s}" not in seen_multi_keys:
+                seen_multi_keys.add(f"task:{cid_s}")
+                t_title = next((str(t.get("title") or cid_s) for t in tasks_raw if str(t.get("task_id") or "") == cid_s), cid_s)
+                multi_items.append({"kind": "task", "id": cid_s, "title": t_title})
+
+    if len(multi_items) > 1:
+        item_lines: List[str] = []
+        for it in multi_items:
+            it_id = it["id"]
+            it_kind = it["kind"]
+            it_title = it["title"]
+            if it_kind == "habit":
+                blks = [b for b in out.blocks if b.task_id == it_id or b.task_id.startswith(f"{it_id}_")]
+            else:
+                blks = [b for b in out.blocks if b.task_id == it_id]
+            blks = sorted(blks, key=lambda b: int(getattr(b, "start_slot", 0)))
+            if blks:
+                slots_str = ", ".join(
+                    f"{b.start_time}–{b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}"
+                    for b in blks
+                )
+                item_lines.append(f"• **{it_title}**: {slots_str}")
+            else:
+                item_lines.append(f"• **{it_title}**: chưa xếp được")
+        reply_vi = "Đã xếp lịch:\n" + "\n".join(item_lines)
+    elif len(multi_items) == 1 and multi_items[0]["kind"] == "habit":
+        h_it = multi_items[0]
+        h_blks = sorted(
+            [b for b in out.blocks if b.task_id == h_it["id"] or b.task_id.startswith(f"{h_it['id']}_")],
+            key=lambda b: int(getattr(b, "start_slot", 0)),
+        )
+        if h_blks:
+            h_slots = ", ".join(
+                f"**{b.start_time}–{b.end_time} {_WEEKDAY_VI_MAP.get(b.day, b.day)}**"
+                for b in h_blks
+            )
+            reply_vi = f"{reply_vi} Khung giờ: {h_slots}."
+    elif mutated_task_id and str(mutated_task_id) in unplaced_by_id:
         u_info = unplaced_by_id[str(mutated_task_id)]
         title_show = mutated_title or str(u_info.get("title") or "công việc này")
         if edge_case and edge_case.get("type") == "PAST_TIME":

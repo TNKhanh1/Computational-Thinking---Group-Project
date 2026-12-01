@@ -201,6 +201,26 @@ class CommitmentsProfile(BaseModel):
         description="Planning horizon in days (7 for single week, 14 for multi-week)",
     )
     personal_habits: List[PersonalHabit] = Field(default_factory=list)
+    default_work_rhythm: Optional[str] = Field(
+        default=None,
+        description="LIGHT | BALANCED | FLOW",
+    )
+    pacing_style: Optional[str] = Field(
+        default=None,
+        description="EARLY_FINISH | EVEN_SPREAD | DEADLINE_DRIVEN",
+    )
+    recovery_style: Optional[str] = Field(
+        default=None,
+        description="SHORT_BREAK | MODERATE_BREAK | SEPARATE_SESSION",
+    )
+    late_evening_energy: Optional[str] = Field(
+        default=None,
+        description="LOW | MEDIUM | HIGH",
+    )
+    bio_quiz_meta: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Biorhythm quiz & weekly review metadata",
+    )
 
     @field_validator("estimate_habit", mode="before")
     @classmethod
@@ -222,6 +242,62 @@ class CommitmentsProfile(BaseModel):
     def validate_buffer_mode(cls, value: Any) -> str:
         cleaned = str(value or "HABIT").strip().upper()
         return cleaned if cleaned in ("HABIT", "COGNITIVE_LOAD") else "HABIT"
+
+    @field_validator("default_work_rhythm", mode="before")
+    @classmethod
+    def validate_default_work_rhythm(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        return cleaned if cleaned in ("LIGHT", "BALANCED", "FLOW") else None
+
+    @field_validator("pacing_style", mode="before")
+    @classmethod
+    def validate_pacing_style(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        return cleaned if cleaned in ("EARLY_FINISH", "EVEN_SPREAD", "DEADLINE_DRIVEN") else None
+
+    @field_validator("recovery_style", mode="before")
+    @classmethod
+    def validate_recovery_style(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        return cleaned if cleaned in ("SHORT_BREAK", "MODERATE_BREAK", "SEPARATE_SESSION") else None
+
+    @field_validator("late_evening_energy", mode="before")
+    @classmethod
+    def validate_late_evening_energy(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = str(value).strip().upper()
+        return cleaned if cleaned in ("LOW", "MEDIUM", "HIGH") else None
+
+    @model_validator(mode="after")
+    def sync_bio_quiz_meta(self) -> "CommitmentsProfile":
+        meta = dict(self.bio_quiz_meta) if isinstance(self.bio_quiz_meta, dict) else None
+        if meta is not None:
+            if self.default_work_rhythm is None and meta.get("work_rhythm"):
+                self.default_work_rhythm = self.validate_default_work_rhythm(meta.get("work_rhythm"))
+            if self.pacing_style is None and meta.get("pacing_style"):
+                self.pacing_style = self.validate_pacing_style(meta.get("pacing_style"))
+            if self.recovery_style is None and meta.get("recovery_style"):
+                self.recovery_style = self.validate_recovery_style(meta.get("recovery_style"))
+            if self.late_evening_energy is None and meta.get("late_evening_energy"):
+                self.late_evening_energy = self.validate_late_evening_energy(meta.get("late_evening_energy"))
+
+            if self.default_work_rhythm is not None:
+                meta["work_rhythm"] = self.default_work_rhythm
+            if self.pacing_style is not None:
+                meta["pacing_style"] = self.pacing_style
+            if self.recovery_style is not None:
+                meta["recovery_style"] = self.recovery_style
+            if self.late_evening_energy is not None:
+                meta["late_evening_energy"] = self.late_evening_energy
+            self.bio_quiz_meta = meta
+        return self
 
     def get_energy_profile(self) -> CircadianEnergyProfile:
         if self.energy_profile is not None:

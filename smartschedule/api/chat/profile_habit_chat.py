@@ -17,7 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
-from smartschedule.core.models import CommitmentsProfile, PersonalHabit, ScheduleBlock, Task
+from smartschedule.core.estimate_buffer import alphas_for_estimate_habit
+from smartschedule.core.models import CircadianEnergyProfile, CommitmentsProfile, PersonalHabit, ScheduleBlock, Task
 from smartschedule.core.storage import save_workspace_state
 from smartschedule.core.utils import parse_time_to_slot_offset, round_up_to_15
 from smartschedule.nlp.clause_condenser import _extract_flexible_duration_min, _extract_time_range, _parse_clock_token
@@ -29,7 +30,10 @@ _SLEEP_CUE_RE = re.compile(
 )
 _CHRONOTYPE_CUE_RE = re.compile(
     r"\b(?:cu\s+dem|night\s+owl|nguoi\s+day\s+som|early\s+bird|tinh\s+tao\s+nhat|hoc\s+hieu\s+qua\s+nhat|"
-    r"tap\s+trung\s+nhat|nhip\s+sinh\s+hoc|chronotype|uoc\s+luong\s+(?:thieu|lo|du)|hay\s+lam\s+lo\s+gio)\b",
+    r"tap\s+trung\s+nhat|nhip\s+sinh\s+hoc|chronotype|uoc\s+luong\s+(?:thieu|lo|du)|hay\s+lam\s+lo\s+gio|"
+    r"hoc\s+lien\s+(?:1\.?5|2)\s*tieng|chia\s+ngan\s+30|moi\s+ca\s+1\s*tieng|"
+    r"lam\s+som\s+dau\s+tuan|chia\s+deu\s+moi\s+ngay|gan\s+han\s+moi\s+lam|"
+    r"nghi\s+ngan\s+sau\s+lop|tach\s+sang\s+buoi\s+khac)\b",
     re.IGNORECASE,
 )
 _HABIT_CUE_RE = re.compile(
@@ -75,6 +79,24 @@ def is_profile_or_habit_intent(prompt: str) -> bool:
 
 
 def _extract_sleep_bounds(norm_text: str) -> Tuple[Optional[str], Optional[str]]:
+    # Overnight sleep ranges (e.g. "23:00 đến 06:30") have end < start, so parse explicit range first.
+    m_rng = re.search(
+        r"(?:\b(?:tu|from|luc)\s+)?"
+        r"(\d{1,2})\s*(?:(?::|h|gio)\s*(\d{1,2}|ruoi)?)\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?"
+        r"\s*(?:-|–|—|\bden\b|\btoi\b|\bto\b)\s*"
+        r"(\d{1,2})\s*(?:(?::|h|gio)\s*(\d{1,2}|ruoi)?)\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
+        norm_text,
+    )
+    if m_rng and re.search(r"[:hg]|am|pm", m_rng.group(0)):
+        s_tod = m_rng.group(4)
+        s_h_raw = int(m_rng.group(1))
+        if not s_tod and not m_rng.group(3) and 7 <= s_h_raw < 12:
+            s_tod = "toi"
+        s_parsed = _parse_clock_token(m_rng.group(1), m_rng.group(2), m_rng.group(3), s_tod)
+        e_parsed = _parse_clock_token(m_rng.group(5), m_rng.group(6), m_rng.group(7), m_rng.group(8))
+        if s_parsed and e_parsed:
+            return s_parsed, e_parsed
+
     s_time, e_time = _extract_time_range(norm_text)
     if s_time and e_time:
         return s_time, e_time
@@ -159,8 +181,8 @@ def handle_profile_or_habit_turn(
                 "finalized": False,
                 "finalized_message_vi": "",
                 "reply_vi": (
-                    f"Khung ngủ `{s_time} – {e_time}` chỉ khoảng **{sleep_min / 60:.1f} tiếng**, thấp hơn mức bảo vệ "
-                    "sinh học tối thiểu **6 tiếng/đêm** (`360 phút`). Bạn chọn một khung ngủ an toàn hơn bên dưới nhé:"
+                    f"Khung ngủ {s_time}–{e_time} ({sleep_min / 60:.1f} tiếng) ngắn hơn mức tối thiểu **6 tiếng/đêm**. "
+                    "Bạn chọn khung ngủ khác nhé:"
                 ),
                 "thinking_summary": None,
                 "pending_draft": None,
@@ -197,7 +219,7 @@ def handle_profile_or_habit_turn(
         win = _extract_window_from_text(norm)
         if win:
             updated_profile.focus_preference = win
-            updated_profile.energy_profile = None
+            updated_profile.energy_profile = CircadianEnergyProfile.from_preference(win)
             changes_vi.append(f"đặt khung giờ tỉnh táo nhất sang **{_WINDOW_MAP_VI.get(win, win)}**")
             pattern_rules.append(
                 {
@@ -208,14 +230,53 @@ def handle_profile_or_habit_turn(
                 }
             )
         if re.search(r"\b(?:hay\s+uoc\s+luong\s+thieu|hay\s+lam\s+lo|often)\b", norm):
+            a_l, a_h = alphas_for_estimate_habit("OFTEN")
             updated_profile.estimate_habit = "OFTEN"
+            updated_profile.buffer_mode = "COGNITIVE_LOAD"
+            updated_profile.alpha_light = a_l
+            updated_profile.alpha_heavy = a_h
             changes_vi.append("đặt thói quen trừ hao thời gian sang **Hay làm lố (`OFTEN`)**")
         elif re.search(r"\b(?:thinh\s+thoang|sometimes)\b", norm):
+            a_l, a_h = alphas_for_estimate_habit("SOMETIMES")
             updated_profile.estimate_habit = "SOMETIMES"
+            updated_profile.buffer_mode = "COGNITIVE_LOAD"
+            updated_profile.alpha_light = a_l
+            updated_profile.alpha_heavy = a_h
             changes_vi.append("đặt thói quen trừ hao thời gian sang **Thỉnh thoảng (`SOMETIMES`)**")
         elif re.search(r"\b(?:hiem\s+khi|chinh\s+xac|rarely)\b", norm):
+            a_l, a_h = alphas_for_estimate_habit("RARELY")
             updated_profile.estimate_habit = "RARELY"
+            updated_profile.buffer_mode = "COGNITIVE_LOAD"
+            updated_profile.alpha_light = a_l
+            updated_profile.alpha_heavy = a_h
             changes_vi.append("đặt thói quen trừ hao thời gian sang **Hiếm khi (`RARELY`)**")
+
+        if re.search(r"\b(?:hoc\s+lien\s+(?:1\.?5|2)\s*tieng)\b", norm):
+            updated_profile.default_work_rhythm = "FLOW"
+            changes_vi.append("đặt nhịp mỗi ca sang **Liên mạch 1.5–2 tiếng (`FLOW`)**")
+        elif re.search(r"\b(?:chia\s+ngan\s+30)\b", norm):
+            updated_profile.default_work_rhythm = "LIGHT"
+            changes_vi.append("đặt nhịp mỗi ca sang **Chặng ngắn 30–45 phút (`LIGHT`)**")
+        elif re.search(r"\b(?:moi\s+ca\s+1\s*tieng)\b", norm):
+            updated_profile.default_work_rhythm = "BALANCED"
+            changes_vi.append("đặt nhịp mỗi ca sang **Cân bằng ~1 tiếng (`BALANCED`)**")
+
+        if re.search(r"\b(?:lam\s+som\s+dau\s+tuan)\b", norm):
+            updated_profile.pacing_style = "EARLY_FINISH"
+            changes_vi.append("đặt tiến độ hạn chót sang **Xong sớm đầu tuần**")
+        elif re.search(r"\b(?:chia\s+deu\s+moi\s+ngay)\b", norm):
+            updated_profile.pacing_style = "EVEN_SPREAD"
+            changes_vi.append("đặt tiến độ hạn chót sang **Chia đều mỗi ngày**")
+        elif re.search(r"\b(?:gan\s+han\s+moi\s+lam)\b", norm):
+            updated_profile.pacing_style = "DEADLINE_DRIVEN"
+            changes_vi.append("đặt tiến độ hạn chót sang **Tăng tốc gần hạn**")
+
+        if re.search(r"\b(?:nghi\s+ngan\s+sau\s+lop)\b", norm):
+            updated_profile.recovery_style = "SHORT_BREAK"
+            changes_vi.append("đặt nghỉ sau giờ học sang **Nghỉ ngắn rồi học**")
+        elif re.search(r"\b(?:tach\s+sang\s+buoi\s+khac)\b", norm):
+            updated_profile.recovery_style = "SEPARATE_SESSION"
+            changes_vi.append("đặt nghỉ sau giờ học sang **Tách sang buổi khác**")
 
     if _HABIT_CUE_RE.search(norm) and not changes_vi:
         if _is_remove_habit_prompt(prompt, norm):
@@ -349,8 +410,8 @@ def handle_profile_or_habit_turn(
         "status": "APPLIED",
         "intent": "UPDATE_PROFILE_HABIT",
         "finalized": True,
-        "finalized_message_vi": "✅ Đã cập nhật hồ sơ & sắp xếp lại lịch tuần!",
-        "reply_vi": f"Mình đã {', '.join(changes_vi)} và sắp xếp lại lịch cho bạn.",
+        "finalized_message_vi": "Đã cập nhật lịch trình.",
+        "reply_vi": f"Đã {', '.join(changes_vi)}.",
         "thinking_summary": thinking,
         "pending_draft": None,
         "missing_fields": [],

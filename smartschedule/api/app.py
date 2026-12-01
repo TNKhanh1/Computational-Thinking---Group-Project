@@ -143,11 +143,17 @@ def _extract_profile_and_tasks_impl(
         for opt_key in (
             "estimate_habit",
             "focus_preference",
+            "energy_profile",
             "buffer_mode",
             "alpha_light",
             "alpha_heavy",
             "horizon_days",
             "personal_habits",
+            "default_work_rhythm",
+            "pacing_style",
+            "recovery_style",
+            "late_evening_energy",
+            "bio_quiz_meta",
         ):
             if payload.get(opt_key) is not None and comm_dict.get(opt_key) is None:
                 comm_dict[opt_key] = payload[opt_key]

@@ -254,15 +254,14 @@ function _buildCompactGridHtml({
 
       if (!interactive) {
         const cls = isHi ? "prev-cell-new" : "prev-cell-existing";
+        const showPreviewNewTag = isHi && height >= 52;
         cellItems.push(`
           <div class="wb-cal-block ${cls}"
-               style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}"
-               title="${esc(b.title)} (${b.start_time}–${b.end_time})">
-            <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;">
-              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</span>
-              ${isHi ? `<span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span>` : ""}
-            </div>
+               style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}"
+               title="${esc(b.title)} (${b.start_time}–${b.end_time})${isHi ? " [Mới]" : ""}">
+            <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</div>
             ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
+            ${showPreviewNewTag ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
           </div>`);
       } else {
         cellItems.push(`
@@ -479,6 +478,32 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
     ...baseBlocks.filter((b) => b && b.state === "PINNED" && b.block_id).map((b) => String(b.block_id)),
   ]);
   const rawTray = JSON.parse(JSON.stringify(bundle?.workbench_tray_cells || []));
+  if (!bundle && !extraTrayCell) {
+    const placedTids = new Set(baseBlocks.map((b) => String(b?.task_id || "")));
+    const taskById = new Map((state.tasks || []).map((t) => [String(t.task_id), t]));
+    for (const u of state.currentSchedule?.unplaced_tasks || []) {
+      const reasonCode = String(u?.reason_code || "");
+      const reason = String(u?.reason || "");
+      if (reasonCode === "PAST_DUE" || reasonCode === "DEADLINE_IN_PAST" || reason.includes("DEADLINE_IN_PAST")) {
+        continue;
+      }
+      const tid = String(u?.task_id || "");
+      if (!tid || placedTids.has(tid) || rawTray.some((c) => String(c.task_id || "") === tid)) continue;
+      const t = taskById.get(tid);
+      rawTray.push({
+        cell_id: `wb_unplaced_${tid}`,
+        task_id: tid,
+        title: String(u.title || t?.title || tid),
+        duration_min: Math.max(15, Number(u.duration_min || t?.duration_min || 60)),
+        category: t?.category || u.category || "ASSIGNMENT",
+        priority: Number(t?.priority || 3),
+        cognitive_load: Number(t?.cognitive_load || 2),
+        deadline_day: t?.deadline_day ?? u.deadline_day ?? null,
+        deadline_time: t?.deadline_time || u.deadline_time || "23:59",
+        due: t?.due || fallbackDue,
+      });
+    }
+  }
   if (extraTrayCell) {
     rawTray.push(JSON.parse(JSON.stringify(extraTrayCell)));
   }

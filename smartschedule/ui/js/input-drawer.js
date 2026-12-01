@@ -824,8 +824,8 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
           <label for="inpBufferStrategy">Chiến lược đệm phòng phát sinh</label>
           <select id="inpBufferStrategy" class="select">
             <option value="COGNITIVE_LOAD" ${bufMode === "COGNITIVE_LOAD" ? "selected" : ""}>Tự động theo độ nặng não (1.20x nhẹ / 1.35x nặng)</option>
-            <option value="HABIT_OFTEN" ${bufMode === "HABIT" && estHabit === "OFTEN" ? "selected" : ""}>Theo thói quen: Hay ước lượng thiếu (+30%)</option>
-            <option value="HABIT_SOMETIMES" ${bufMode === "HABIT" && estHabit === "SOMETIMES" ? "selected" : ""}>Theo thói quen: Thỉnh thoảng lố giờ (+15%)</option>
+            <option value="HABIT_OFTEN" ${bufMode === "HABIT" && estHabit === "OFTEN" ? "selected" : ""}>Theo thói quen: Hay ước lượng thiếu (+25%)</option>
+            <option value="HABIT_SOMETIMES" ${bufMode === "HABIT" && estHabit === "SOMETIMES" ? "selected" : ""}>Theo thói quen: Thỉnh thoảng lố giờ (+10%)</option>
             <option value="HABIT_NONE" ${bufMode === "HABIT" && (!estHabit || estHabit === "RARELY") ? "selected" : ""}>Không dùng đệm (1.00x gốc)</option>
           </select>
         </div>
@@ -878,6 +878,15 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
   bodyEl.querySelectorAll('input[name="radFocusPref"]').forEach((rad) => {
     rad.addEventListener("change", () => {
       state.commitments.focus_preference = rad.value;
+      const curve = (FOCUS_PROFILES[rad.value] || FOCUS_PROFILES.BALANCED).curve;
+      state.commitments.energy_profile = {
+        focus_preference: rad.value,
+        morning_level: curve[0],
+        afternoon_level: curve[1],
+        evening_level: curve[2],
+        night_level: curve[3],
+        hourly_levels: null,
+      };
       invalidateSolverCaches();
       renderInputModal(modalRoot, callbacks);
       callbacks.onDataMutated(`Đã đổi nhịp sinh học sang ${FOCUS_PROFILES[rad.value].label}.`);
@@ -901,12 +910,18 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
     } else if (strat === "HABIT_OFTEN") {
       state.commitments.buffer_mode = "HABIT";
       state.commitments.estimate_habit = "OFTEN";
+      state.commitments.alpha_light = 1.25;
+      state.commitments.alpha_heavy = 1.5;
     } else if (strat === "HABIT_SOMETIMES") {
       state.commitments.buffer_mode = "HABIT";
       state.commitments.estimate_habit = "SOMETIMES";
+      state.commitments.alpha_light = 1.15;
+      state.commitments.alpha_heavy = 1.25;
     } else {
       state.commitments.buffer_mode = "HABIT";
-      state.commitments.estimate_habit = null;
+      state.commitments.estimate_habit = "RARELY";
+      state.commitments.alpha_light = 1.0;
+      state.commitments.alpha_heavy = 1.0;
     }
     invalidateSolverCaches();
     callbacks.onDataMutated("Đã cập nhật cấu hình cửa sổ & bộ đệm.");

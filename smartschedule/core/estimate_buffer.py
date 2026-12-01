@@ -9,7 +9,7 @@ All arithmetic is done on integers so results are deterministic on every platfor
 """
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
 from smartschedule.core.utils import MINUTES_PER_SLOT, round_up_to_15
@@ -21,6 +21,13 @@ HABIT_MULTIPLIER: Dict[str, float] = {
     "RARELY": 1.00,
     "SOMETIMES": 1.10,
     "OFTEN": 1.25,
+}
+
+# Cognitive-load alpha pairs corresponding to estimate habits for COGNITIVE_LOAD mode.
+HABIT_COGNITIVE_ALPHAS: Dict[str, Tuple[float, float]] = {
+    "RARELY": (1.00, 1.00),
+    "SOMETIMES": (1.15, 1.25),
+    "OFTEN": (1.25, 1.50),
 }
 
 HABIT_LABEL_VI: Dict[str, str] = {
@@ -46,6 +53,24 @@ def multiplier_for_habit(habit: Any) -> float:
     """Multiplier for a habit. An empty habit means no buffer (exact V0 behaviour)."""
     key = normalize_habit(habit)
     return HABIT_MULTIPLIER[key] if key else 1.0
+
+
+def alphas_for_estimate_habit(habit: Any) -> Tuple[float, float]:
+    """Return (alpha_light, alpha_heavy) for an estimate habit, or defaults if unset."""
+    key = normalize_habit(habit)
+    if key and key in HABIT_COGNITIVE_ALPHAS:
+        return HABIT_COGNITIVE_ALPHAS[key]
+    return (float(ALPHA_LIGHT_DEFAULT), float(ALPHA_HEAVY_DEFAULT))
+
+
+def habit_for_alpha_heavy(alpha_heavy: float) -> str:
+    """Map an alpha_heavy coefficient back to the closest canonical estimate_habit."""
+    val = float(alpha_heavy)
+    if val <= 1.05:
+        return "RARELY"
+    if val < 1.35:
+        return "SOMETIMES"
+    return "OFTEN"
 
 
 def planned_duration_min(estimate_min: int, multiplier: float = 1.0) -> int:

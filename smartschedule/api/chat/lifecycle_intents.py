@@ -404,6 +404,50 @@ def handle_delete_item(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, A
     trace = resolve_target_task_from_prompt(target_text, ctx.tasks_raw, last_task_id=ctx.last_task_id)
     task_conf = float(trace.get("confidence") or 0.0) if trace.get("matched") else 0.0
 
+    # Plural/group delete in offline mode (e.g. "xóa các task học lý thuyết")
+    if re.search(r"\b(?:cac|nhung|tat\s*ca|het|toan\s*bo|may|all)\b", ctx.norm):
+        cleaned_kw = re.sub(
+            r"\b(?:xoa|bo|huy|go|delete|remove|cac|nhung|tat\s*ca|het|toan\s*bo|may|all|task|cong\s*viec|viec|giup|minh|di|nhe|nha)\b",
+            " ",
+            ctx.norm,
+        )
+        kw_phrase = re.sub(r"\s+", " ", cleaned_kw).strip()
+        kw_tokens = [w for w in re.findall(r"[a-z0-9]+", kw_phrase) if len(w) >= 2]
+        if len(kw_phrase) >= 2:
+            matched_multi = [
+                t for t in ctx.tasks_raw
+                if kw_phrase in _fold(str(t.get("title") or ""))
+                or (kw_tokens and all(w in _fold(str(t.get("title") or "")) for w in kw_tokens))
+            ]
+            if len(matched_multi) >= 2:
+                del_ids = {str(t.get("task_id") or "") for t in matched_multi}
+                del_titles = [str(t.get("title") or t.get("task_id")) for t in matched_multi]
+                kept = []
+                for t in ctx.tasks_raw:
+                    if str(t.get("task_id") or "") in del_ids:
+                        continue
+                    item = dict(t)
+                    if item.get("depends_on"):
+                        item["depends_on"] = [d for d in item["depends_on"] if str(d) not in del_ids]
+                    kept.append(item)
+                pinned = [p for p in ctx.pinned_raw if str(p.get("task_id") or "") not in del_ids]
+                completed = {
+                    k: v for k, v in ctx.completed_blocks.items()
+                    if not any(str(k) == tid or str(k).startswith(f"{tid}_") for tid in del_ids)
+                }
+                shown = ", ".join(f"**{nm}**" for nm in del_titles[:3])
+                more = f" và {len(del_titles) - 3} việc khác" if len(del_titles) > 3 else ""
+                return finalize(
+                    intent="DELETE_ITEM",
+                    profile=ctx.profile,
+                    tasks_raw=kept,
+                    pinned_raw=pinned,
+                    completed_blocks=completed,
+                    mutated_task_id=None,
+                    context_note_vi=f"Xóa nhóm {len(del_titles)} công việc khớp '{kw_phrase}'.",
+                    reply_vi=f"Đã xóa {len(del_titles)} công việc ({shown}{more}).",
+                )
+
     if task_conf >= 0.60 and task_conf >= best_event_score:
         return _delete_task(ctx, finalize, trace)
     if best_event is not None and best_event_score >= 0.50:
@@ -457,7 +501,7 @@ def _delete_task(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, Any]], 
             f"Truy vết công việc cần xóa **{title}** (SHA-256 `#{str(trace.get('trace_hash') or '')[:8]}`, "
             f"độ khớp `{float(trace.get('confidence') or 0):.2f}`) · dọn `{len(orphan_fixed)}` cạnh `depends_on` mồ côi."
         ),
-        reply_vi=f"Đã xóa **{title}** khỏi danh sách và sắp xếp lại lịch tuần.{note_dep}",
+        reply_vi=f"Đã xóa **{title}**.{note_dep}",
         traced_task={"task_id": tid, "title": title, "trace_hash": trace.get("trace_hash"), "deleted": True},
     )
 
@@ -475,10 +519,7 @@ def _delete_fixed_event(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, 
         completed_blocks=ctx.completed_blocks,
         mutated_task_id=None,
         context_note_vi=f"Gỡ lịch cố định **{event.title}** (`{event.event_id}`, {days_vi} {event.start_time}–{event.end_time}).",
-        reply_vi=(
-            f"Đã gỡ lịch cố định **{event.title}** ({days_vi}, {event.start_time} – {event.end_time}). "
-            "Khung giờ này đã trống để xếp việc khác."
-        ),
+        reply_vi=f"Đã xóa lịch cố định **{event.title}** ({days_vi}, {event.start_time}–{event.end_time}).",
     )
 
 
@@ -533,14 +574,7 @@ def handle_complete_task(ctx: ChatTurnContext, finalize: Callable[..., Dict[str,
         kept.append(t)
     pinned = [p for p in ctx.pinned_raw if p.get("task_id") != tid]
 
-    ratio = actual_min / float(max(1, est_min))
-    if ratio >= 1.15:
-        ratio_vi = f" Thực tế mất `{actual_min}p` so với ước lượng `{est_min}p` (×{ratio:.2f}) — mình đã ghi lại để tuần sau trừ hao sát hơn."
-    elif ratio <= 0.85:
-        ratio_vi = f" Bạn làm nhanh hơn dự kiến (`{actual_min}p` / `{est_min}p`) — mình đã ghi lại để tuần sau bớt dự phòng."
-    else:
-        ratio_vi = ""
-    unblock_vi = f" Giờ bạn có thể bắt đầu: {', '.join(f'**{u}**' for u in unblocked)}." if unblocked else ""
+    unblock_vi = f" Giờ có thể bắt đầu: {', '.join(f'**{u}**' for u in unblocked)}." if unblocked else ""
     return finalize(
         intent="COMPLETE_TASK",
         profile=ctx.profile,
@@ -552,7 +586,7 @@ def handle_complete_task(ctx: ChatTurnContext, finalize: Callable[..., Dict[str,
             f"Đánh dấu hoàn thành **{title}** (SHA-256 `#{str(trace.get('trace_hash') or '')[:8]}`) · "
             f"ghi `completion_logs` A/E = `{actual_min}/{est_min}` cho học thích nghi xuyên tuần (P13)."
         ),
-        reply_vi=f"🎉 Tuyệt vời! Đã đánh dấu hoàn thành **{title}** và giải phóng lịch còn lại.{ratio_vi}{unblock_vi}",
+        reply_vi=f"Đã đánh dấu hoàn thành **{title}**.{unblock_vi}",
         traced_task={"task_id": tid, "title": title, "trace_hash": trace.get("trace_hash"), "completed": True},
         extra_fields={"completion_log": log_entry},
     )
@@ -743,6 +777,26 @@ def collect_timeline_logs(ctx: ChatTurnContext) -> List[Dict[str, Any]]:
             logs = list(reversed(list_completion_logs(workspace_id=ctx.workspace_id, limit=200)))
         except Exception:
             logs = []
+        if not logs:
+            hist = ctx.payload.get("completed_history") or ctx.saved_state.get("completedHistory") or []
+            for item in hist:
+                if not isinstance(item, dict):
+                    continue
+                est_m = item.get("planned_min") or item.get("estimated_min") or item.get("estimated_duration_min")
+                act_m = item.get("actual_min") or item.get("actual_duration_min")
+                if est_m and act_m:
+                    logs.append(
+                        {
+                            "task_id": item.get("task_id") or "",
+                            "category": item.get("category") or "OTHER",
+                            "estimated_duration_min": est_m,
+                            "actual_duration_min": act_m,
+                            "start_time": item.get("start_time"),
+                            "completed_at": item.get("completed_at"),
+                            "cognitive_load": item.get("cognitive_load"),
+                            "adhered": True,
+                        }
+                    )
         for row in logs:
             row.setdefault("adhered", True)
     for d in ctx.saved_state.get("disruption_logs") or []:
@@ -780,12 +834,12 @@ def handle_adapt_next_week(
     if _KEEP_RE.search(ctx.norm):
         return non_applied_response(
             ctx, status="INFO_ONLY", intent="ADAPT_NEXT_WEEK",
-            reply_vi="Đã giữ nguyên các thông số hiện tại. Khi nào muốn, bạn cứ nhắn *\"rút kinh nghiệm cho tuần sau\"* nhé.",
+            reply_vi="Đã giữ nguyên lịch hiện tại.",
         )
     if adapter is None:
         return non_applied_response(
             ctx, status="INFO_ONLY", intent="ADAPT_NEXT_WEEK",
-            reply_vi="Tính năng học thích nghi xuyên tuần chưa được cài trên máy chủ này, nên lịch được giữ nguyên.",
+            reply_vi="Tính năng này hiện chưa khả dụng.",
         )
 
     logs = collect_timeline_logs(ctx)
@@ -797,11 +851,7 @@ def handle_adapt_next_week(
     if n_samples == 0 and not has_shift:
         return non_applied_response(
             ctx, status="INFO_ONLY", intent="ADAPT_NEXT_WEEK",
-            reply_vi=(
-                "Mình chưa có đủ lịch sử để rút kinh nghiệm (chưa có lần hoàn thành nào được ghi lại). "
-                "Hệ số dự phòng tạm giữ mặc định ×`1.20` (việc nhẹ) / ×`1.35` (việc nặng). "
-                "Mỗi khi xong việc, bạn nhắn *\"làm xong X rồi, mất N phút\"* để mình học dần nhé."
-            ),
+            reply_vi="Chưa có đủ dữ liệu hoàn thành để điều chỉnh cho tuần sau.",
             adaptation=_compact_adaptation(res),
         )
 
@@ -809,8 +859,8 @@ def handle_adapt_next_week(
         return non_applied_response(
             ctx, status="INFO_ONLY", intent="ADAPT_NEXT_WEEK",
             reply_vi=(
-                f"📈 Từ `{n_samples}` lần làm thực tế, mình đề xuất điều chỉnh cho tuần sau:\n{summary_vi or '• Không có thay đổi đáng kể.'}\n"
-                "Bạn có muốn áp dụng không? (Mình chỉ đổi khi bạn đồng ý.)"
+                f"Đề xuất điều chỉnh cho tuần sau:\n{summary_vi or '• Không có thay đổi đáng kể.'}\n"
+                "Bạn có muốn áp dụng không?"
             ),
             quick_chips=[
                 {"label": "✅ Áp dụng cho tuần sau", "prompt": "Áp dụng thích nghi cho tuần sau"},
@@ -829,7 +879,7 @@ def handle_adapt_next_week(
         completed_blocks=ctx.completed_blocks,
         mutated_task_id=None,
         context_note_vi=f"Học thích nghi xuyên tuần (P13) từ `{n_samples}` bản ghi A/E: Bayes–EWMA co rút κ=3, kẹp α ∈ [1.00, 1.60].",
-        reply_vi=f"✅ Đã áp dụng bài học từ tuần trước:\n{summary_vi}\nLịch đã được xếp lại theo thông số mới.",
+        reply_vi=f"Đã áp dụng điều chỉnh cho tuần sau:\n{summary_vi}",
         pattern_rules=list(res.get("pattern_rules") or []),
         extra_fields={"adaptation": _compact_adaptation(res)},
     )

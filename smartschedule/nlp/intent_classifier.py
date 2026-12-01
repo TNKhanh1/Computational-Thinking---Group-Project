@@ -162,11 +162,48 @@ def split_prerequisite_clause(prompt: str) -> Optional[PrerequisiteSplit]:
     return None
 
 
+_SINGLE_LINE_TIME_CUE_RE = re.compile(
+    r"(?:\b\d{1,2}\s*(?::\d{2}|h\d{0,2}|gio)\b|\b\d+(?:[.,]\d+)?\s*(?:phut|p|tieng|gio|mins?|hours?)\b|\b(?:sang|trua|chieu|toi|dem)\b)",
+    re.IGNORECASE,
+)
+_CONTINUATION_CONNECTOR_RE = re.compile(
+    r"^\s*(?:tu|den|toi|truoc|sau|va|hoac|khong|tranh|ne|thu\s*[2-7]|t[2-7]|chu\s*nhat|cn)\b",
+    re.IGNORECASE,
+)
+_TIME_AND_DAY_STRIP_RE = re.compile(
+    r"\b(?:luc|vao|tu|den|toi|truoc|sau|khoang|tam|keo\s*dai|trong|hom\s*nay|ngay\s*mai|mai|mot|ngay\s*kia|"
+    r"thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|moi\s*ngay|hang\s*ngay|sang|trua|chieu|toi|dem|"
+    r"\d{1,2}\s*(?::\d{2}|h\d{0,2}|gio)|\d+(?:[.,]\d+)?\s*(?:phut|p|tieng|gio|mins?|hours?))\b",
+    re.IGNORECASE,
+)
+
+
 def extract_batch_lines(prompt: str) -> List[str]:
-    """Return bulleted / numbered item lines (>= 2) of a multi-line prompt, else `[]`."""
+    """Return bulleted/numbered lines (>= 2) OR comma/semicolon-separated independent task clauses (>= 2)."""
     lines = [ln for ln in (prompt or "").splitlines() if ln.strip()]
     items = [ln for ln in lines if _BULLET_LINE_RE.match(fold(ln))]
-    return items if len(items) >= 2 else []
+    if len(items) >= 2:
+        return items
+
+    # Single-line or multi-clause comma/semicolon split: e.g. "chạy bộ lúc 7h-8h, dạy học lúc 14h-16h"
+    raw = (prompt or "").strip()
+    if "," in raw or ";" in raw:
+        parts = [p.strip() for p in re.split(r"[;,\n]+", raw) if p.strip()]
+        if len(parts) >= 2:
+            valid_clauses: List[str] = []
+            for idx, p in enumerate(parts):
+                fp = fold(p)
+                if idx > 0 and _CONTINUATION_CONNECTOR_RE.match(fp):
+                    return []
+                if not _SINGLE_LINE_TIME_CUE_RE.search(fp):
+                    return []
+                title_leftover = re.sub(r"[^a-z]+", " ", _TIME_AND_DAY_STRIP_RE.sub(" ", fp)).strip()
+                if len(title_leftover) < 2:
+                    return []
+                valid_clauses.append(p)
+            if len(valid_clauses) >= 2:
+                return valid_clauses
+    return []
 
 
 def _match_existing(text: str, tasks: List[Dict[str, Any]], min_conf: float = 0.60) -> Optional[str]:
@@ -204,6 +241,15 @@ def classify_intent(
         return IntentResult(mapped, 1.0, [f"mode_hint:{hint}"])
     if not norm or _CANCEL_ONLY_RE.match(norm):
         return IntentResult("ADD_TASK", 0.2, ["empty_or_cancel"])
+
+    lines = [ln for ln in (prompt or "").splitlines() if ln.strip()]
+    has_bullets = sum(1 for ln in lines if _BULLET_LINE_RE.match(fold(ln))) >= 2
+    if not has_bullets and profile_detector is not None:
+        try:
+            if profile_detector(prompt):
+                return IntentResult("UPDATE_PROFILE_HABIT", 0.85, ["m3_detector"])
+        except Exception:
+            pass
 
     batch_lines = extract_batch_lines(prompt)
     if batch_lines:

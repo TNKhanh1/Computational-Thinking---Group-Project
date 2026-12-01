@@ -175,6 +175,59 @@ def _compute_placement_signature_and_summary(
     return sig, " · ".join(summary_parts), highlighted_ids
 
 
+def _compute_option_changes_vi(
+    blocks: List[Dict[str, Any]],
+    baseline_blocks: List[Dict[str, Any]],
+    target_ids: Set[str],
+) -> List[str]:
+    """Build concise per-task lines showing exactly which tasks this option adds or moves."""
+    def _group(blks: List[Dict[str, Any]]) -> Tuple[Dict[str, List[Tuple[int, str, str, str]]], Dict[str, str]]:
+        grouped: Dict[str, List[Tuple[int, str, str, str]]] = {}
+        titles: Dict[str, str] = {}
+        for b in sorted(blks or [], key=lambda x: int(x.get("start_slot", 0))):
+            if not isinstance(b, dict):
+                continue
+            tid = str(b.get("task_id") or "")
+            if not tid:
+                continue
+            titles[tid] = str(b.get("title") or tid)
+            grouped.setdefault(tid, []).append(
+                (
+                    int(b.get("start_slot", 0)),
+                    str(b.get("day") or ""),
+                    str(b.get("start_time") or ""),
+                    str(b.get("end_time") or ""),
+                )
+            )
+        return grouped, titles
+
+    base_grp, base_titles = _group(baseline_blocks)
+    new_grp, new_titles = _group(blocks)
+
+    def _fmt_spans(spans: List[Tuple[int, str, str, str]]) -> str:
+        parts = [f"{_WEEKDAY_VI_MAP.get(d, d)} {s}–{e}" for _, d, s, e in spans[:2]]
+        if len(spans) > 2:
+            parts.append(f"+{len(spans) - 2} buổi")
+        return ", ".join(parts)
+
+    target_lines: List[str] = []
+    for tid, new_spans in new_grp.items():
+        if target_ids:
+            if tid not in target_ids:
+                continue
+        else:
+            if tid in base_grp:
+                continue
+        title = new_titles.get(tid) or base_titles.get(tid) or tid
+        target_lines.append(f"• **{title}**: {_fmt_spans(new_spans)}")
+
+    if len(target_lines) > 5:
+        shown = target_lines[:4]
+        shown.append(f"• và {len(target_lines) - 4} việc khác")
+        return shown
+    return target_lines
+
+
 def _parse_signature_masks(signatures: List[str]) -> List[FixedEvent]:
     masks: List[FixedEvent] = []
     idx = 0
@@ -254,15 +307,17 @@ def generate_schedule_proposal_options(
             return False
         seen_sigs.add(sig)
         opt_num = len(options) + 1
+        changes_vi = _compute_option_changes_vi(blocks, baseline_blocks_raw, target_ids)
         is_single_task = len(target_id_list) <= 1
         eff_diff_tag = summary_vi if is_single_task else (diff_tag_vi or title_vi)
-        eff_badge = "" if is_single_task else ""
+        eff_badge = ""
         options.append(
             {
                 "option_id": f"OPT_{opt_num}_{uuid.uuid4().hex[:4].upper()}",
                 "option_number": opt_num,
                 "title_vi": f"Phương án {opt_num}",
                 "diff_tag_vi": eff_diff_tag,
+                "changes_vi": changes_vi,
                 "badge_vi": eff_badge,
                 "placement_summary_vi": summary_vi,
                 "description_vi": summary_vi if is_single_task else desc_vi,

@@ -647,36 +647,21 @@ def handle_disruption_chat_turn(
     moved_cnt = int(rep_out.moved_blocks_count)
 
     if rep_out.directly_hit_blocks == 0 and moved_cnt == 0:
-        reply_vi = (
-            f"Đã ghi nhận lịch bận **\"{event_title}\"** ({day_vi}, `{start_hhmm}–{end_hhmm}`). "
-            "Khung giờ này đang trống nên **100% các phiên học khác trong tuần được giữ nguyên vẹn**!"
-        )
+        reply_vi = f"Đã thêm lịch bận **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}). Không ảnh hưởng lịch khác."
     else:
         moved_titles = []
         for ch in rep_out.changes:
             if ch.status == "MOVED" and ch.title not in moved_titles:
                 moved_titles.append(
-                    f"**{ch.title}** (chuyển sang {_WEEKDAY_VI_MAP.get(ch.new_day or '', ch.new_day or '')} `{ch.new_start_time}–{ch.new_end_time}`)"
+                    f"**{ch.title}** (sang {_WEEKDAY_VI_MAP.get(ch.new_day or '', ch.new_day or '')} {ch.new_start_time}–{ch.new_end_time})"
                 )
         moved_detail = ", ".join(moved_titles[:3])
         reply_vi = (
-            f"Đã khóa khung bận **\"{event_title}\"** ({day_vi}, `{start_hhmm}–{end_hhmm}`) và sửa lịch cục bộ: "
-            f"chỉ dời nhẹ `{moved_cnt}` phiên bị trùng ({moved_detail or 'sang khung trống gần nhất'}), "
-            f"**giữ ổn định `{stability_pct:.1f}%`** các buổi học còn lại trong tuần."
+            f"Đã thêm lịch bận **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
+            f"và dời {moved_cnt} việc bị trùng ({moved_detail or 'sang giờ trống gần nhất'})."
         )
 
     quick_chips_out: List[Dict[str, str]] = []
-    if ergo_check["has_ergonomic_degradation"]:
-        reply_vi += (
-            "\n\n💡 *Lưu ý sức khỏe:* Để hạn chế xáo trộn lịch chung, một phiên học nặng đang tạm dời sang khung giờ năng lượng thấp. "
-            "Nếu muốn ưu tiên độ tỉnh táo hơn, bạn có thể chọn tối ưu lại lịch bên dưới."
-        )
-        quick_chips_out.append(
-            {
-                "label": "✨ Xếp tối ưu lại theo khung giờ tỉnh táo",
-                "prompt": "Tối ưu lại lịch theo khung giờ năng lượng cao",
-            }
-        )
 
     now_vn_iso = datetime.now(timezone(timedelta(hours=7))).isoformat()
     disruption_log_entry = {

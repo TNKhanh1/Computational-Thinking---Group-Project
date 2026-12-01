@@ -527,11 +527,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
           ? [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }]
           : [];
 
-    const attachedBundle = isProposedOptions
-      ? res.proposal_bundle
-      : isAutoApplied && res.alt_proposal_bundle
-        ? res.alt_proposal_bundle
-        : null;
+    const attachedBundle = isProposedOptions ? res.proposal_bundle : null;
     if (attachedBundle) {
       attachedBundle._baseRevision = state.scheduleRevision;
     }
@@ -620,16 +616,16 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
         });
       }
     }
-    if (res.status === "APPLIED" || res.status === "ANSWERED" || res.status === "INFO_ONLY" || isProposedOptions) {
+    if (res.status === "APPLIED" || isAutoApplied || res.status === "ANSWERED" || res.status === "INFO_ONLY" || isProposedOptions) {
       await persistWorkspace(true);
     }
   } catch (err) {
+    const isNetErr = /failed to fetch|networkerror|load failed/i.test(String(err?.message || ""));
     targetStream.push({
       id: `e_${Date.now()}`,
       role: "assistant",
-      text: `Mình gặp chút trục trặc khi xử lý yêu cầu: ${err.message}. Bạn thử diễn đạt lại ngắn gọn hơn nhé.`,
+      text: isNetErr ? "Không kết nối được máy chủ. Vui lòng thử lại." : "Hệ thống gặp lỗi, vui lòng thử lại.",
     });
-    showToast(`Lỗi xử lý chat: ${err.message}`, "danger");
   } finally {
     state.chatBusy = false;
     renderAll();
@@ -1929,6 +1925,8 @@ function renderAll() {
       handleChatPrompt(prompt, modeHint, attachments, channel),
     onOpenCalendarView: () => setActiveView("calendar"),
     onOpenChatView: () => setActiveView("chat"),
+    onOpenListView: () => setActiveView("list"),
+    onOpenBiorhythmView: () => setActiveView("biorhythm"),
     onOpenHabitsTab: () => openInputModal("profile"),
     onOpenTaskTracker: (tab = "unfinished") => openTaskTrackerModal(tab, sharedCallbacks),
     onCompleteTaskFromTracker: (item) => handleCompleteTaskFromTracker(item),
@@ -2466,9 +2464,12 @@ async function refreshCalibrationAdvisory() {
 async function applyRecommendedCalibrationAlpha() {
   const cal = state.calibration?.calibration;
   if (!cal?.ready_to_apply || !state.commitments) return;
+  const recLight = Number(cal.recommended_alpha_light);
+  const recHeavy = Number(cal.recommended_alpha_heavy);
   state.commitments.buffer_mode = "COGNITIVE_LOAD";
-  state.commitments.alpha_light = Number(cal.recommended_alpha_light);
-  state.commitments.alpha_heavy = Number(cal.recommended_alpha_heavy);
+  state.commitments.alpha_light = recLight;
+  state.commitments.alpha_heavy = recHeavy;
+  state.commitments.estimate_habit = recHeavy <= 1.05 ? "RARELY" : recHeavy < 1.35 ? "SOMETIMES" : "OFTEN";
   invalidateSolverCaches();
   await solveActiveSolver(true);
   await persistWorkspace(true);
@@ -2953,15 +2954,6 @@ function renderGeminiKeyStatusBadge() {
 }
 
 function syncUserProfileSettingsInputs() {
-  const s = document.getElementById("inpUserSleepStart");
-  const e = document.getElementById("inpUserSleepEnd");
-  const f = document.getElementById("selUserFocusPref");
-  const h = document.getElementById("selUserEstimateHabit");
-  if (s) s.value = state.commitments?.sleep_schedule?.daily_start_time || "23:30";
-  if (e) e.value = state.commitments?.sleep_schedule?.daily_end_time || "06:30";
-  if (f) f.value = state.commitments?.focus_preference || "BALANCED";
-  if (h) h.value = state.commitments?.estimate_habit || "SOMETIMES";
-
   const provSel = document.getElementById("selAiProvider");
   const keyInp = document.getElementById("inpGeminiApiKey");
   const storedProvider = localStorage.getItem("smartschedule_ai_provider");
@@ -3041,32 +3033,6 @@ async function handleSaveGeminiKey(clear = false) {
   }
 }
 
-async function handleSaveUserProfile() {
-  const sleepStart = document.getElementById("inpUserSleepStart")?.value || "23:30";
-  const sleepEnd = document.getElementById("inpUserSleepEnd")?.value || "06:30";
-  const [sh, sm] = sleepStart.split(":").map(Number);
-  const [eh, em] = sleepEnd.split(":").map(Number);
-  const diffMin = ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440 || 1440;
-  if (diffMin < 360) {
-    showToast("Giờ ngủ phải tối thiểu 6 tiếng (360 phút) để đảm bảo sức khỏe.", "danger");
-    return;
-  }
-  pushUndoSnapshot(state, "đổi hồ sơ cá nhân");
-  state.commitments.sleep_schedule = {
-    ...(state.commitments.sleep_schedule || {}),
-    daily_start_time: sleepStart,
-    daily_end_time: sleepEnd,
-    is_hard_lock: true,
-  };
-  state.commitments.focus_preference = document.getElementById("selUserFocusPref")?.value || "BALANCED";
-  state.commitments.estimate_habit = document.getElementById("selUserEstimateHabit")?.value || "SOMETIMES";
-  closeAllPopovers();
-  invalidateSolverCaches();
-  await solveActiveSolver(true);
-  await persistWorkspace(true);
-  showToast("✅ Đã cập nhật giờ ngủ & nhịp sinh học cá nhân.", "ok", { onUndo: handleUndo });
-}
-
 function openDisruptionModal() {
   const modal = document.getElementById("disruptionModal");
   renderDisruptionModal(modal, {
@@ -3113,6 +3079,15 @@ function wireStaticListeners() {
       },
       onToast: (msg, tone) => showToast(msg, tone),
     });
+  });
+  document.getElementById("btnOpenManualWorkbench")?.addEventListener("click", () => {
+    openManualWorkbenchModal(
+      {},
+      {
+        onSaveManualWorkbench: (payload) => handleSaveManualWorkbench(payload),
+        onToast: (msg, tone, opts) => showToast(msg, tone, opts),
+      }
+    );
   });
   document.getElementById("btnToggleLeftSidebar")?.addEventListener("click", () => {
     setLeftSidebarOpen(!state.leftSidebarOpen);
@@ -3254,7 +3229,6 @@ function wireStaticListeners() {
       e.currentTarget.setAttribute("aria-expanded", "true");
     }
   });
-  document.getElementById("btnSaveUserProfile")?.addEventListener("click", () => handleSaveUserProfile());
   document.getElementById("selAiProvider")?.addEventListener("change", (e) => {
     const prov = e.target.value === "deepseek" ? "deepseek" : "gemini";
     localStorage.setItem("smartschedule_ai_provider", prov);

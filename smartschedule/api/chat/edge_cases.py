@@ -99,9 +99,8 @@ def analyze_schedule_edge_cases(
             "shortage_min": shortage_min,
             "unplaced_titles": titles,
             "message_vi": (
-                f"Lịch trình đang bị kẹt hoặc chồng hạn chót ({len(titles)} việc chưa xếp được: "
-                f"{', '.join(titles[:3])}, thiếu khoảng {max(15, shortage_min)} phút trống). "
-                "Bạn chọn một hướng gỡ rối nhẹ nhàng bên dưới nhé:"
+                f"Còn {len(titles)} việc chưa xếp được ({', '.join(titles[:3])}), thiếu khoảng {max(15, shortage_min)} phút trống. "
+                "Chọn cách xử lý bên dưới:"
             ),
             "suggestions": suggestions,
         }
@@ -114,8 +113,8 @@ def analyze_schedule_edge_cases(
             "severity": "warn",
             "past_titles": past_titles,
             "message_vi": (
-                f"Không thể xếp {len(past_titles)} công việc vì thời gian hoặc hạn chót đã qua "
-                f"({', '.join(past_titles[:3])}). Bạn hãy dời sang khung giờ tương lai hoặc xóa bỏ nhé:"
+                f"Không thể xếp {len(past_titles)} việc vì đã quá hạn ({', '.join(past_titles[:3])}). "
+                "Bạn chọn dời giờ hoặc xóa bên dưới:"
             ),
             "suggestions": [
                 {"action": "PROMPT", "label": f"📅 Dời '{first_title}' sang ngày mai", "prompt": f"Dời hạn {first_title} sang 23:59 ngày mai"},
@@ -169,8 +168,7 @@ def analyze_schedule_edge_cases(
             "dense_days": dense_days,
             "max_daily_min": max_day_min,
             "message_vi": (
-                f"Đã xếp đủ công việc trước hạn, nhưng lịch trình đang khá dày đặc ở {day_txt}. "
-                "Bạn có thể giảm áp lực bằng cách chia nhỏ việc dài hoặc dời bớt sang ngày thoáng hơn:"
+                f"Lịch khá dày ở {day_txt}. Bạn có thể chia nhỏ việc dài hoặc dời bớt sang ngày khác:"
             ),
             "suggestions": [
                 {

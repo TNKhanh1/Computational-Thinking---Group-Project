@@ -296,3 +296,64 @@ def test_round2_chat_finished_unfinished_tasks_and_undo_fastpaths():
     assert r_undo.status_code == 200
     assert r_undo.json()["status"] == "INFO_ONLY"
     assert r_undo.json()["intent"] == "UNDO_NOTICE"
+
+
+def test_calendar_sticky_time_column_and_bottom_task_badges():
+    cal_css = (CSS_DIR / "calendar.css").read_text(encoding="utf-8")
+    cal_js = (JS_DIR / "render-calendar.js").read_text(encoding="utf-8")
+    wb_js = (JS_DIR / "chat-options-workbench.js").read_text(encoding="utf-8")
+
+    # 1. Sticky time column & corner must paint above scrolled day-column events
+    grid_match = re.search(r"\.calendar-grid\s*\{([^}]*)\}", cal_css)
+    day_col_match = re.search(r"\.cal-day-col\s*\{([^}]*)\}", cal_css)
+    time_col_z = re.search(r"\.cal-time-col\s*\{[^}]*z-index:\s*(\d+)", cal_css)
+    corner_z = re.search(r"\.cal-corner\s*\{[^}]*z-index:\s*(\d+)", cal_css)
+    ghost_z = re.search(r"\.cal-snap-ghost\s*\{[^}]*z-index:\s*(\d+)", cal_css)
+    hover_z = re.search(r"\.cal-event\.task-block:hover\s*\{[^}]*z-index:\s*(\d+)", cal_css)
+
+    assert grid_match and "isolation: isolate;" in grid_match.group(1)
+    assert day_col_match and "z-index: 1;" in day_col_match.group(1)
+    assert time_col_z and corner_z and ghost_z and hover_z
+    assert int(time_col_z.group(1)) > int(ghost_z.group(1))
+    assert int(time_col_z.group(1)) > int(hover_z.group(1))
+    assert int(corner_z.group(1)) > int(time_col_z.group(1))
+
+    # 2. Task title gets full .cal-ev-top row; status chips render at bottom only when duration/height allow
+    ev_top_blocks = re.findall(r'<div class="cal-ev-top">([\s\S]*?)</div>', cal_js)
+    assert len(ev_top_blocks) == 2
+    for block_html in ev_top_blocks:
+        assert "tagChips" not in block_html
+        assert "cal-ev-title" in block_html
+    assert "showBottomTags" in cal_js and "cal-ev-tags" in cal_js
+    assert re.search(r"\.cal-ev-tags\s*\{[^}]*margin-top:\s*auto;", cal_css)
+    assert "showPreviewNewTag" in wb_js
+
+
+def test_toast_dismiss_button_and_click_to_close():
+    modals_js = (JS_DIR / "modals.js").read_text(encoding="utf-8")
+    shell_css = (CSS_DIR / "shell.css").read_text(encoding="utf-8")
+    wb_js = (JS_DIR / "chat-options-workbench.js").read_text(encoding="utf-8")
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert "MAX_VISIBLE_TOASTS = 5" in modals_js
+    assert "stack.children.length > MAX_VISIBLE_TOASTS" in modals_js
+    assert "toast-close-btn" in modals_js
+    assert "toast-close-icon" in modals_js
+    assert "clearTimeout(timerId)" in modals_js
+    assert 'ev.target.closest(".toast-undo-btn")' in modals_js
+    assert re.search(r"\.toast-close-btn\s*\{", shell_css)
+    assert re.search(r"\.toast-close-icon\s*\{", shell_css)
+    assert re.search(r"\.toast\s*\{[^}]*cursor:\s*pointer;", shell_css)
+
+    # Workbench assistant pane kept & header manual-edit button placed to the right of weekly review
+    assert "wb-minichat-section" in wb_js
+    assert "Trợ lý thao tác" in wb_js
+    assert "btnWbAutoPlaceRemaining" in wb_js
+    assert re.search(r'id="btnWeeklyBioReview"[\s\S]*?id="btnOpenManualWorkbench"', index_html)
+    assert "btnOpenManualWorkbench" in app_js
+
+    # Duration button stacked full-width inside its card so text never overflows
+    assert 'id="btnSetTaskDuration" style="width:100%;' in modals_js
+
+

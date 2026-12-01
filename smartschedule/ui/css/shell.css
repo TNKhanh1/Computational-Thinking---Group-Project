@@ -757,13 +757,45 @@
   max-width: min(380px, 90vw);
 }
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   background: var(--p-inv-bg);
   color: var(--p-inv-ink);
-  padding: 11px 16px;
+  padding: 10px 12px 10px 15px;
   border-radius: var(--r-md);
   box-shadow: var(--sh-lg);
   font-size: 12.5px;
   font-weight: 500;
+  cursor: pointer;
+}
+.toast-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.4;
+}
+.toast-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--p-inv-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.toast-close-icon {
+  display: block;
+  pointer-events: none;
+}
+.toast-close-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--p-inv-ink);
 }
 .toast.ok { border-left: 4px solid #48b878; }
 .toast.warn { border-left: 4px solid #e6a93c; }
@@ -944,6 +976,9 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   cursor: pointer;
   font-size: 12.5px;
 }
+.dev-mode-switch[hidden] {
+  display: none !important;
+}
 .dev-mode-switch input[type="checkbox"] {
   width: 16px;
   height: 16px;
@@ -1011,32 +1046,58 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
    QUICK ADD TASK MODAL (3-FIELD + AI SUGGESTED OPTIONS)
    ========================================================================== */
 .modal-dialog.modal-quick-add {
-  width: min(640px, 100%);
+  width: min(780px, 95vw);
+}
+.modal-dialog.modal-quick-add .modal-header {
+  padding: 18px 22px;
+}
+.modal-dialog.modal-quick-add .modal-body {
+  padding: 20px 22px;
 }
 .quick-add-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+  font-size: 15px;
+}
+.quick-add-form label,
+.quick-add-form .field-label {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.quick-add-form .input,
+.quick-add-form input[type="text"],
+.quick-add-form input[type="number"],
+.quick-add-form input[type="date"],
+.quick-add-form input[type="time"],
+.quick-add-form select,
+.quick-add-form textarea {
+  font-size: 15px;
+  min-height: 42px;
+  padding: 8px 12px;
+}
+.quick-add-form .btn {
+  font-size: 14px;
 }
 .quick-add-duration-row,
 .quick-add-deadline-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .quick-add-deadline-row input[type="date"] {
-  flex: 1 1 160px;
+  flex: 1 1 180px;
 }
 .quick-add-deadline-row input[type="time"] {
-  width: 120px;
+  width: 140px;
 }
 .quick-add-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-top: 10px;
+  gap: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--p-line);
   flex-wrap: wrap;
 }
@@ -1044,10 +1105,10 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   border: 1px solid var(--p-accent-border);
   background: var(--p-accent-soft);
   border-radius: var(--r-lg);
-  padding: 12px 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .quick-add-ai-head {
   display: flex;
@@ -1057,12 +1118,12 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   flex-wrap: wrap;
 }
 .quick-add-ai-notice {
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--p-ink);
   background: var(--p-card);
   border: 1px solid var(--p-line);
   border-radius: var(--r-md);
-  padding: 8px 10px;
+  padding: 10px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1070,7 +1131,7 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   flex-wrap: wrap;
 }
 .quick-add-ai-loading {
-  font-size: 13px;
+  font-size: 14.5px;
   color: var(--p-accent);
   font-weight: 600;
   padding: 8px 4px;
@@ -1078,17 +1139,17 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
 .quick-add-options-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .quick-add-option-card {
   background: var(--p-card);
   border: 1px solid var(--p-line-strong);
   border-radius: var(--r-md);
-  padding: 10px 12px;
+  padding: 12px 14px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 .quick-add-option-card:hover {
@@ -1101,26 +1162,27 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
 }
 .quick-add-option-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 .quick-add-option-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--p-ink);
 }
 .quick-add-option-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--p-muted);
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--p-ink);
 }
 .quick-add-option-reason {
-  font-size: 12px;
-  color: var(--p-ink);
+  font-size: 13.5px;
+  color: var(--p-muted);
   line-height: 1.4;
 }
 

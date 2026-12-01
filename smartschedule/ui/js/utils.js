@@ -395,9 +395,9 @@ export function computeBufferPreview(durationMin, cognitiveLoad, profile) {
   if (mode === "COGNITIVE_LOAD") {
     mult = Number(cognitiveLoad) === 3 ? Number(profile?.alpha_heavy || 1.35) : Number(profile?.alpha_light || 1.2);
   } else if (profile?.estimate_habit === "OFTEN") {
-    mult = 1.3;
+    mult = 1.25;
   } else if (profile?.estimate_habit === "SOMETIMES") {
-    mult = 1.15;
+    mult = 1.1;
   }
   const planned = Math.ceil((raw * mult) / 15) * 15;
   return { raw, mult, planned };

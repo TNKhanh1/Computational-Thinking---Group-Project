@@ -22,6 +22,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from smartschedule.core.controller import ScheduleController
+from smartschedule.core.estimate_buffer import HABIT_COGNITIVE_ALPHAS, habit_for_alpha_heavy
 from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import CommitmentsProfile, ScheduleBlock, Task
 from smartschedule.core.storage import list_completion_logs
@@ -52,15 +53,16 @@ def _level_to_mood_pct(level: int, bonus: int = 0) -> int:
 
 def build_human_biorhythm_summary(
     commitments: Dict[str, Any],
-    work_rhythm_pref: str = "BALANCED",
-    pacing_pref: str = "EARLY_FINISH",
-    recovery_pref: str = "MODERATE_BREAK",
+    work_rhythm_pref: str = "",
+    pacing_pref: str = "",
+    recovery_pref: str = "",
 ) -> Dict[str, Any]:
     """
     Convert internal solver profile weights into friendly human-language cards & `%` bars
     so end users never have to read raw solver jargon (`M5_more02.md` Line 16).
     """
     ep = commitments.get("energy_profile") or {}
+    bio_meta = commitments.get("bio_quiz_meta") or {}
     focus_pref = str(commitments.get("focus_preference") or ep.get("focus_preference") or "BALANCED").upper()
 
     default_levels = {
@@ -88,7 +90,7 @@ def build_human_biorhythm_summary(
     ]
     top_period = max(period_bars, key=lambda x: x["pct"])
 
-    rhythm_key = str(work_rhythm_pref or commitments.get("default_work_rhythm") or "BALANCED").upper()
+    rhythm_key = str(work_rhythm_pref or commitments.get("default_work_rhythm") or bio_meta.get("work_rhythm") or "BALANCED").upper()
     rhythm_map = {
         "LIGHT": ("30–45 phút / ca", "Chia chặng ngắn."),
         "BALANCED": ("~1 tiếng / ca", "Học 1h rồi nghỉ ngắn."),
@@ -122,19 +124,21 @@ def build_human_biorhythm_summary(
     else:
         buffer_title = f"1 tiếng → dành {ex_60_str}"
 
+    pacing_key = str(pacing_pref or commitments.get("pacing_style") or bio_meta.get("pacing_style") or "EARLY_FINISH").upper()
     pacing_map = {
         "EARLY_FINISH": ("Xong sớm đầu tuần", "Ưu tiên làm gọn từ sớm."),
         "EVEN_SPREAD": ("Chia đều mỗi ngày", "Rải nhẹ qua các ngày."),
         "DEADLINE_DRIVEN": ("Tăng tốc gần hạn", "Tập trung nửa cuối tuần."),
     }
-    pacing_val, pacing_desc = pacing_map.get(pacing_pref, pacing_map["EARLY_FINISH"])
+    pacing_val, pacing_desc = pacing_map.get(pacing_key, pacing_map["EARLY_FINISH"])
 
+    recovery_key = str(recovery_pref or commitments.get("recovery_style") or bio_meta.get("recovery_style") or "MODERATE_BREAK").upper()
     recovery_map = {
         "SHORT_BREAK": ("Nghỉ ngắn rồi học", "Nghỉ ít phút sau lớp."),
         "MODERATE_BREAK": ("Nghỉ thoải mái", "Chừa khoảng thở sau lớp."),
         "SEPARATE_SESSION": ("Tách sang buổi khác", "Tránh học ngay sau lớp."),
     }
-    rec_val, rec_desc = recovery_map.get(recovery_pref, recovery_map["MODERATE_BREAK"])
+    rec_val, rec_desc = recovery_map.get(recovery_key, recovery_map["MODERATE_BREAK"])
 
     sleep_sched = commitments.get("sleep_schedule") or {}
     sl_start = sleep_sched.get("daily_start_time") or "23:30"
@@ -218,12 +222,12 @@ def evaluate_biorhythm_quiz(payload: Dict[str, Any]) -> Dict[str, Any]:
     if q4_recovery == "SEPARATE_SESSION" and q1_peak == "MORNING":
         a_lvl = max(1, a_lvl - 1)
 
-    alpha_map = {
-        "RARELY": (1.0, 1.0),
-        "SOMETIMES": (1.25, 1.15),
-        "OFTEN": (1.50, 1.25),
-    }
-    alpha_heavy, alpha_light = alpha_map.get(q3_est, (1.25, 1.15))
+    est_habit = q3_est if q3_est in ("RARELY", "SOMETIMES", "OFTEN") else "SOMETIMES"
+    alpha_light, alpha_heavy = HABIT_COGNITIVE_ALPHAS.get(est_habit, (1.15, 1.25))
+    work_rhythm = q2_stamina if q2_stamina in ("LIGHT", "BALANCED", "FLOW") else "BALANCED"
+    pacing_style = q5_pacing if q5_pacing in ("EARLY_FINISH", "EVEN_SPREAD", "DEADLINE_DRIVEN") else "EARLY_FINISH"
+    recovery_style = q4_recovery if q4_recovery in ("SHORT_BREAK", "MODERATE_BREAK", "SEPARATE_SESSION") else "MODERATE_BREAK"
+    late_energy = q6_late if q6_late in ("LOW", "MEDIUM", "HIGH") else "MEDIUM"
 
     updated_comm = dict(base_comm)
     updated_comm["focus_preference"] = q1_peak if q1_peak in ("MORNING", "AFTERNOON", "EVENING", "BALANCED") else "BALANCED"
@@ -234,17 +238,20 @@ def evaluate_biorhythm_quiz(payload: Dict[str, Any]) -> Dict[str, Any]:
         "evening_level": e_lvl,
         "night_level": n_lvl,
     }
-    updated_comm["buffer_mode"] = "HABIT"
-    updated_comm["estimate_habit"] = q3_est if q3_est in ("RARELY", "SOMETIMES", "OFTEN") else "SOMETIMES"
+    updated_comm["buffer_mode"] = "COGNITIVE_LOAD"
+    updated_comm["estimate_habit"] = est_habit
     updated_comm["alpha_heavy"] = alpha_heavy
     updated_comm["alpha_light"] = alpha_light
-    updated_comm["default_work_rhythm"] = q2_stamina if q2_stamina in ("LIGHT", "BALANCED", "FLOW") else "BALANCED"
+    updated_comm["default_work_rhythm"] = work_rhythm
+    updated_comm["pacing_style"] = pacing_style
+    updated_comm["recovery_style"] = recovery_style
+    updated_comm["late_evening_energy"] = late_energy
     updated_comm["bio_quiz_meta"] = {
         "completed": True,
-        "work_rhythm": updated_comm["default_work_rhythm"],
-        "pacing_style": q5_pacing,
-        "recovery_style": q4_recovery,
-        "late_evening_energy": q6_late,
+        "work_rhythm": work_rhythm,
+        "pacing_style": pacing_style,
+        "recovery_style": recovery_style,
+        "late_evening_energy": late_energy,
     }
 
     summary = build_human_biorhythm_summary(
@@ -331,7 +338,7 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
             ratios.append(act_m / est_m)
 
     for row in db_completions[:20]:
-        est_m = float(row.get("estimated_min") or 0)
+        est_m = float(row.get("estimated_duration_min") or row.get("estimated_min") or 0)
         act_m = float(row.get("actual_duration_min") or 0)
         if est_m > 0 and act_m > 0:
             ratios.append(act_m / est_m)
@@ -373,13 +380,13 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     if avg_ratio >= 1.18 or f4_buffer == "TOO_TIGHT":
         next_alpha = round(min(1.50, max(cur_alpha + 0.10, avg_ratio)), 2)
-        next_habit = "OFTEN" if next_alpha >= 1.25 else "SOMETIMES"
+        next_habit = habit_for_alpha_heavy(next_alpha)
         conclusions.append(
             "⏳ Mấy bài tuần qua thường tốn nhiều giờ hơn dự tính — mình sẽ tự chừa dư thêm thời gian mỗi bài để bạn làm thong thả, không lo cập rập."
         )
     elif avg_ratio <= 0.95 and f4_buffer == "TOO_LOOSE" and cur_alpha > 1.0:
         next_alpha = round(max(1.0, cur_alpha - 0.10), 2)
-        next_habit = "RARELY" if next_alpha <= 1.05 else "SOMETIMES"
+        next_habit = habit_for_alpha_heavy(next_alpha)
         conclusions.append(
             "⚡ Tuần qua bạn giải quyết bài vở rất gọn gàng, nhanh hơn dự kiến — mình sẽ thu gọn lại khoảng giờ trừ hao để bạn có thêm nhiều buổi rảnh nhé."
         )
@@ -389,7 +396,7 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     cur_rhythm = str(base_comm.get("default_work_rhythm") or quiz_meta.get("work_rhythm") or "BALANCED").upper()
     next_rhythm = cur_rhythm
     if f3_stamina == "TOO_LONG" or f2_density == "TOO_DENSE":
-        next_rhythm = "LIGHT" if cur_rhythm == "BALANCED" else "BALANCED"
+        next_rhythm = "BALANCED" if cur_rhythm == "FLOW" else "LIGHT"
         conclusions.append(
             "🍃 Có vẻ nhịp học tuần qua hơi căng làm bạn dễ mệt — tuần tới mình sẽ chia bài nhỏ ra và chừa thêm quãng nghỉ giải lao nhé."
         )
@@ -408,6 +415,10 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     if levels["MORNING"] == levels["AFTERNOON"] == levels["EVENING"]:
         dominant_focus = "BALANCED"
 
+    pacing_style = str(base_comm.get("pacing_style") or quiz_meta.get("pacing_style") or "EARLY_FINISH").upper()
+    recovery_style = str(base_comm.get("recovery_style") or quiz_meta.get("recovery_style") or "MODERATE_BREAK").upper()
+    late_energy = str(base_comm.get("late_evening_energy") or quiz_meta.get("late_evening_energy") or ("HIGH" if levels["NIGHT"] >= 2 else "MEDIUM")).upper()
+
     updated_comm = dict(base_comm)
     updated_comm["focus_preference"] = dominant_focus
     updated_comm["energy_profile"] = {
@@ -417,16 +428,27 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
         "evening_level": levels["EVENING"],
         "night_level": levels["NIGHT"],
     }
-    updated_comm["buffer_mode"] = "HABIT"
+    updated_comm["buffer_mode"] = "COGNITIVE_LOAD"
     updated_comm["estimate_habit"] = next_habit
     updated_comm["alpha_heavy"] = next_alpha
     updated_comm["alpha_light"] = round(max(1.0, 1.0 + (next_alpha - 1.0) * 0.5), 2)
     updated_comm["default_work_rhythm"] = next_rhythm
+    updated_comm["pacing_style"] = pacing_style
+    updated_comm["recovery_style"] = recovery_style
+    updated_comm["late_evening_energy"] = late_energy
     quiz_meta["work_rhythm"] = next_rhythm
+    quiz_meta["pacing_style"] = pacing_style
+    quiz_meta["recovery_style"] = recovery_style
+    quiz_meta["late_evening_energy"] = late_energy
     quiz_meta["completed"] = True
     updated_comm["bio_quiz_meta"] = quiz_meta
 
-    summary = build_human_biorhythm_summary(updated_comm, work_rhythm_pref=next_rhythm)
+    summary = build_human_biorhythm_summary(
+        updated_comm,
+        work_rhythm_pref=next_rhythm,
+        pacing_pref=pacing_style,
+        recovery_pref=recovery_style,
+    )
     return {
         "ok": True,
         "headline_vi": " vài điều mình nhận thấy từ tuần vừa qua của bạn:",

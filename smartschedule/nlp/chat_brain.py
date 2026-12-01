@@ -202,6 +202,10 @@ class BrainDeleteSpec(BaseModel):
 
     target_type: Literal["TASK", "FIXED_EVENT", "HABIT", "ALL_TASKS"] = "TASK"
     target_id: Optional[str] = None
+    target_ids: List[str] = Field(
+        default_factory=list,
+        description="List of exact task_ids when deleting MULTIPLE matching tasks at once (e.g. 'xóa các task học lý thuyết').",
+    )
     target_title_hint: Optional[str] = None
 
 
@@ -229,6 +233,13 @@ class BrainProfileSpec(BaseModel):
     sleep_end: Optional[str] = None
     focus_preference: Optional[str] = None
     estimate_habit: Optional[str] = None
+    default_work_rhythm: Optional[str] = None
+    pacing_style: Optional[str] = None
+    recovery_style: Optional[str] = None
+    morning_level: Optional[int] = None
+    afternoon_level: Optional[int] = None
+    evening_level: Optional[int] = None
+    night_level: Optional[int] = None
     add_habit_name: Optional[str] = None
     add_habit_window: Optional[str] = None
     add_habit_freq: Optional[int] = None
@@ -1052,14 +1063,14 @@ def build_chat_brain_system_instruction() -> str:
         "  * `ADD_TASKS`: one-off task(s) to schedule before a deadline. If the user mentions MULTIPLE tasks in one message (e.g. 'chạy bộ lúc 7h-8h, dạy học lúc 14h-16h'), extract EVERY task into `tasks_to_add` — never drop the 2nd/3rd task!\n"
         "  * `ADD_FIXED_EVENT`: ANY repeated weekly/daily activity WITH BOTH start and end clock hours (or start + duration, e.g. 'Học bài mỗi ngày vào 21h, kéo dài 2 tiếng' -> `start_time='21:00'`, `end_time='23:00'`, `day_of_week=['ALL']`; classes, meals, shifts, daily study/gym at fixed hours). If multiple recurring events are mentioned in one message, put ALL of them in `fixed_events_to_add`. NEVER put fixed-clock recurring activities into `UPDATE_PROFILE.add_habit_name`. If ONLY start time is given without duration or end time, return `ASK_CLARIFICATION` with `clarification_fixed_event`!\n"
         "  * `UPDATE_FIXED_EVENT`: modify an existing fixed recurring event's duration (`new_duration_min`), start/end time, days, title, or category (including short follow-ups right after adding one, e.g. 'Thời gian là 90 phút').\n"
-        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (MORNING/AFTERNOON/EVENING/BALANCED), estimate habit, or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều'), including adding/updating `add_habit_avoid_days`.\n"
+        "  * `UPDATE_PROFILE`: sleep schedule, focus preference (`MORNING`/`AFTERNOON`/`EVENING`/`BALANCED`), estimate habit (`RARELY`/`SOMETIMES`/`OFTEN`), work rhythm (`default_work_rhythm`: `LIGHT`/`BALANCED`/`FLOW`), deadline pacing (`pacing_style`: `EARLY_FINISH`/`EVEN_SPREAD`/`DEADLINE_DRIVEN`), post-class recovery (`recovery_style`: `SHORT_BREAK`/`MODERATE_BREAK`/`SEPARATE_SESSION`), per-period energy levels (`morning_level`/`afternoon_level`/`evening_level`/`night_level` in `1..3`), or flexible weekly personal habit WITHOUT a specific clock hour ('tập thể dục 3 lần/tuần mỗi lần 45p buổi chiều'), including adding/updating `add_habit_avoid_days`.\n"
         "- **ANTI-DUPLICATION & DAY-AVOIDANCE RULE (STRICT)**:\n"
         "  * NEVER use `ADD_TASKS` to duplicate an existing `PersonalHabit` or `Task` when the user asks to avoid/skip a day!\n"
         "  * When user says `'Không <habit> vào <thứ X>'` / `'Đừng xếp <habit> vào <thứ X>'` / `'Né <thứ X> cho <habit>'` and `<habit>` already exists in `Personal habits` (e.g. `Tập gym`), emit `action='UPDATE_PROFILE'` with `profile_update: {\"add_habit_name\": \"<existing habit name>\", \"add_habit_avoid_days\": [\"Thursday\"]}` (keep freq/dur/window untouched if not restated).\n"
         "  * When user says `'Không làm <task> vào <thứ X>'` / `'Đừng xếp <task> vào <thứ X>'` for an existing task in `Tasks`, emit `action='UPDATE_TASK'` with `task_update: {\"target_task_id\": \"...\", \"new_avoid_days\": [\"Thursday\"]}`.\n"
         "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
         "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp').\n"
-        "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS.\n"
+        "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS. When user asks to delete MULTIPLE matching tasks (e.g. 'xóa các task học lý thuyết'), put ALL matching task IDs in `delete_target.target_ids` AND set `target_title_hint` to the shared keyword (e.g. 'học lý thuyết').\n"
         "  * `LINK_DEPENDENCY`: connect two existing tasks ('làm B sau khi xong A' -> A is prerequisite, B is dependent). If adding a new task B after existing A, use `ADD_TASKS` with `depends_on_task_id`.\n"
         "  * `ADAPT_NEXT_WEEK`: calibrate next week's buffer/preferences from completed logs.\n"
         "  * `ASK_CLARIFICATION`: when clear scheduling intent lacks duration or start+end time ('7h tối nay đi bơi', 'mai muốn tập gym'), OR when requested time/deadline is already in the past vs `now`. Preserve understood fields in `clarification_draft` + `quick_chips`.\n"

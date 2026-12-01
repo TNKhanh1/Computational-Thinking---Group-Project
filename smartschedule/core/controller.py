@@ -8,9 +8,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
-from smartschedule.core.estimate_buffer import buffer_reason, multiplier_for_habit, multiplier_for_load
+from smartschedule.core.estimate_buffer import (
+    alphas_for_estimate_habit,
+    buffer_reason,
+    multiplier_for_habit,
+    multiplier_for_load,
+)
 from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import (
+    WORK_RHYTHM_BOUNDS,
     CommitmentsProfile,
     DisruptionEvent,
     ScheduleBlock,
@@ -106,6 +112,36 @@ class ScheduleController:
         return expanded
 
     @classmethod
+    def apply_profile_work_rhythm(cls, profile: CommitmentsProfile, tasks: List[Task]) -> List[Task]:
+        """Apply profile.default_work_rhythm chunk bounds to tasks without explicit per-task chunk bounds."""
+        rhythm = str(getattr(profile, "default_work_rhythm", None) or "").strip().upper()
+        if rhythm not in WORK_RHYTHM_BOUNDS:
+            return list(tasks)
+        lo_m, hi_m = WORK_RHYTHM_BOUNDS[rhythm]
+        out: List[Task] = []
+        for t in tasks:
+            if str(getattr(t, "category", "") or "").strip().upper() == "HABIT":
+                out.append(t)
+                continue
+            if (
+                t.work_rhythm is None
+                and "max_chunk_min" not in t.model_fields_set
+            ):
+                upd: Dict[str, Any] = {
+                    "work_rhythm": rhythm,
+                    "min_chunk_min": lo_m,
+                    "max_chunk_min": hi_m,
+                }
+                if "is_splittable" not in t.model_fields_set and t.get_planned_duration_min() > hi_m:
+                    upd["is_splittable"] = True
+                t_copy = t.model_copy(update=upd, deep=True)
+                t_copy.model_fields_set.update(upd.keys())
+                out.append(t_copy)
+            else:
+                out.append(t)
+        return out
+
+    @classmethod
     def solve_schedule(
         cls,
         profile: CommitmentsProfile,
@@ -116,9 +152,10 @@ class ScheduleController:
         solver = cls.get_solver(algorithm)
         all_tasks = cls.expand_personal_habits(profile, tasks)
         buffered_tasks = cls.apply_estimate_buffer(profile, all_tasks)
-        out, grid = solver.solve(profile, buffered_tasks, pinned_blocks=pinned_blocks)
-        cls.annotate_estimate_buffer(profile, buffered_tasks, out)
-        OverloadTriageEngine.enrich_schedule_overload(out, profile, buffered_tasks)
+        rhythm_tasks = cls.apply_profile_work_rhythm(profile, buffered_tasks)
+        out, grid = solver.solve(profile, rhythm_tasks, pinned_blocks=pinned_blocks)
+        cls.annotate_estimate_buffer(profile, rhythm_tasks, out)
+        OverloadTriageEngine.enrich_schedule_overload(out, profile, rhythm_tasks)
         return out, grid
 
     @classmethod
@@ -197,6 +234,7 @@ class ScheduleController:
                 f"Thời lượng giấc ngủ ({sleep_min} phút) thấp hơn mức an toàn sinh học tối thiểu 6 tiếng (360 phút)."
             )
 
+        alpha_light, alpha_heavy = alphas_for_estimate_habit(estimate_habit)
         return CommitmentsProfile(
             student_id=student_id,
             planning_week_start=monday_dt.isoformat(),
@@ -210,6 +248,8 @@ class ScheduleController:
             estimate_habit=estimate_habit,
             focus_preference=focus_preference,
             buffer_mode="COGNITIVE_LOAD",
+            alpha_light=alpha_light,
+            alpha_heavy=alpha_heavy,
             personal_habits=[],
         )
 

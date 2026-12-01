@@ -8,10 +8,13 @@
 import { api } from "./api.js";
 import { state } from "./state.js";
 import {
+  FOCUS_PROFILES,
+  WINDOW_LABELS,
   computeSleepHours,
   esc,
   getEnergyForHour,
   getSleepSegmentsForDay,
+  humanizeWeekdaysVi,
   parseHHMMToMin,
 } from "./utils.js";
 
@@ -96,14 +99,37 @@ export const BIO_QUIZ_QUESTIONS = [
   },
 ];
 
-let bioQuizSummaryCache = null;
+const HABIT_COGNITIVE_ALPHAS = {
+  RARELY: { light: 1.0, heavy: 1.0 },
+  SOMETIMES: { light: 1.15, heavy: 1.25 },
+  OFTEN: { light: 1.25, heavy: 1.5 },
+};
+
+const PACING_LABELS = {
+  EARLY_FINISH: "Xong sớm đầu tuần",
+  EVEN_SPREAD: "Chia đều mỗi ngày",
+  DEADLINE_DRIVEN: "Tăng tốc gần hạn",
+};
+
+const RECOVERY_LABELS = {
+  SHORT_BREAK: "Nghỉ ngắn rồi học",
+  MODERATE_BREAK: "Nghỉ thoải mái",
+  SEPARATE_SESSION: "Tách sang buổi khác",
+};
+
+const LATE_ENERGY_LABELS = {
+  LOW: "Muốn nghỉ sớm",
+  MEDIUM: "Làm việc nhẹ",
+  HIGH: "Rất tỉnh táo",
+};
 
 function _snap15(m) {
   return Math.max(15, Math.round(Number(m || 60) / 15) * 15);
 }
 
-function _buildLocalHumanSummaryFallback(comm) {
+function _buildLiveHumanSummary(comm) {
   const focus = String(comm?.focus_preference || "BALANCED").toUpperCase();
+  const bioMeta = comm?.bio_quiz_meta || {};
   const mLvl = getEnergyForHour(comm, 9);
   const aLvl = getEnergyForHour(comm, 15);
   const eLvl = getEnergyForHour(comm, 20);
@@ -116,7 +142,7 @@ function _buildLocalHumanSummaryFallback(comm) {
     { label_vi: "Đêm muộn", pct: toPct(nLvl, -6) },
   ];
   const top = [...bars].sort((a, b) => b.pct - a.pct)[0];
-  const rhythm = String(comm?.default_work_rhythm || comm?.bio_quiz_meta?.work_rhythm || "BALANCED").toUpperCase();
+  const rhythm = String(comm?.default_work_rhythm || bioMeta.work_rhythm || "BALANCED").toUpperCase();
   const rhythmTitle =
     rhythm === "LIGHT"
       ? "30–45 phút / ca"
@@ -126,10 +152,11 @@ function _buildLocalHumanSummaryFallback(comm) {
 
   const est = String(comm?.estimate_habit || "SOMETIMES").toUpperCase();
   const bufMode = String(comm?.buffer_mode || "HABIT").toUpperCase();
-  const effMult = Number(
-    comm?.alpha_heavy ||
-      (bufMode === "COGNITIVE_LOAD" ? 1.35 : est === "OFTEN" ? 1.5 : est === "RARELY" ? 1.0 : 1.25)
-  );
+  const habitMult = est === "OFTEN" ? 1.25 : est === "RARELY" ? 1.0 : 1.1;
+  const effMult =
+    bufMode === "COGNITIVE_LOAD"
+      ? Number(comm?.alpha_heavy ?? (HABIT_COGNITIVE_ALPHAS[est]?.heavy || 1.35))
+      : habitMult;
   const extraPct = Math.max(0, Math.round((effMult - 1.0) * 100));
   const ex60 = _snap15(60 * effMult);
   const ex60Str =
@@ -140,6 +167,8 @@ function _buildLocalHumanSummaryFallback(comm) {
         : `${ex60} phút`;
   const bufferTitle = extraPct === 0 ? "1 tiếng → đúng 1 tiếng" : `1 tiếng → dành ${ex60Str}`;
 
+  const pacingKey = String(comm?.pacing_style || bioMeta.pacing_style || "EARLY_FINISH").toUpperCase();
+  const recoveryKey = String(comm?.recovery_style || bioMeta.recovery_style || "MODERATE_BREAK").toUpperCase();
   const sleep = comm?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
 
   return {
@@ -149,8 +178,8 @@ function _buildLocalHumanSummaryFallback(comm) {
       { icon: "🌟", title_vi: "Khung giờ vàng", value_vi: `${top.label_vi} (${top.pct}%)` },
       { icon: "⏳", title_vi: "Trừ hao thời gian", value_vi: bufferTitle },
       { icon: "🎯", title_vi: "Nhịp mỗi ca", value_vi: rhythmTitle },
-      { icon: "🏁", title_vi: "Tiến độ hạn chót", value_vi: "Xong sớm đầu tuần" },
-      { icon: "☕", title_vi: "Nghỉ sau giờ học", value_vi: "Nghỉ thoải mái" },
+      { icon: "🏁", title_vi: "Tiến độ hạn chót", value_vi: PACING_LABELS[pacingKey] || PACING_LABELS.EARLY_FINISH },
+      { icon: "☕", title_vi: "Nghỉ sau giờ học", value_vi: RECOVERY_LABELS[recoveryKey] || RECOVERY_LABELS.MODERATE_BREAK },
       { icon: "😴", title_vi: "Giờ ngủ đêm", value_vi: `${sleep.daily_start_time || "23:30"} – ${sleep.daily_end_time || "06:30"}` },
     ],
   };
@@ -378,7 +407,6 @@ export function openBioQuizSpotlightModal(container, callbacks) {
           commitments: state.commitments,
           answers: runAnswers,
         });
-        bioQuizSummaryCache = res.human_summary || null;
         state.bioQuizCompletedOnce = true;
         try {
           localStorage.setItem("smartschedule_bio_quiz_done", "1");
@@ -427,7 +455,44 @@ export function renderBiorhythmView(container, callbacks) {
   const hasDoneOnce = Boolean(
     state.bioQuizCompletedOnce || comm?.bio_quiz_meta?.completed || localStorage.getItem("smartschedule_bio_quiz_done")
   );
-  const summary = bioQuizSummaryCache || _buildLocalHumanSummaryFallback(comm);
+  const summary = _buildLiveHumanSummary(comm);
+  const bioMeta = comm.bio_quiz_meta || {};
+  const estHabit = String(comm.estimate_habit || "SOMETIMES").toUpperCase();
+  const bufMode = String(comm.buffer_mode || "COGNITIVE_LOAD").toUpperCase();
+  const alphaLight = Number(comm.alpha_light ?? HABIT_COGNITIVE_ALPHAS[estHabit]?.light ?? 1.2);
+  const alphaHeavy = Number(comm.alpha_heavy ?? HABIT_COGNITIVE_ALPHAS[estHabit]?.heavy ?? 1.35);
+  const workRhythm = String(comm.default_work_rhythm || bioMeta.work_rhythm || "BALANCED").toUpperCase();
+  const pacingStyle = String(comm.pacing_style || bioMeta.pacing_style || "EARLY_FINISH").toUpperCase();
+  const recoveryStyle = String(comm.recovery_style || bioMeta.recovery_style || "MODERATE_BREAK").toUpperCase();
+  const lateEnergy = String(comm.late_evening_energy || bioMeta.late_evening_energy || (getEnergyForHour(comm, 23) >= 2 ? "HIGH" : "MEDIUM")).toUpperCase();
+  const horizonDays = Number(comm.horizon_days || 14);
+  const cal = state.calibration?.calibration || null;
+
+  const habitChipsHtml = habits.length
+    ? habits
+        .map((h) => {
+          const avoid = Array.isArray(h.avoid_days) && h.avoid_days.length ? ` · né ${humanizeWeekdaysVi(h.avoid_days.join(", "))}` : "";
+          return `<span class="bio-meta-chip">🔁 ${esc(h.name)} (${h.frequency_per_week}b/tuần · ${h.duration_min}p · ${esc(WINDOW_LABELS[h.preferred_window] || h.preferred_window)}${esc(avoid)})</span>`;
+        })
+        .join("")
+    : `<span class="bio-meta-chip is-muted">Chưa có thói quen lặp</span>`;
+
+  const mealChipsHtml = mealEvents.length
+    ? mealEvents
+        .map((m) => `<span class="bio-meta-chip">🍽️ ${esc(m.title)} (${esc(m.start_time)}–${esc(m.end_time)})</span>`)
+        .join("")
+    : `<span class="bio-meta-chip is-muted">Chưa đặt giờ bữa ăn</span>`;
+
+  const calHtml = cal
+    ? cal.ready_to_apply
+      ? `<div class="bio-cal-row">
+           <span>📈 <strong>Hiệu chuẩn M7 (EWMA):</strong> ${cal.sample_count} phiên (${cal.mean_ratio}x thực/ước) → gợi ý <strong class="mono">×${Number(cal.recommended_alpha_light).toFixed(2)} / ×${Number(cal.recommended_alpha_heavy).toFixed(2)}</strong></span>
+           <button type="button" class="btn btn-primary btn-sm" id="btnBioApplyCalibrationAlpha">✨ Áp dụng hệ số gợi ý</button>
+         </div>`
+      : `<div class="bio-cal-row is-pending">
+           <span>📈 <strong>Hiệu chuẩn M7 (EWMA):</strong> Đang thu thập <strong>${cal.sample_count}/${cal.min_samples_required}</strong> phiên hoàn thành thực tế để tự động đề xuất hệ số đệm cá nhân.</span>
+         </div>`
+    : "";
 
   const barsHtml = (summary.period_mood_bars || [])
     .map(
@@ -490,6 +555,84 @@ export function renderBiorhythmView(container, callbacks) {
       <div class="bio-human-summary-grid">
         ${cardsHtml}
       </div>
+
+      <div class="bio-profile-editor" id="bioProfileEditorSection">
+        <div class="bio-profile-editor-head">
+          <div>
+            <strong>Hồ sơ cá nhân &amp; Hệ số xếp lịch</strong>
+            <span class="bio-profile-alpha-pill mono" id="bioAlphaCoeffBadge">
+              ${bufMode === "COGNITIVE_LOAD" ? `Đệm hiện tại: ×${alphaLight.toFixed(2)} nhẹ · ×${alphaHeavy.toFixed(2)} nặng` : `Đệm theo thói quen (${estHabit})`}
+            </span>
+          </div>
+          <span class="badge ${sleepHours < 6 ? "badge-danger" : "badge-ok"} mono" id="bioProfileSleepBadge">${sleepHours} giờ ngủ/đêm</span>
+        </div>
+
+        <div class="bio-profile-grid">
+          <div class="field">
+            <label for="inpUserSleepStart">Giờ đi ngủ</label>
+            <input type="time" id="inpUserSleepStart" class="input mono" value="${esc(sleep.daily_start_time || "23:30")}" />
+          </div>
+          <div class="field">
+            <label for="inpUserSleepEnd">Thức dậy</label>
+            <input type="time" id="inpUserSleepEnd" class="input mono" value="${esc(sleep.daily_end_time || "06:30")}" />
+          </div>
+          <div class="field">
+            <label for="selUserFocusPref">Khung giờ tỉnh táo</label>
+            <select id="selUserFocusPref" class="select">
+              <option value="BALANCED" ${focusKey === "BALANCED" ? "selected" : ""}>Cân bằng cả ngày</option>
+              <option value="MORNING" ${focusKey === "MORNING" ? "selected" : ""}>Tỉnh táo sáng</option>
+              <option value="AFTERNOON" ${focusKey === "AFTERNOON" ? "selected" : ""}>Tỉnh táo chiều</option>
+              <option value="EVENING" ${focusKey === "EVENING" ? "selected" : ""}>Tỉnh táo tối</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="selUserEstimateHabit">Thói quen ước lượng</label>
+            <select id="selUserEstimateHabit" class="select">
+              <option value="RARELY" ${estHabit === "RARELY" ? "selected" : ""}>Hiếm khi trễ (×1.00)</option>
+              <option value="SOMETIMES" ${estHabit === "SOMETIMES" ? "selected" : ""}>Thỉnh thoảng lố (×1.15–1.25)</option>
+              <option value="OFTEN" ${estHabit === "OFTEN" ? "selected" : ""}>Hay làm lâu hơn (×1.25–1.50)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="selUserWorkRhythm">Nhịp mỗi ca</label>
+            <select id="selUserWorkRhythm" class="select">
+              <option value="LIGHT" ${workRhythm === "LIGHT" ? "selected" : ""}>30–45 phút / ca</option>
+              <option value="BALANCED" ${workRhythm === "BALANCED" ? "selected" : ""}>~1 tiếng / ca</option>
+              <option value="FLOW" ${workRhythm === "FLOW" ? "selected" : ""}>1.5–2 tiếng liền mạch</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="selUserPacingStyle">Tiến độ hạn chót</label>
+            <select id="selUserPacingStyle" class="select">
+              <option value="EARLY_FINISH" ${pacingStyle === "EARLY_FINISH" ? "selected" : ""}>Xong sớm đầu tuần</option>
+              <option value="EVEN_SPREAD" ${pacingStyle === "EVEN_SPREAD" ? "selected" : ""}>Chia đều mỗi ngày</option>
+              <option value="DEADLINE_DRIVEN" ${pacingStyle === "DEADLINE_DRIVEN" ? "selected" : ""}>Tăng tốc gần hạn</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="selUserRecoveryStyle">Nghỉ sau giờ học</label>
+            <select id="selUserRecoveryStyle" class="select">
+              <option value="SHORT_BREAK" ${recoveryStyle === "SHORT_BREAK" ? "selected" : ""}>Nghỉ ngắn rồi học</option>
+              <option value="MODERATE_BREAK" ${recoveryStyle === "MODERATE_BREAK" ? "selected" : ""}>Nghỉ thoải mái</option>
+              <option value="SEPARATE_SESSION" ${recoveryStyle === "SEPARATE_SESSION" ? "selected" : ""}>Tách sang buổi khác</option>
+            </select>
+          </div>
+          <div class="field bio-profile-save-wrap">
+            <label>&nbsp;</label>
+            <button type="button" class="btn btn-primary" id="btnSaveUserProfile">💾 Lưu hồ sơ</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bio-supplement-strip">
+        <div class="bio-supplement-row">
+          <span class="bio-meta-chip">🦉 Sau 21h30: <strong>${esc(LATE_ENERGY_LABELS[lateEnergy] || LATE_ENERGY_LABELS.MEDIUM)}</strong></span>
+          <span class="bio-meta-chip">📆 Cửa sổ lập lịch: <strong>${horizonDays} ngày</strong></span>
+          ${mealChipsHtml}
+          ${habitChipsHtml}
+        </div>
+        ${calHtml}
+      </div>
     </section>
   `;
 
@@ -539,9 +682,18 @@ export function renderBiorhythmView(container, callbacks) {
   });
 
   const applyBioPreset = async (focusPref, label) => {
+    const curve = (FOCUS_PROFILES[focusPref] || FOCUS_PROFILES.BALANCED).curve;
     await callbacks.onMutateCommitments?.(
       () => {
         state.commitments.focus_preference = focusPref;
+        state.commitments.energy_profile = {
+          focus_preference: focusPref,
+          morning_level: curve[0],
+          afternoon_level: curve[1],
+          evening_level: curve[2],
+          night_level: curve[3],
+          hourly_levels: null,
+        };
       },
       `đặt nhịp ${label}`,
       `Đã chuyển nhịp sinh học sang ${label}!`
@@ -550,6 +702,93 @@ export function renderBiorhythmView(container, callbacks) {
   container.querySelector("#btnBioPresetMorning")?.addEventListener("click", () => applyBioPreset("MORNING", "Sáng sớm"));
   container.querySelector("#btnBioPresetEvening")?.addEventListener("click", () => applyBioPreset("EVENING", "Buổi tối"));
   container.querySelector("#btnBioManageHabits")?.addEventListener("click", () => callbacks.onOpenHabitsTab?.());
+
+  const sleepStartInp = container.querySelector("#inpUserSleepStart");
+  const sleepEndInp = container.querySelector("#inpUserSleepEnd");
+  const sleepBadgeEl = container.querySelector("#bioProfileSleepBadge");
+  const updateSleepBadgePreview = () => {
+    if (!sleepBadgeEl) return;
+    const hrs = computeSleepHours(sleepStartInp?.value || "23:30", sleepEndInp?.value || "06:30");
+    sleepBadgeEl.className = `badge ${hrs < 6 ? "badge-danger" : "badge-ok"} mono`;
+    sleepBadgeEl.textContent = `${hrs} giờ ngủ/đêm`;
+  };
+  sleepStartInp?.addEventListener("input", updateSleepBadgePreview);
+  sleepEndInp?.addEventListener("input", updateSleepBadgePreview);
+
+  const estSel = container.querySelector("#selUserEstimateHabit");
+  const alphaBadgeEl = container.querySelector("#bioAlphaCoeffBadge");
+  estSel?.addEventListener("change", () => {
+    if (!alphaBadgeEl) return;
+    const pair = HABIT_COGNITIVE_ALPHAS[estSel.value] || HABIT_COGNITIVE_ALPHAS.SOMETIMES;
+    alphaBadgeEl.textContent = `Đệm áp dụng: ×${pair.light.toFixed(2)} nhẹ · ×${pair.heavy.toFixed(2)} nặng`;
+  });
+
+  container.querySelector("#btnSaveUserProfile")?.addEventListener("click", async () => {
+    const sTime = sleepStartInp?.value || "23:30";
+    const eTime = sleepEndInp?.value || "06:30";
+    const [sh, sm] = sTime.split(":").map(Number);
+    const [eh, em] = eTime.split(":").map(Number);
+    const diffMin = ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440 || 1440;
+    if (diffMin < 360) {
+      callbacks.onToast?.("Giờ ngủ phải tối thiểu 6 tiếng (360 phút) để đảm bảo sức khỏe.", "danger");
+      return;
+    }
+
+    const nextFocus = container.querySelector("#selUserFocusPref")?.value || "BALANCED";
+    const nextEst = container.querySelector("#selUserEstimateHabit")?.value || "SOMETIMES";
+    const nextRhythm = container.querySelector("#selUserWorkRhythm")?.value || "BALANCED";
+    const nextPacing = container.querySelector("#selUserPacingStyle")?.value || "EARLY_FINISH";
+    const nextRecovery = container.querySelector("#selUserRecoveryStyle")?.value || "MODERATE_BREAK";
+
+    await callbacks.onMutateCommitments?.(
+      () => {
+        const curComm = state.commitments || {};
+        const focusChanged = String(curComm.focus_preference || "BALANCED").toUpperCase() !== nextFocus;
+        const estChanged = String(curComm.estimate_habit || "").toUpperCase() !== nextEst;
+
+        curComm.sleep_schedule = {
+          ...(curComm.sleep_schedule || {}),
+          daily_start_time: sTime,
+          daily_end_time: eTime,
+          is_hard_lock: true,
+        };
+        curComm.focus_preference = nextFocus;
+        if (focusChanged || !curComm.energy_profile) {
+          const curve = (FOCUS_PROFILES[nextFocus] || FOCUS_PROFILES.BALANCED).curve;
+          curComm.energy_profile = {
+            focus_preference: nextFocus,
+            morning_level: curve[0],
+            afternoon_level: curve[1],
+            evening_level: curve[2],
+            night_level: curve[3],
+            hourly_levels: null,
+          };
+        }
+        curComm.estimate_habit = nextEst;
+        curComm.buffer_mode = "COGNITIVE_LOAD";
+        if (estChanged || curComm.alpha_light == null || curComm.alpha_heavy == null) {
+          const pair = HABIT_COGNITIVE_ALPHAS[nextEst] || HABIT_COGNITIVE_ALPHAS.SOMETIMES;
+          curComm.alpha_light = pair.light;
+          curComm.alpha_heavy = pair.heavy;
+        }
+        curComm.default_work_rhythm = nextRhythm;
+        curComm.pacing_style = nextPacing;
+        curComm.recovery_style = nextRecovery;
+        curComm.bio_quiz_meta = {
+          ...(curComm.bio_quiz_meta || {}),
+          work_rhythm: nextRhythm,
+          pacing_style: nextPacing,
+          recovery_style: nextRecovery,
+        };
+      },
+      "cập nhật hồ sơ & nhịp sinh học",
+      "✅ Đã cập nhật giờ ngủ, nhịp sinh học & hệ số xếp lịch!"
+    );
+  });
+
+  container.querySelector("#btnBioApplyCalibrationAlpha")?.addEventListener("click", () => {
+    callbacks.onApplyCalibrationAlpha?.();
+  });
 
   container.querySelector("#btnScrollToBioSummary")?.addEventListener("click", () => {
     container.querySelector("#bioQuizSummarySection")?.scrollIntoView({ behavior: "smooth", block: "start" });

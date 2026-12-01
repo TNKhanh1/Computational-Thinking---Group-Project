@@ -54,7 +54,7 @@ export const state = {
   calibration: null,
 
   // UI view, Left Taskbar Slider & Developer Mode
-  activeView: "chat", // chat (default entry) | calendar | list | weights | benchmark | showcase
+  activeView: "chat", // chat (default entry) | calendar | list | biorhythm | weights | benchmark | showcase
   leftSidebarOpen: true,
   copilotCollapsed: false,
   developerMode: false,
