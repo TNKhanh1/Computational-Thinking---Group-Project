@@ -131,11 +131,21 @@ def parse_context_with_online_model(
     if not api_key or genai is None or genai_types is None:
         return _offline_free_result()
 
+    from smartschedule.nlp.chat_brain import _DEPRECATED_BRAIN_MODELS, _generate_with_thinking_retry
+
     use_vertex = os.getenv("GEMINI_USE_VERTEX", "").strip() == "1"
     fp = key_fingerprint("vertex" if use_vertex else "gemini", api_key)
     rate_guard = get_rate_guard()
+    env_model = str(os.getenv("GEMINI_MODEL") or "").split("#", 1)[0].strip()
     cached_models = rate_guard.get_cached_models(fp)
-    raw_candidates = [m for m in (cached_models or list(_ONLINE_CONTEXT_MODELS)) if m not in _UNAVAILABLE_CONTEXT_MODELS]
+    base_candidates = list(cached_models or _ONLINE_CONTEXT_MODELS)
+    if env_model and env_model not in _DEPRECATED_BRAIN_MODELS:
+        base_candidates = [env_model] + [m for m in base_candidates if m.lower() != env_model.lower()]
+    raw_candidates = [
+        m
+        for m in base_candidates
+        if m not in _UNAVAILABLE_CONTEXT_MODELS and m not in _DEPRECATED_BRAIN_MODELS
+    ]
     uncooled = [m for m in raw_candidates if not rate_guard.is_model_cooled_down(fp, m)]
     cooled = [m for m in raw_candidates if rate_guard.is_model_cooled_down(fp, m)]
     candidates = uncooled + cooled
@@ -180,10 +190,12 @@ def parse_context_with_online_model(
         attempts_made += 1
         rate_guard.record_attempt(fp)
         try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=sys_prompt,
-                config=gen_config,
+            resp = _generate_with_thinking_retry(
+                client,
+                model_name,
+                sys_prompt,
+                gen_config,
+                prompt=prompt,
             )
             parsed = getattr(resp, "parsed", None)
             if parsed is None and getattr(resp, "text", None):

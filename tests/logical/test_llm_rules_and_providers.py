@@ -626,3 +626,73 @@ def test_scope_post_llm_off_topic_answer_is_replaced(monkeypatch):
 def test_scope_system_instruction_states_scope():
     sys_inst = chat_brain.build_chat_brain_system_instruction()
     assert "SCOPE (STRICT)" in sys_inst and "Never output LaTeX" in sys_inst
+
+
+def test_gemini4_hydrogen_config_thinking_retry_and_context_router(monkeypatch):
+    from smartschedule.nlp import context_router, parser_controller
+
+    monkeypatch.delenv("GEMINI_TIMEOUT_SEC", raising=False)
+    monkeypatch.delenv("GEMINI_THINKING_LEVEL", raising=False)
+
+    # 1. gemini-4-hydrogen defaults to LOW thinking with 25s timeout (never 10s/12s bottleneck)
+    g4_ov = chat_brain.build_model_request_overrides("gemini-4-hydrogen", prompt="Chạy bộ 7h-8h mai")
+    assert str(getattr(g4_ov["thinking_config"], "thinking_level", "")).upper().endswith("LOW")
+    assert g4_ov["http_options"].timeout == 25000
+
+    # 2. MINIMAL is coerced to LOW on gemini-4-* and inline '# comments' are stripped cleanly
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "minimal  # invalid on gemini-4")
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "25       # seconds")
+    g4_min = chat_brain.build_model_request_overrides("gemini-4-hydrogen")
+    assert str(getattr(g4_min["thinking_config"], "thinking_level", "")).upper().endswith("LOW")
+    assert g4_min["http_options"].timeout == 25000
+
+    # 3. _generate_with_thinking_retry steps unsupported specific level -> LOW first (does NOT disable thinking_config)
+    seen_levels = []
+
+    class FakeStepClient:
+        class models:
+            @staticmethod
+            def generate_content(*, model, contents, config):
+                lv = str(getattr(getattr(config, "thinking_config", None), "thinking_level", None) or "")
+                seen_levels.append(lv)
+                if lv.upper().endswith("HIGH"):
+                    raise RuntimeError("400 INVALID_ARGUMENT: Thinking level HIGH is not supported. Please retry with other thinking level.")
+                return SimpleNamespace(parsed=ChatBrainPlan(action="QUERY_OR_CHAT", reply_vi="ok"))
+
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "HIGH")
+    base_cfg = parser_controller.genai_types.GenerateContentConfig(temperature=0.0)
+    out = chat_brain._generate_with_thinking_retry(FakeStepClient(), "gemini-4-hydrogen", "hi", base_cfg)
+    assert out.parsed.reply_vi == "ok"
+    assert len(seen_levels) == 2 and seen_levels[1].upper().endswith("LOW")
+    assert "gemini-4-hydrogen" not in chat_brain._NO_THINKING_CONFIG_MODELS
+
+    # 4. _get_model_candidates and context_router honor live GEMINI_MODEL=gemini-4-hydrogen even if cache had 3.5-flash
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "low")
+    key = "AIzaSyGemini4HydrogenTest01"
+    fp = chat_brain._brain_fingerprint(key)
+    guard = llm_rate_guard.get_rate_guard()
+    guard.set_cached_models(fp, ["gemini-3.5-flash", "gemini-3.5-flash-lite"])
+    cands = chat_brain._get_model_candidates(key)
+    assert cands[0] == "gemini-4-hydrogen"
+
+    ctx_calls = []
+
+    class FakeCtxG4:
+        def generate_content(self, *, model, contents, config):
+            ctx_calls.append((model, config))
+            return SimpleNamespace(
+                parsed=context_router.ChatContextExtractionSchema(
+                    intent="ADD_TASK",
+                    is_single_task=True,
+                    concise_title="Ôn hệ điều hành",
+                )
+            )
+
+    monkeypatch.setenv("ENABLE_ONLINE_CONTEXT_MODEL_IN_TESTS", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setattr(context_router, "_get_context_client", lambda _k: SimpleNamespace(models=FakeCtxG4()))
+    ctx_res = context_router.parse_context_with_online_model("Ôn hệ điều hành 1 tiếng trước T6", "Monday")
+    assert ctx_res and ctx_res["model_used"] == "gemini-4-hydrogen"
+    assert str(getattr(ctx_calls[0][1].thinking_config, "thinking_level", "")).upper().endswith("LOW")
+    assert ctx_calls[0][1].http_options.timeout == 25000

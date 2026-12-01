@@ -873,7 +873,7 @@ class GeminiNLParser:
             "vertex" if os.getenv("GEMINI_USE_VERTEX", "").strip() == "1" else "gemini",
             api_key,
         )
-        configured = os.getenv("GEMINI_MODEL", "").strip()
+        configured = os.getenv("GEMINI_MODEL", "").split("#", 1)[0].strip()
         rate_guard = get_rate_guard()
         cached_models = rate_guard.get_cached_models(self._fp)
         ordered: List[str] = []
@@ -930,6 +930,16 @@ class GeminiNLParser:
             "response_schema": GeminiNLSchema,
             "temperature": 0.1,
         }
+        raw_t = str(os.getenv("GEMINI_TIMEOUT_SEC") or "").split("#", 1)[0].strip()
+        if raw_t and hasattr(genai_types, "HttpOptions"):
+            try:
+                t_ms = int(max(5.0, min(60.0, float(raw_t))) * 1000)
+                h_kw: Dict[str, Any] = {"timeout": t_ms}
+                if hasattr(genai_types, "HttpRetryOptions"):
+                    h_kw["retry_options"] = genai_types.HttpRetryOptions(attempts=1)
+                config_kwargs["http_options"] = genai_types.HttpOptions(**h_kw)
+            except ValueError:
+                pass
         gen_config = genai_types.GenerateContentConfig(**config_kwargs)
 
         attempts_made = 0

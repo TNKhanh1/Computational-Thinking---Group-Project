@@ -479,10 +479,14 @@ def _resolve_thinking_level(
         return None
     if "2.5" in str(model_name or ""):
         return None  # 2.5 tiers use `thinking_budget`, keep SDK default
-    raw = str(os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
+    is_g4 = "gemini-4" in str(model_name or "").lower()
+    raw = str(os.getenv("GEMINI_THINKING_LEVEL") or "").split("#", 1)[0].strip().upper()
     if raw and raw != "AUTO":
         if raw in ("OFF", "NONE", "DEFAULT"):
             return None
+        if raw == "MINIMAL" and is_g4:
+            # Gemini 4.x models reject ThinkingLevel.MINIMAL (400 INVALID_ARGUMENT); map to LOW.
+            return "LOW"
         return raw if raw in ("MINIMAL", "LOW", "MEDIUM", "HIGH") else "LOW"
     if prompt and assess_prompt_complexity(prompt, pending_draft) == "COMPLEX":
         return "MEDIUM"
@@ -490,8 +494,8 @@ def _resolve_thinking_level(
 
 
 def _resolve_request_timeout_ms(model_name: str, *, thinking_level: Optional[str] = None) -> int:
-    """Per-request HTTP timeout: 12s for -lite, 20s for LOW Flash, 25s for MEDIUM/HIGH Flash."""
-    raw = str(os.getenv("GEMINI_TIMEOUT_SEC") or "").strip()
+    """Per-request HTTP timeout: 12s for -lite, 20s for LOW Flash, 25s for MEDIUM/HIGH/Gemini 4."""
+    raw = str(os.getenv("GEMINI_TIMEOUT_SEC") or "").split("#", 1)[0].strip()
     if raw:
         try:
             return int(max(5.0, min(60.0, float(raw))) * 1000)
@@ -499,7 +503,7 @@ def _resolve_request_timeout_ms(model_name: str, *, thinking_level: Optional[str
             pass
     if _is_lite_model(model_name):
         return _DEFAULT_LITE_TIMEOUT_MS
-    if str(thinking_level or "").upper() in ("MEDIUM", "HIGH"):
+    if "gemini-4" in str(model_name or "").lower() or str(thinking_level or "").upper() in ("MEDIUM", "HIGH"):
         return 25000
     return _DEFAULT_FULL_TIMEOUT_MS
 
@@ -614,7 +618,7 @@ def discover_available_models(
         return []
 
     filtered: List[str] = []
-    env_model = str(os.getenv("GEMINI_MODEL") or "").strip()
+    env_model = str(os.getenv("GEMINI_MODEL") or "").split("#", 1)[0].strip()
     for m in listed:
         actions = getattr(m, "supported_actions", None)
         if actions is None:
@@ -640,15 +644,19 @@ def discover_available_models(
 def _get_model_candidates(api_key: str) -> List[str]:
     rate_guard = get_rate_guard()
     fp = _brain_fingerprint(api_key)
+    env_model = str(os.getenv("GEMINI_MODEL") or "").split("#", 1)[0].strip()
     cached = rate_guard.get_cached_models(fp)
     if cached:
         available = [m for m in cached if m not in _UNAVAILABLE_BRAIN_MODELS]
+        if env_model and env_model not in _DEPRECATED_BRAIN_MODELS and env_model not in _UNAVAILABLE_BRAIN_MODELS:
+            # Always respect live GEMINI_MODEL updates even if discovery cache was populated earlier;
+            # sorting uncooled before cooled still rotates smoothly when env_model is in cooldown.
+            available = [env_model] + [m for m in available if m.lower() != env_model.lower()]
         if available:
             uncooled = [m for m in available if not rate_guard.is_model_cooled_down(fp, m)]
             cooled = [m for m in available if rate_guard.is_model_cooled_down(fp, m)]
             return uncooled + cooled
 
-    env_model = str(os.getenv("GEMINI_MODEL") or "").strip()
     raw_list: List[str] = []
     if env_model and env_model not in _DEPRECATED_BRAIN_MODELS:
         raw_list.append(env_model)
@@ -883,7 +891,7 @@ def save_gemini_api_key_to_env(
                 new_lines.append(f"GEMINI_MODEL={verified_clean}")
                 os.environ["GEMINI_MODEL"] = verified_clean
             else:
-                cur_m = stripped.split("=", 1)[1].strip()
+                cur_m = stripped.split("=", 1)[1].split("#", 1)[0].strip()
                 if not cur_m or cur_m in _DEPRECATED_BRAIN_MODELS:
                     new_lines.append("GEMINI_MODEL=gemini-3.5-flash")
                     os.environ["GEMINI_MODEL"] = "gemini-3.5-flash"
@@ -2096,15 +2104,26 @@ def _generate_with_thinking_retry(
     pending_draft: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """
-    Call `generate_content` with per-model overrides. If the model rejects `thinking_config`
-    (400 INVALID_ARGUMENT), remember it and retry the SAME model once without it.
+    Call `generate_content` with per-model overrides. If a specific `thinking_level` (such as
+    `MINIMAL` on Gemini 4 models) is rejected (`400 INVALID_ARGUMENT`), step once to `LOW` first;
+    only disable `thinking_config` on `model_name` when `thinking_config` itself is unsupported.
     """
     cfg = config_for_model(base_config, model_name, prompt=prompt, pending_draft=pending_draft)
     try:
         return client.models.generate_content(model=model_name, contents=contents, config=cfg)
     except Exception as exc:
-        has_thinking = getattr(cfg, "thinking_config", None) is not None
-        if has_thinking and _is_thinking_config_rejection(exc):
+        tc = getattr(cfg, "thinking_config", None)
+        if tc is not None and _is_thinking_config_rejection(exc):
+            sent_level = str(getattr(tc, "thinking_level", "") or "").upper()
+            err_txt = str(exc or "").lower()
+            specific_level_only = "other thinking level" in err_txt or ("minimal" in err_txt and "minimal" in sent_level.lower())
+            if specific_level_only and not sent_level.endswith("LOW") and hasattr(genai_types, "ThinkingConfig") and hasattr(cfg, "model_copy"):
+                try:
+                    low_cfg = cfg.model_copy(update={"thinking_config": genai_types.ThinkingConfig(thinking_level="LOW")})
+                    return client.models.generate_content(model=model_name, contents=contents, config=low_cfg)
+                except Exception as exc2:
+                    if not _is_thinking_config_rejection(exc2):
+                        raise
             _NO_THINKING_CONFIG_MODELS.add(model_name)
             return client.models.generate_content(
                 model=model_name,
