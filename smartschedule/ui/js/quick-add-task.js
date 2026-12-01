@@ -336,7 +336,7 @@ function _renderQuickHabitPane(bodyEl, modalRoot, callbacks) {
     if (!name) return;
     const preferred_window = pane.querySelector("#selQuickHabitWin")?.value || "EVENING";
     const frequency_per_week = Math.max(1, Math.min(7, Number(pane.querySelector("#inpQuickHabitFreq")?.value || 7)));
-    const duration_min = Math.max(15, Math.ceil((Number(pane.querySelector("#inpQuickHabitDur")?.value || 30) / 15) * 15);
+    const duration_min = Math.max(15, Math.ceil(Number(pane.querySelector("#inpQuickHabitDur")?.value || 30) / 15) * 15);
     const editId = editingQuickHabitId;
     editingQuickHabitId = null;
     await callbacks.onMutateCommitments?.(
