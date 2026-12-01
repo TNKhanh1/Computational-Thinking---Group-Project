@@ -284,6 +284,7 @@ def build_task_dict(
     cognitive_load: int = 2,
     depends_on: Optional[List[str]] = None,
     preferred_window: Optional[str] = None,
+    attachments: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     dur = max(15, round_up_to_15(int(duration_min)))
     is_split = dur > 180
@@ -303,6 +304,7 @@ def build_task_dict(
         preferred_window=preferred_window,
         depends_on=list(depends_on or []),
         buffer_mode="COGNITIVE_LOAD",
+        attachments=list(attachments or []),
     )
     return enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
 
@@ -1076,14 +1078,21 @@ def _resolve_prereq_reference(text: str, items: List[Dict[str, Any]], tasks_raw:
 # ---------------------------------------------------------------------------
 
 
-def digest_attachments(
+def digest_all_attachments(
     attachments: Any,
     parser: Optional[Callable[[str, Any], Dict[str, Any]]],
-) -> Optional[Dict[str, Any]]:
-    """Parse attachments and return the most informative compact digest (no raw text), or `None`."""
+) -> List[Dict[str, Any]]:
+    """Parse all valid attachments into compact per-file digests (preserves 1..N files)."""
     if parser is None or not isinstance(attachments, list) or not attachments:
-        return None
-    best: Optional[Dict[str, Any]] = None
+        return []
+    from pathlib import Path
+    from smartschedule.nlp.doc_attachment_parser import (
+        build_task_attachment_meta,
+        extract_document_deadline_hint,
+        infer_attachment_file_type,
+    )
+
+    digests: List[Dict[str, Any]] = []
     for att in attachments:
         if not isinstance(att, dict):
             continue
@@ -1095,18 +1104,159 @@ def digest_attachments(
             dg = parser(name, content)
         except Exception:
             continue
+        extracted = str(dg.get("extracted_text") or "")
+        milestones = list(dg.get("milestones") or [])
         total = int(dg.get("suggested_total_min") or 0)
-        if total <= 0 or not dg.get("milestones"):
+        if total <= 0 or not milestones:
             continue
-        if best is None or total > int(best["suggested_total_min"]):
-            best = {
+        dl_date, dl_time = extract_document_deadline_hint(extracted) if extracted else (None, None)
+        doc_title = str(dg.get("doc_title") or "").strip() or Path(name).stem.replace("_", " ").replace("-", " ").strip()
+        meta_obj = build_task_attachment_meta(
+            {
                 "filename": name,
-                "milestones": list(dg.get("milestones") or []),
+                "file_type": infer_attachment_file_type(name),
+                "doc_title": doc_title,
+                "milestones": milestones,
+                "suggested_total_min": total,
+                "extracted_text": extracted,
+            }
+        )
+        digests.append(
+            {
+                "filename": name,
+                "file_type": meta_obj["file_type"],
+                "doc_title": doc_title,
+                "milestones": milestones,
                 "suggested_total_min": total,
                 "suggested_priority": int(dg.get("suggested_priority") or 3),
                 "suggested_load": int(dg.get("suggested_load") or 2),
+                "detected_deadline_date": dl_date,
+                "detected_deadline_time": dl_time,
+                "subtasks_preview": meta_obj.get("subtasks_preview") or [],
+                "summary_excerpt": meta_obj.get("summary_excerpt"),
+                "attachment_meta": meta_obj,
             }
-    return best
+        )
+    return digests
+
+
+def digest_attachments(
+    attachments: Any,
+    parser: Optional[Callable[[str, Any], Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    """Parse attachments and return a compact digest (aggregating per-file digests when N >= 2)."""
+    all_digests = digest_all_attachments(attachments, parser)
+    if not all_digests:
+        return None
+    if len(all_digests) == 1:
+        single = dict(all_digests[0])
+        return single
+
+    combined_milestones: List[Dict[str, Any]] = []
+    for dg in all_digests:
+        prefix = dg.get("doc_title") or dg["filename"]
+        for ms in dg.get("milestones") or []:
+            ms_copy = dict(ms)
+            raw_t = str(ms_copy.get("title") or "").strip()
+            if prefix and prefix.lower() not in raw_t.lower():
+                ms_copy["title"] = f"{prefix} · {raw_t}"
+            combined_milestones.append(ms_copy)
+
+    total_min = sum(int(d.get("suggested_total_min") or 0) for d in all_digests)
+    return {
+        "filename": all_digests[0]["filename"],
+        "filenames": [d["filename"] for d in all_digests],
+        "doc_title": f"{len(all_digests)} tài liệu đính kèm",
+        "milestones": combined_milestones[:14],
+        "suggested_total_min": total_min,
+        "suggested_priority": max(int(d.get("suggested_priority") or 3) for d in all_digests),
+        "suggested_load": max(int(d.get("suggested_load") or 2) for d in all_digests),
+        "per_file_digests": all_digests,
+    }
+
+
+def _short_doc_label(dg: Dict[str, Any], umbrella_title: str = "") -> str:
+    from pathlib import Path
+
+    raw_doc = str(dg.get("doc_title") or "").strip()
+    stem = Path(str(dg.get("filename") or "Tài liệu")).stem.replace("_", " ").replace("-", " ").strip()
+    cand = raw_doc if (raw_doc and len(raw_doc) <= 52) else stem
+    if not cand:
+        cand = stem or str(dg.get("filename") or "Tài liệu")
+    if umbrella_title and umbrella_title.lower() in cand.lower():
+        return cand[:90]
+    if umbrella_title:
+        return f"{umbrella_title} · {cand}"[:110]
+    return cand[:110]
+
+
+def expand_or_attach_tasks_from_digests(
+    new_tasks: List[Dict[str, Any]],
+    all_digests: List[Dict[str, Any]],
+    *,
+    umbrella_title: str = "",
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """
+    Link parsed `TaskAttachment` metadata onto created tasks, and expand a single umbrella task
+    into 1 difficulty-graded task per file when `len(all_digests) >= 2`.
+    Returns `(resulting_tasks, expanded_from_multi_files)`.
+    """
+    if not new_tasks or not all_digests:
+        return new_tasks, False
+
+    if len(all_digests) == 1:
+        att_meta = dict(all_digests[0]["attachment_meta"])
+        out_one: List[Dict[str, Any]] = []
+        for t in new_tasks:
+            tc = dict(t)
+            if not tc.get("attachments"):
+                tc["attachments"] = [att_meta]
+            out_one.append(tc)
+        return out_one, False
+
+    if len(new_tasks) == 1:
+        base = dict(new_tasks[0])
+        base_id = str(base.get("task_id") or "T_ATT")
+        umb = umbrella_title.strip() or str(base.get("title") or "").strip()
+        if umb.lower() in ("phan tich tep dinh kem", "phân tích tệp đính kèm"):
+            umb = ""
+        expanded: List[Dict[str, Any]] = []
+        for idx, dg in enumerate(all_digests):
+            t_new = dict(base)
+            t_new["task_id"] = f"{base_id}_F{idx + 1}"
+            t_new["title"] = _short_doc_label(dg, umb)
+            t_new["duration_min"] = max(30, min(180, round_up_to_15(int(dg.get("suggested_total_min") or 60))))
+            t_new["cognitive_load"] = max(1, min(3, int(dg.get("suggested_load") or base.get("cognitive_load") or 2)))
+            t_new["priority"] = max(int(base.get("priority") or 3), int(dg.get("suggested_priority") or 3))
+            t_new["is_splittable"] = bool(t_new["duration_min"] > 90)
+            t_new["min_chunk_min"] = 30 if t_new["is_splittable"] else t_new["duration_min"]
+            t_new["max_chunk_min"] = 90 if t_new["is_splittable"] else max(180, t_new["duration_min"])
+            t_new["attachments"] = [dict(dg["attachment_meta"])]
+            expanded.append(enrich_task_trace_metadata(t_new))
+        return expanded, True
+
+    # Multiple tasks already created alongside multiple files: attach best matching digest per task
+    out_many: List[Dict[str, Any]] = []
+    used_indices: set[int] = set()
+    for t_idx, t in enumerate(new_tasks):
+        tc = dict(t)
+        if not tc.get("attachments"):
+            title_norm = fold(str(tc.get("title") or ""))
+            match_idx = None
+            for d_idx, dg in enumerate(all_digests):
+                if d_idx in used_indices:
+                    continue
+                fn_norm = fold(str(dg.get("filename") or ""))
+                dt_norm = fold(str(dg.get("doc_title") or ""))
+                if (dt_norm and dt_norm in title_norm) or (fn_norm and fn_norm.split(".")[0] in title_norm):
+                    match_idx = d_idx
+                    break
+            if match_idx is None:
+                match_idx = t_idx if t_idx < len(all_digests) else 0
+            used_indices.add(match_idx)
+            tc["attachments"] = [dict(all_digests[match_idx]["attachment_meta"])]
+        out_many.append(tc)
+    return out_many, False
 
 
 def is_doc_underestimate(user_min: Optional[int], digest: Dict[str, Any]) -> bool:
@@ -1156,23 +1306,37 @@ def build_milestone_tasks(
     now_day: str,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Expand a digest into one task per milestone, chaining `depends_on_prev` edges (P10 + P14a)."""
+    from smartschedule.nlp.doc_attachment_parser import build_task_attachment_meta
+
     tasks = [dict(t) for t in tasks_raw]
     created: List[str] = []
     base_title = str(draft.get("title") or digest.get("filename") or "Đề bài")
-    for i, ms in enumerate(digest.get("milestones") or []):
+    milestones = list(digest.get("milestones") or [])
+    total_steps = len(milestones)
+    for i, ms in enumerate(milestones):
         tid = _new_task_id(tasks, salt=i)
         deps = [created[-1]] if (created and ms.get("depends_on_prev")) else []
+        step_title = str(ms.get("title") or f"Phần {i + 1}")
+        est_m = int(ms.get("estimated_min") or 60)
+        att_meta = build_task_attachment_meta(
+            digest,
+            step_title=step_title,
+            step_index=i + 1,
+            total_steps=total_steps,
+            estimated_min=est_m,
+        )
         tasks.append(
             build_task_dict(
                 task_id=tid,
-                title=f"{base_title} · {ms.get('title') or f'Phần {i + 1}'}",
-                duration_min=int(ms.get("estimated_min") or 60),
+                title=f"{base_title} · {step_title}",
+                duration_min=est_m,
                 deadline_day=str(draft.get("deadline_day") or now_day),
                 deadline_time=str(draft.get("deadline_time") or "23:59"),
                 category=str(draft.get("category") or "ASSIGNMENT"),
                 priority=int(digest.get("suggested_priority") or draft.get("priority") or 3),
                 cognitive_load=int(ms.get("cognitive_load") or 2),
                 depends_on=deps,
+                attachments=[att_meta],
             )
         )
         created.append(tid)

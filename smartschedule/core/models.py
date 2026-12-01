@@ -305,6 +305,21 @@ class CommitmentsProfile(BaseModel):
         return CircadianEnergyProfile.from_preference(self.focus_preference)
 
 
+class TaskAttachment(BaseModel):
+    """Lightweight metadata and decomposed step preview of a document attached to a task."""
+
+    filename: str
+    file_type: str = Field(default="FILE", description="PDF | MD | TXT | ICS | FILE")
+    doc_title: Optional[str] = Field(default=None)
+    step_title: Optional[str] = Field(default=None)
+    step_index: Optional[int] = Field(default=None)
+    total_steps: Optional[int] = Field(default=None)
+    estimated_min: Optional[int] = Field(default=None)
+    page_count: Optional[int] = Field(default=None)
+    subtasks_preview: List[str] = Field(default_factory=list)
+    summary_excerpt: Optional[str] = Field(default=None)
+
+
 class Task(BaseModel):
     task_id: str = Field(..., description="Unique task identifier")
     title: str = Field(default="", description="Human-readable task title")
@@ -364,6 +379,10 @@ class Task(BaseModel):
         default=None,
         gt=0,
         description="Observed actual duration (minutes) logged upon task completion for Actual/Estimated calibration",
+    )
+    attachments: List[TaskAttachment] = Field(
+        default_factory=list,
+        description="Source document attachments and decomposition previews linked to this task",
     )
 
     @model_validator(mode="before")
@@ -444,6 +463,48 @@ class Task(BaseModel):
 
         if out.get("min_chunk_min") is None or int(out.get("min_chunk_min", 0) or 0) < 15:
             out["min_chunk_min"] = 45
+
+        if "attachments" in out:
+            raw_atts = out.get("attachments")
+            norm_atts: List[Dict[str, Any]] = []
+            if isinstance(raw_atts, list):
+                for item in raw_atts:
+                    if isinstance(item, TaskAttachment):
+                        norm_atts.append(item.model_dump(mode="json"))
+                    elif isinstance(item, dict) and (item.get("filename") or item.get("name")):
+                        fname = str(item.get("filename") or item.get("name")).strip()
+                        lower_f = fname.lower()
+                        inferred_ext = (
+                            "PDF"
+                            if lower_f.endswith(".pdf")
+                            else "MD"
+                            if lower_f.endswith((".md", ".markdown"))
+                            else "TXT"
+                            if lower_f.endswith(".txt")
+                            else "ICS"
+                            if lower_f.endswith(".ics")
+                            else "FILE"
+                        )
+                        att_copy = dict(item)
+                        att_copy["filename"] = fname
+                        att_copy["file_type"] = str(att_copy.get("file_type") or inferred_ext).upper()
+                        norm_atts.append(att_copy)
+                    elif isinstance(item, str) and item.strip():
+                        fname = item.strip()
+                        lower_f = fname.lower()
+                        inferred_ext = (
+                            "PDF"
+                            if lower_f.endswith(".pdf")
+                            else "MD"
+                            if lower_f.endswith((".md", ".markdown"))
+                            else "TXT"
+                            if lower_f.endswith(".txt")
+                            else "ICS"
+                            if lower_f.endswith(".ics")
+                            else "FILE"
+                        )
+                        norm_atts.append({"filename": fname, "file_type": inferred_ext})
+            out["attachments"] = norm_atts
 
         return out
 

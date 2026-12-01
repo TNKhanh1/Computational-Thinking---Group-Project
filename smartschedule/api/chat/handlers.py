@@ -40,8 +40,10 @@ from smartschedule.api.chat.lifecycle_intents import (
     ChatTurnContext,
     build_milestone_tasks,
     detect_doc_choice,
+    digest_all_attachments,
     digest_attachments,
     doc_conflict_response,
+    expand_or_attach_tasks_from_digests,
     find_dependency_cycle,
     cycle_clarification,
     handle_adapt_next_week,
@@ -107,12 +109,14 @@ except ImportError:  # pragma: no cover
 try:  # M7 — DocumentConstraintDigest & Dual-Mode Decomposer (Pattern P14a)
     from smartschedule.nlp.doc_attachment_parser import (  # type: ignore
         decompose_attachment_to_tasks as _m7_decompose_doc,
+        decompose_attachments_batch as _m7_decompose_batch,
         extract_attachment_text_with_meta as _m7_extract_meta,
         parse_document_constraint_digest as _m7_parse_doc,
     )
 except ImportError:  # pragma: no cover
     _m7_parse_doc = None
     _m7_decompose_doc = None
+    _m7_decompose_batch = None
     _m7_extract_meta = None
 
 try:  # M3 — sleep / chronotype / habit chat
@@ -993,31 +997,38 @@ def _process_chat_turn_impl(
                 norm_prompt,
             )
         )
-        if explicit_decomp_cue and _m7_decompose_doc is not None:
-            first_att = next(
-                (a for a in (payload.get("attachments") or []) if isinstance(a, dict) and a.get("content") is not None),
-                None,
-            )
-            if first_att is not None:
-                plan = _m7_decompose_doc(
-                    str(first_att.get("filename") or first_att.get("name") or "attachment.txt"),
-                    first_att.get("content"),
-                    prompt_hint=prompt,
-                    api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
-                )
+        if explicit_decomp_cue and (_m7_decompose_batch is not None or _m7_decompose_doc is not None):
+            atts_list = [a for a in (payload.get("attachments") or []) if isinstance(a, dict) and a.get("content") is not None]
+            if atts_list:
+                if _m7_decompose_batch is not None:
+                    plan = _m7_decompose_batch(
+                        atts_list,
+                        prompt_hint=prompt,
+                        api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+                    )
+                else:
+                    first_att = atts_list[0]
+                    plan = _m7_decompose_doc(
+                        str(first_att.get("filename") or first_att.get("name") or "attachment.txt"),
+                        first_att.get("content"),
+                        prompt_hint=prompt,
+                        api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+                    )
                 if plan.get("ok") and plan.get("subtasks"):
                     steps_vi = "\n".join(
                         f"{i + 1}. **{st['title']}** — `{st['estimated_min']}p`"
                         + (" _(làm sau bước trước)_" if st.get("depends_on_prev") else "")
                         for i, st in enumerate(plan["subtasks"])
                     )
+                    n_files = len(plan.get("filenames") or [plan.get("filename")])
+                    head_desc = f"**{n_files} tệp đính kèm**" if n_files > 1 else f"**{plan['filename']}**"
                     return {
                         "status": "INFO_ONLY",
                         "intent": "DECOMPOSE_ATTACHMENT",
                         "finalized": False,
                         "finalized_message_vi": "",
                         "reply_vi": (
-                            f"📑 Đã đọc **{plan['filename']}** và tách thành **{len(plan['subtasks'])} bước** "
+                            f"📑 Đã đọc {head_desc} và tách thành **{len(plan['subtasks'])} bước** "
                             f"(tổng ~**{plan['suggested_total_min']} phút**):\n{steps_vi}\n\n"
                             "Bạn có thể bỏ tick các bước đã làm xong hoặc sửa số phút ngay bên dưới trước khi bấm xếp lịch!"
                         ),
@@ -1794,7 +1805,10 @@ def _process_chat_turn_impl(
                 flags=re.IGNORECASE,
             ).strip(" ,.;:-") or str(draft["title"])
 
-    # (P14a) Cross-check the typed duration against an attached assignment spec (M7 digest)
+    # (P14a) Cross-check the typed duration against attached spec(s) (M7 digest)
+    all_att_digests: List[Dict[str, Any]] = []
+    if payload.get("attachments") and _m7_parse_doc is not None:
+        all_att_digests = digest_all_attachments(payload.get("attachments"), _m7_parse_doc)
     if not draft.get("doc_checked") and payload.get("attachments"):
         digest = digest_attachments(payload.get("attachments"), _m7_parse_doc)
         if digest:
@@ -1805,6 +1819,9 @@ def _process_chat_turn_impl(
                 draft["priority"] = max(int(draft.get("priority") or 3), int(digest["suggested_priority"]))
                 draft["cognitive_load"] = max(int(draft.get("cognitive_load") or 2), int(digest["suggested_load"]))
                 draft["doc_autofilled_from"] = digest["filename"]
+                if not draft.get("deadline_day") and len(all_att_digests) >= 2:
+                    draft["deadline_day"] = "Sunday"
+                    draft["deadline_time"] = draft.get("deadline_time") or "23:59"
             elif is_doc_underestimate(user_min, digest):
                 draft.setdefault("title", title_parsed or digest["filename"])
                 return doc_conflict_response(ctx, draft, digest, user_min)
@@ -2007,7 +2024,15 @@ def _process_chat_turn_impl(
         cycle = find_dependency_cycle(tasks_raw + [enriched_new], new_tid, prereq_id)
         if cycle is not None:
             return cycle_clarification(ctx, "ADD_TASK", cycle, tasks_raw + [enriched_new])
-    tasks_raw.append(enriched_new)
+
+    expanded_tasks, expanded_from_multi = expand_or_attach_tasks_from_digests(
+        [enriched_new],
+        all_att_digests,
+        umbrella_title=str(draft["title"]),
+    )
+    tasks_raw.extend(expanded_tasks)
+    final_mutated_id = expanded_tasks[-1]["task_id"] if expanded_tasks else new_tid
+    created_ids_att = [str(t.get("task_id") or "") for t in expanded_tasks] if expanded_from_multi else None
 
     rules_used: List[Dict[str, str]] = []
     extra_notes: List[str] = []
@@ -2015,9 +2040,12 @@ def _process_chat_turn_impl(
         rules_used.append(P10_RULE)
         prereq_titles = [str(t.get("title")) for t in tasks_raw if t.get("task_id") in task_obj.depends_on]
         extra_notes.append(f"Việc này chỉ bắt đầu sau khi xong {', '.join(f'**{p}**' for p in prereq_titles)}.")
-    if draft.get("doc_autofilled_from"):
+    if all_att_digests:
         rules_used.append(P14A_RULE)
-        extra_notes.append(f"Thời lượng lấy theo đề bài đính kèm `{draft['doc_autofilled_from']}`.")
+        if expanded_from_multi:
+            extra_notes.append(f"Đã phân tích {len(all_att_digests)} tài liệu đính kèm thành {len(expanded_tasks)} phần ôn tập có gắn tệp nguồn.")
+        elif draft.get("doc_autofilled_from"):
+            extra_notes.append(f"Thời lượng lấy theo đề bài đính kèm `{draft['doc_autofilled_from']}`.")
 
     day_vi = _WEEKDAY_VI_MAP.get(str(target_day), str(target_day))
     if has_explicit_window:
@@ -2051,6 +2079,11 @@ def _process_chat_turn_impl(
         f"Thời gian: `{time_desc}` · Cho phép chia thành các phiên `{min_c}–{max_c}p`{ai_note}."
     )
 
+    reply_main = (
+        f"Đã tách {len(all_att_digests)} tài liệu đính kèm thành **{len(expanded_tasks)} phần ôn tập** cho **{task_obj.title}**."
+        if expanded_from_multi
+        else " ".join([f"Đã lên lịch cho **{task_obj.title}** ({time_desc})."] + extra_notes)
+    )
     return _finalize_solve_and_package(
         intent="ADD_TASK",
         profile=profile,
@@ -2060,19 +2093,20 @@ def _process_chat_turn_impl(
         algorithm=algorithm,
         workspace_id=workspace_id,
         auto_save=auto_save,
-        mutated_task_id=new_tid,
+        mutated_task_id=final_mutated_id,
         context_note_vi=context_note,
-        reply_vi=" ".join([f"Đã lên lịch cho **{task_obj.title}** ({time_desc})."] + extra_notes),
+        reply_vi=reply_main,
         traced_task={
-            "task_id": new_tid,
-            "title": task_obj.title,
-            "trace_hash": enriched_new["trace_hash"],
-            "keyword_hashes": enriched_new["keyword_hashes"],
+            "task_id": final_mutated_id,
+            "title": (expanded_tasks[-1]["title"] if expanded_tasks else task_obj.title),
+            "trace_hash": (expanded_tasks[-1].get("trace_hash") if expanded_tasks else enriched_new["trace_hash"]),
+            "keyword_hashes": (expanded_tasks[-1].get("keyword_hashes") if expanded_tasks else enriched_new["keyword_hashes"]),
         },
         t0=t0,
         pattern_rules=rules_used or None,
         has_dag=bool(task_obj.depends_on),
         avoided_windows=list(draft.get("avoid_windows") or []) or None,
+        extra_fields=({"created_task_ids": created_ids_att} if created_ids_att else None),
         parser_engine_used=online_ctx.get("parser_engine_used") if online_ctx else None,
         parse_ms=online_ctx.get("parse_ms") if online_ctx else None,
     )

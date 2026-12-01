@@ -106,16 +106,21 @@ _EXPLICIT_MINUTES_RE = re.compile(
 _DEEP_KEYWORDS_RE = re.compile(
     r"\b(?:implement|code|coding|program|algorithm|prove|proof|derive|optimize|"
     r"solver|simulate|simulation|architecture|parser|compiler|backend|database|dag|"
-    r"graph|dynamic\s+programming|backtracking|alns|cuda|kernel|"
+    r"graph|dynamic\s+programming|backtracking|alns|cuda|kernel|malloc|virtual\s+memory|"
+    r"concurrency|multithreading|deadlock|semaphore|mutex|syscall|system\s+call|shell|"
+    r"assembly|pointer|cache\s+coherence|fork|exec|pipe|signal|"
+    r"advanced|challenging|difficult|hard|"
     r"lap\s*trinh|lập\s*trình|cai\s*dat|cài\s*đặt|thuat\s*toan|thuật\s*toán|"
-    r"chung\s*minh|chứng\s*minh|toi\s*uu|tối\s*ưu|mo\s*phong|mô\s*phỏng)\b"
+    r"chung\s*minh|chứng\s*minh|toi\s*uu|tối\s*ưu|mo\s*phong|mô\s*phỏng|nang\s*cao|nâng\s*cao)\b"
     r"|\.(?:py|cpp|c|java|ts|js|rs|go)\b",
     re.IGNORECASE,
 )
 
 _LIGHT_KEYWORDS_RE = re.compile(
     r"\b(?:install|setup|set\s+up|configure|read|reading|skim|zip|package|submit|"
-    r"upload|format|checklist|doc|đọc|nộp\s*bài|nop\s*bai|đóng\s*gói|dong\s*goi|"
+    r"upload|format|checklist|doc|intro|introduction|overview|basic|basics|warm[\-\s]?up|"
+    r"fundamental|fundamentals|recall|terminology|definition|multiple[\-\s]?choice|"
+    r"đọc|nộp\s*bài|nop\s*bai|đóng\s*gói|dong\s*goi|co\s*ban|cơ\s*bản|khai\s*niem|khái\s*niệm|"
     r"cài\s*môi\s*trường|cai\s*moi\s*truong)\b",
     re.IGNORECASE,
 )
@@ -672,7 +677,14 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
         )
 
     suggested_total_min = round_up_to_15(sum(m["estimated_min"] for m in milestones))
-    suggested_load = max((m["cognitive_load"] for m in milestones), default=2)
+    raw_max_load = max((m["cognitive_load"] for m in milestones), default=2)
+    raw_min_load = min((m["cognitive_load"] for m in milestones), default=2)
+    if raw_max_load == 3 or suggested_total_min >= 120:
+        suggested_load = 3
+    elif raw_max_load == 1 or (raw_min_load == 1 and suggested_total_min <= 60):
+        suggested_load = 1
+    else:
+        suggested_load = 2
 
     # Priority resolution: course weight mention -> max milestone weight -> effort floor
     course_match = _COURSE_WEIGHT_RE.search(extracted_text)
@@ -689,11 +701,66 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
 
     return {
         "filename": safe_name,
+        "doc_title": _derive_doc_title(safe_name, extracted_text),
         "extracted_text": extracted_text,
         "milestones": milestones,
         "suggested_total_min": int(suggested_total_min),
         "suggested_priority": int(suggested_priority),
         "suggested_load": int(suggested_load),
+    }
+
+
+def infer_attachment_file_type(filename: str) -> str:
+    lower = str(filename or "").strip().lower()
+    if lower.endswith(".pdf"):
+        return "PDF"
+    if lower.endswith((".md", ".markdown")):
+        return "MD"
+    if lower.endswith(".txt"):
+        return "TXT"
+    if lower.endswith(".ics"):
+        return "ICS"
+    return "FILE"
+
+
+def build_task_attachment_meta(
+    plan_or_digest: Dict[str, Any],
+    *,
+    step_title: Optional[str] = None,
+    step_index: Optional[int] = None,
+    total_steps: Optional[int] = None,
+    estimated_min: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build lightweight (< 1 KB) `TaskAttachment` provenance metadata for Task storage & UI."""
+    fname = str(plan_or_digest.get("filename") or "attachment.txt").strip() or "attachment.txt"
+    doc_title = str(plan_or_digest.get("doc_title") or "").strip() or None
+    steps_src = list(plan_or_digest.get("subtasks") or plan_or_digest.get("milestones") or [])
+    previews: List[str] = []
+    for idx, item in enumerate(steps_src[:6]):
+        if not isinstance(item, dict):
+            continue
+        t_txt = str(item.get("title") or "").strip()
+        if not t_txt:
+            continue
+        e_min = int(item.get("estimated_min") or 60)
+        previews.append(f"{idx + 1}. {t_txt} ({e_min}p)")
+
+    raw_text = str(plan_or_digest.get("summary_excerpt") or plan_or_digest.get("extracted_text") or "").strip()
+    excerpt = re.sub(r"\s+", " ", raw_text)[:220].strip() if raw_text else None
+    est_val = estimated_min if estimated_min is not None else plan_or_digest.get("suggested_total_min")
+    page_cnt = plan_or_digest.get("page_count")
+
+    return {
+        "filename": fname,
+        "file_type": str(plan_or_digest.get("file_type") or infer_attachment_file_type(fname)).upper(),
+        "doc_title": doc_title,
+        "step_title": str(step_title).strip() if step_title else None,
+        "step_index": int(step_index) if step_index is not None else None,
+        "total_steps": int(total_steps) if total_steps is not None else (len(steps_src) if steps_src else None),
+        "estimated_min": int(est_val) if est_val is not None else None,
+        "page_count": int(page_cnt) if page_cnt is not None else None,
+        "subtasks_preview": previews,
+        "summary_excerpt": excerpt,
     }
 
 
@@ -917,6 +984,7 @@ def decompose_attachment_to_tasks(
     *,
     prompt_hint: str = "",
     api_key_override: Optional[str] = None,
+    allow_llm: bool = True,
 ) -> Dict[str, Any]:
     """
     Dual-mode document decomposer for `.pdf`, `.md`, `.txt` attachments.
@@ -958,16 +1026,18 @@ def decompose_attachment_to_tasks(
 
     compressed = compress_document_for_decomposition(extracted_text, max_chars=6000)
     digest = parse_document_constraint_digest(safe_name, extracted_text)
+    digest["page_count"] = meta["page_count"]
     dl_date, dl_time = extract_document_deadline_hint(extracted_text)
     doc_title = _derive_doc_title(safe_name, extracted_text)
 
     has_key = False
-    try:
-        from smartschedule.nlp.task_suggester import _has_configured_gemini_key
+    if allow_llm:
+        try:
+            from smartschedule.nlp.task_suggester import _has_configured_gemini_key
 
-        has_key = bool(_has_configured_gemini_key(api_key_override))
-    except Exception:
-        has_key = False
+            has_key = bool(_has_configured_gemini_key(api_key_override))
+        except Exception:
+            has_key = False
 
     cache_key = hashlib.sha256(
         f"{safe_name}|{compressed}|{prompt_hint}|{int(has_key)}".encode("utf-8", errors="ignore")
@@ -982,11 +1052,15 @@ def decompose_attachment_to_tasks(
 
     engine = "offline_heuristic"
     subtasks: List[Dict[str, Any]] = []
-    llm_out = _try_gemini_doc_decomposition(
-        filename=safe_name,
-        compressed_text=compressed,
-        prompt_hint=prompt_hint,
-        api_key_override=api_key_override,
+    llm_out = (
+        _try_gemini_doc_decomposition(
+            filename=safe_name,
+            compressed_text=compressed,
+            prompt_hint=prompt_hint,
+            api_key_override=api_key_override,
+        )
+        if allow_llm
+        else None
     )
 
     if llm_out and isinstance(llm_out.get("subtasks"), list) and llm_out["subtasks"]:
@@ -1030,12 +1104,14 @@ def decompose_attachment_to_tasks(
             )
 
     total_min = sum(int(s["estimated_min"]) for s in subtasks)
+    summary_excerpt = re.sub(r"\s+", " ", compressed)[:220].strip()
     result: Dict[str, Any] = {
         "ok": True,
         "error_code": None,
         "is_scanned_pdf": False,
         "warning_vi": "",
         "filename": safe_name,
+        "file_type": infer_attachment_file_type(safe_name),
         "doc_title": doc_title,
         "engine": engine,
         "cache_hit": False,
@@ -1043,12 +1119,167 @@ def decompose_attachment_to_tasks(
         "detected_deadline_date": dl_date,
         "detected_deadline_time": dl_time or ("23:59" if dl_date else None),
         "suggested_priority": int(digest.get("suggested_priority") or 3),
+        "suggested_load": int(digest.get("suggested_load") or 2),
         "suggested_total_min": total_min,
+        "summary_excerpt": summary_excerpt,
         "subtasks": subtasks,
     }
+    total_steps = len(subtasks)
+    for idx, st in enumerate(subtasks):
+        st["source_attachment"] = build_task_attachment_meta(
+            result,
+            step_title=st["title"],
+            step_index=idx + 1,
+            total_steps=total_steps,
+            estimated_min=st["estimated_min"],
+        )
 
     _DECOMPOSE_CACHE[cache_key] = copy.deepcopy(result)
     if len(_DECOMPOSE_CACHE) > _MAX_DECOMPOSE_CACHE:
         _DECOMPOSE_CACHE.popitem(last=False)
 
     return result
+
+
+def decompose_attachments_batch(
+    attachments: List[Dict[str, Any]],
+    *,
+    prompt_hint: str = "",
+    api_key_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Decompose 1 or many attachments into a combined interactive checklist with per-task provenance."""
+    valid_items = [
+        a
+        for a in (attachments or [])
+        if isinstance(a, dict) and a.get("content") is not None
+    ]
+    if not valid_items:
+        return {
+            "ok": False,
+            "error_code": "EMPTY_ATTACHMENTS",
+            "is_scanned_pdf": False,
+            "warning_vi": "Không có tệp đính kèm hợp lệ.",
+            "filename": "attachment.txt",
+            "filenames": [],
+            "subtasks": [],
+            "plans": [],
+            "attachments_meta": [],
+            "suggested_total_min": 0,
+            "suggested_priority": 3,
+        }
+
+    if len(valid_items) == 1:
+        single = valid_items[0]
+        fname = str(single.get("filename") or single.get("name") or "attachment.txt")
+        plan = copy.deepcopy(
+            decompose_attachment_to_tasks(
+                fname,
+                single["content"],
+                prompt_hint=prompt_hint,
+                api_key_override=api_key_override,
+            )
+        )
+        if not plan.get("ok"):
+            return plan
+        plan["filenames"] = [plan["filename"]]
+        plan["plans"] = [
+            {
+                "filename": plan["filename"],
+                "doc_title": plan.get("doc_title"),
+                "suggested_total_min": plan.get("suggested_total_min"),
+            }
+        ]
+        plan["attachments_meta"] = [build_task_attachment_meta(plan)]
+        return plan
+
+    plans: List[Dict[str, Any]] = []
+    combined_subtasks: List[Dict[str, Any]] = []
+    attachments_meta: List[Dict[str, Any]] = []
+    dl_date: Optional[str] = None
+    dl_time: Optional[str] = None
+    max_prio = 3
+    use_llm_per_file = len(valid_items) <= 2
+
+    for item in valid_items:
+        fname = str(item.get("filename") or item.get("name") or "attachment.txt")
+        pl = decompose_attachment_to_tasks(
+            fname,
+            item["content"],
+            prompt_hint=prompt_hint,
+            api_key_override=api_key_override,
+            allow_llm=use_llm_per_file,
+        )
+        if pl.get("is_scanned_pdf"):
+            return pl
+        if not pl.get("ok") or not pl.get("subtasks"):
+            continue
+        plans.append(pl)
+        attachments_meta.append(build_task_attachment_meta(pl))
+        max_prio = max(max_prio, int(pl.get("suggested_priority") or 3))
+        if not dl_date and pl.get("detected_deadline_date"):
+            dl_date = pl.get("detected_deadline_date")
+            dl_time = pl.get("detected_deadline_time") or "23:59"
+
+        short_label = str(pl.get("doc_title") or Path(fname).stem.replace("_", " ").replace("-", " ")).strip()[:36]
+        total_f_steps = len(pl["subtasks"])
+        for s_idx, st in enumerate(pl["subtasks"]):
+            st_copy = dict(st)
+            st_copy["id"] = f"step_{len(combined_subtasks) + 1}"
+            raw_t = str(st_copy.get("title") or "").strip()
+            if short_label and short_label.lower() not in raw_t.lower():
+                st_copy["title"] = f"{short_label} · {raw_t}"[:110]
+            # Chain steps inside each file without forcing cross-file dependency automatically
+            st_copy["depends_on_prev"] = bool(st_copy.get("depends_on_prev")) and s_idx > 0
+            st_copy["source_attachment"] = build_task_attachment_meta(
+                pl,
+                step_title=raw_t,
+                step_index=s_idx + 1,
+                total_steps=total_f_steps,
+                estimated_min=int(st_copy.get("estimated_min") or 60),
+            )
+            combined_subtasks.append(st_copy)
+
+    if not plans:
+        return {
+            "ok": False,
+            "error_code": "EMPTY_OR_UNREADABLE",
+            "is_scanned_pdf": False,
+            "warning_vi": "Không đọc được nội dung văn bản từ các tệp đính kèm này.",
+            "filename": str(valid_items[0].get("filename") or "attachment.txt"),
+            "filenames": [str(a.get("filename") or "") for a in valid_items],
+            "subtasks": [],
+            "plans": [],
+            "attachments_meta": [],
+            "suggested_total_min": 0,
+            "suggested_priority": 3,
+        }
+
+    total_min = sum(int(s.get("estimated_min") or 60) for s in combined_subtasks)
+    filenames = [str(p.get("filename") or "") for p in plans]
+    engines = {str(p.get("engine") or "offline_heuristic") for p in plans}
+    return {
+        "ok": True,
+        "error_code": None,
+        "is_scanned_pdf": False,
+        "warning_vi": "",
+        "filename": filenames[0],
+        "filenames": filenames,
+        "doc_title": (prompt_hint.strip()[:60] if prompt_hint.strip() else f"{len(plans)} tài liệu đính kèm"),
+        "engine": "gemini" if "gemini" in engines else "cache" if engines == {"cache"} else "offline_heuristic",
+        "cache_hit": engines == {"cache"},
+        "page_count": sum(int(p.get("page_count") or 0) for p in plans),
+        "detected_deadline_date": dl_date,
+        "detected_deadline_time": dl_time or ("23:59" if dl_date else None),
+        "suggested_priority": max_prio,
+        "suggested_total_min": total_min,
+        "subtasks": combined_subtasks,
+        "plans": [
+            {
+                "filename": p.get("filename"),
+                "doc_title": p.get("doc_title"),
+                "suggested_total_min": p.get("suggested_total_min"),
+            }
+            for p in plans
+        ],
+        "attachments_meta": attachments_meta,
+    }

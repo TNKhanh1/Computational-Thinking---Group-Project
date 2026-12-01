@@ -55,7 +55,11 @@ from smartschedule.nlp.chat_brain import (
     verify_deepseek_api_key,
     verify_gemini_api_key,
 )
-from smartschedule.nlp.doc_attachment_parser import decompose_attachment_to_tasks
+from smartschedule.nlp.doc_attachment_parser import (
+    build_task_attachment_meta,
+    decompose_attachment_to_tasks,
+    decompose_attachments_batch,
+)
 from smartschedule.nlp.llm_rate_guard import get_rate_guard
 from smartschedule.nlp.parser_controller import WEEKDAYS, parse_natural_language_task
 from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
@@ -871,13 +875,26 @@ def api_chat_status():
 
 @app.post("/api/attachments/decompose")
 def api_attachments_decompose(payload: Dict[str, Any] = Body(...)):
-    """Read & decompose `.pdf`, `.md`, or `.txt` attachment into editable subtasks (`$0` / 1-call Gemini)."""
+    """Read & decompose 1 or many `.pdf`, `.md`, or `.txt` attachments into editable subtasks (`$0` / 1-call Gemini)."""
+    prompt_hint = str(payload.get("prompt_hint") or "")
+    key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    raw_batch = payload.get("attachments")
+    if isinstance(raw_batch, list) and raw_batch:
+        try:
+            return decompose_attachments_batch(
+                raw_batch,
+                prompt_hint=prompt_hint,
+                api_key_override=key_ov,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     filename = str(payload.get("filename") or "attachment.txt")
     content = payload.get("content")
     if content is None:
         raise HTTPException(status_code=400, detail="Missing attachment content.")
-    prompt_hint = str(payload.get("prompt_hint") or "")
-    key_ov = str(payload.get("gemini_api_key") or "").strip() or None
     try:
         return decompose_attachment_to_tasks(
             filename,
@@ -961,6 +978,25 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
         dur = max(15, min(240, round_up_to_15(int(st.get("estimated_min") or 60))))
         load = max(1, min(3, int(st.get("cognitive_load") or 2)))
         deps = [created_ids[-1]] if (created_ids and st.get("depends_on_prev")) else []
+        src_att = st.get("source_attachment")
+        if isinstance(src_att, dict) and (src_att.get("filename") or src_att.get("name")):
+            task_atts = [build_task_attachment_meta(src_att, step_title=st.get("title"), step_index=idx + 1, total_steps=len(raw_subtasks), estimated_min=dur)]
+        elif payload.get("filename") or doc_title:
+            task_atts = [
+                build_task_attachment_meta(
+                    {
+                        "filename": str(payload.get("filename") or f"{doc_title or 'attachment'}.txt"),
+                        "doc_title": doc_title or None,
+                        "subtasks": raw_subtasks,
+                    },
+                    step_title=st.get("title"),
+                    step_index=idx + 1,
+                    total_steps=len(raw_subtasks),
+                    estimated_min=dur,
+                )
+            ]
+        else:
+            task_atts = []
 
         tasks_list.append(
             {
@@ -976,6 +1012,7 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
                 "is_splittable": dur >= 90,
                 "depends_on": deps,
                 "buffer_mode": str(comm_dict.get("buffer_mode") or "COGNITIVE_LOAD"),
+                "attachments": task_atts,
             }
         )
         created_ids.append(tid)

@@ -16,11 +16,15 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from smartschedule.api.chat.lifecycle_intents import (
     P10_RULE,
+    P14A_RULE,
     ChatTurnContext,
     append_completion_log,
+    digest_all_attachments,
+    expand_or_attach_tasks_from_digests,
     find_dependency_cycle,
     handle_adapt_next_week,
 )
+from smartschedule.nlp.doc_attachment_parser import parse_document_constraint_digest
 from smartschedule.api.chat.scope_guard import OUT_OF_SCOPE_CHIPS, OUT_OF_SCOPE_REPLY_VI, reply_is_out_of_scope
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.estimate_buffer import alphas_for_estimate_habit
@@ -2160,6 +2164,8 @@ def _execute_brain_plan_inner(
             redirected_task_ids: set[str] = set()
 
             base_ts = int(time.time() * 1000) % 100000
+            start_work_idx = len(work_tasks)
+            newly_added_tasks: List[Dict[str, Any]] = []
             for idx_s, spec in enumerate(specs):
                 title = str(spec.title or "").strip()
                 if not title:
@@ -2438,6 +2444,7 @@ def _execute_brain_plan_inner(
                         enriched["depends_on"] = []
 
                 work_tasks.append(enriched)
+                newly_added_tasks.append(enriched)
                 created_ids.append(new_tid)
                 affected_items.append({"kind": "task", "id": new_tid, "title": str(enriched.get("title") or title)})
                 mutated_tid = new_tid
@@ -2447,6 +2454,42 @@ def _execute_brain_plan_inner(
                     "trace_hash": enriched.get("trace_hash"),
                     "keyword_hashes": enriched.get("keyword_hashes"),
                 }
+
+            # Attach parsed PDF/MD/TXT metadata & expand 1 umbrella task into N tasks for N attachments
+            raw_payload_atts = payload.get("attachments") if isinstance(payload, dict) else None
+            if newly_added_tasks and raw_payload_atts:
+                all_digests_exec = digest_all_attachments(raw_payload_atts, parse_document_constraint_digest)
+                if all_digests_exec:
+                    umb_name = str(newly_added_tasks[0].get("title") or "")
+                    linked_tasks, expanded_multi = expand_or_attach_tasks_from_digests(
+                        newly_added_tasks,
+                        all_digests_exec,
+                        umbrella_title=umb_name,
+                    )
+                    if linked_tasks:
+                        work_tasks[start_work_idx : start_work_idx + len(newly_added_tasks)] = linked_tasks
+                        old_set = {str(t.get("task_id") or "") for t in newly_added_tasks}
+                        created_ids = [c for c in created_ids if c not in old_set] + [
+                            str(t.get("task_id") or "") for t in linked_tasks
+                        ]
+                        affected_items = [it for it in affected_items if it.get("id") not in old_set] + [
+                            {"kind": "task", "id": str(t.get("task_id") or ""), "title": str(t.get("title") or "")}
+                            for t in linked_tasks
+                        ]
+                        last_lt = linked_tasks[-1]
+                        mutated_tid = str(last_lt.get("task_id") or mutated_tid)
+                        traced_task = {
+                            "task_id": mutated_tid,
+                            "title": last_lt.get("title"),
+                            "trace_hash": last_lt.get("trace_hash"),
+                            "keyword_hashes": last_lt.get("keyword_hashes"),
+                        }
+                        if P14A_RULE not in pattern_rules:
+                            pattern_rules.append(P14A_RULE)
+                        if expanded_multi:
+                            notes_vi.append(
+                                f"Tự động phân rã {len(all_digests_exec)} tệp đính kèm thành {len(linked_tasks)} công việc có gắn tệp."
+                            )
             if not created_ids:
                 if redirected_avoid_update:
                     continue
