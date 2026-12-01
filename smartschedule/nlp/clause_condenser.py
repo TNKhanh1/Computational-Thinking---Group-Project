@@ -38,7 +38,12 @@ _WEEKDAY_VI_MAP: Dict[str, str] = {
 }
 
 _DAY_CHIP_PATTERNS: Tuple[Tuple[str, str], ...] = (
-    (r"\b(?:thu\s*(?:2|hai)|t2|monday|mon)\b", "Monday"),
+    (
+        r"\b(?:thu\s*(?:2|hai)|t2|monday)\b|"
+        r"(?<!\bde\s)(?<!\bhoc\s)(?<!\blam\s)(?<!\bon\s)(?<!\bthi\s)(?<!\bbai\s)(?<!\btap\s)(?<!\bcua\s)(?<!\bcac\s)"
+        r"\bmon\b(?!\s+(?:hoc|phan|nay|do|kia|lap|toan|ly|hoa|van|anh|tin|triet|giai|xac|csdl|he|ktmt|ctdl|co|nhap)\b)",
+        "Monday",
+    ),
     (r"\b(?:thu\s*(?:3|ba)|t3|tuesday|tue)\b", "Tuesday"),
     (r"\b(?:thu\s*(?:4|tu)|t4|wednesday|wed)\b", "Wednesday"),
     (r"\b(?:thu\s*(?:5|nam)|t5|thursday)\b|\bthu\b(?!\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)\b)", "Thursday"),
@@ -206,6 +211,154 @@ def _extract_recurring_days(norm_text: str) -> Optional[Any]:
     return found[0] if len(found) == 1 else found
 
 
+def _parse_dur_tokens(
+    half_hours: Optional[str],
+    comp_hours: Optional[str],
+    comp_mins: Optional[str],
+    num_raw: Optional[str],
+    unit_raw: Optional[str],
+) -> Optional[int]:
+    if half_hours is not None:
+        mins = int(half_hours) * 60 + 30
+        return mins if mins >= 15 else None
+    if comp_hours is not None:
+        mins = int(comp_hours) * 60 + int(comp_mins or 0)
+        return mins if mins >= 15 else None
+    if num_raw is not None and unit_raw is not None:
+        val = float(str(num_raw).replace(",", "."))
+        unit = unit_raw.lower()
+        mins = int(round(val * 60.0)) if unit.startswith(("t", "g", "h")) else int(round(val))
+        return mins if mins >= 10 else None
+    return None
+
+
+def _strip_clock_spans_for_duration(norm_text: str) -> str:
+    cleaned = re.sub(
+        r"\b(?:tu\s+)?\d{1,2}\s*(?:h|gio|:)\s*\d{0,2}\s*(?:-|–|—|den|toi|to)\s*\d{1,2}\s*(?:h|gio|:)\s*\d{0,2}\b",
+        " ",
+        norm_text,
+    )
+    cleaned = re.sub(
+        r"\b(?:truoc|before|by|at|luc|han|deadline|vao)\s+\d{1,2}\s*(?:h|gio|:)\s*(?:\d{1,2}|ruoi)?\s*(?:sang|trua|chieu|toi|dem)?\b",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"\b\d{1,2}:\d{2}\s*(?:am|pm)?\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d{1,2}\s*(?:am|pm)\b", " ", cleaned)
+    cleaned = re.sub(r"\b(?:1[3-9]|2[0-3])\s*(?:h|gio)\s*(?:\d{1,2}|ruoi)?\b", " ", cleaned)
+    cleaned = re.sub(
+        r"\b(sang|trua|chieu|toi|dem)\s+(?:nay|mai|mot|kia|t[2-7]|cn|thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|chu\s*nhat)?\s*\d{1,2}\s*(?:h|gio)\s*(?:\d{1,2}|ruoi)?\b",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"\b\d{1,2}\s*(?:h|gio)\s*(?:\d{1,2}|ruoi)?\s*(?:sang|trua|chieu|toi|dem)\b", " ", cleaned)
+    return cleaned
+
+
+_ITEM_NOUN_EXPR = (
+    r"(?:bai(?:\s*(?:test|thi|kiem\s*tra|tap|lab|thuc\s*hanh|on))?|"
+    r"de(?:\s*(?:thi|kiem\s*tra|test|on|luyen))?|to\s*de|"
+    r"practice\s*(?:tests?|exams?)|mock\s*(?:tests?|exams?)|"
+    r"tests?|exams?|quizzes?|papers?|files?|pdfs?|tep(?:\s*dinh\s*kem|\s*tai\s*lieu)?|phan|tasks?|items?|ones?)"
+)
+_DUR_UNIT_EXPR = r"(?:tieng|gio|h|hours?|hrs?|phut|p|m|mins?|minutes?)"
+_DUR_VALUE_EXPR = (
+    rf"(?:(\d+)\s*(?:tieng|gio|h)\s*ruoi|"
+    rf"(\d+)\s*(?:tieng|gio|h)\s*(\d{{1,2}})\s*(?:phut|p|m|mins?)?|"
+    rf"(\d+(?:[.,]\d+)?)\s*({_DUR_UNIT_EXPR}))"
+)
+_PREFIX_PER_ITEM_RE = re.compile(
+    rf"\b(?:moi|tung|each|every|per)\s+(?:mot\s+)?{_ITEM_NOUN_EXPR}\b[^.;\n]{{0,45}}?\b{_DUR_VALUE_EXPR}\b",
+    re.IGNORECASE,
+)
+_SUFFIX_PER_ITEM_RE = re.compile(
+    rf"\b{_DUR_VALUE_EXPR}\s*(?:each\b|(?:per|/|for\s+each|moi|cho\s+moi|1|mot)\s+{_ITEM_NOUN_EXPR}\b)",
+    re.IGNORECASE,
+)
+_EXPLICIT_ITEM_COUNT_RE = re.compile(
+    r"\b(\d{1,2})\s+(?:"
+    r"bai\s*(?:test|thi|kiem\s*tra|tap|lab|thuc\s*hanh|on)|"
+    r"de(?:\s*(?:thi|kiem\s*tra|test|luyen|on))?|to\s*de|"
+    r"practice\s*(?:tests?|exams?)|mock\s*(?:tests?|exams?)|"
+    r"tests?|exams?|quizzes|papers?|files?|pdfs?|"
+    r"tep(?:\s*dinh\s*kem|\s*tai\s*lieu)?|problem\s*sets?)\b",
+    re.IGNORECASE,
+)
+_WEEKLY_HABIT_FREQ_RE = re.compile(
+    r"\b(?:\d+\s*(?:buoi|lan)\s*(?:/|trong|moi|mot)?\s*tuan|(?:moi|hang)\s+(?:ngay|tuan|sang|chieu|toi))\b",
+    re.IGNORECASE,
+)
+_EXACT_DUR_CUE_RE = re.compile(
+    rf"\b(?:keo\s*dai\s*dung|dung\s+\d+|chinh\s*xac\s+\d+|tron\s+\d+|exact(?:ly)?\s+\d+|strictly\s+\d+)\b[^.;\n]{{0,24}}?\b{_DUR_UNIT_EXPR}\b",
+    re.IGNORECASE,
+)
+_TIMED_PRACTICE_RE = re.compile(
+    r"\b(?:luyen\s*de|giai\s*de|lam\s*de|thi\s*thu|bai\s*test|de\s*thi|"
+    r"mock\s*(?:test|exam)|practice\s*(?:test|exam)|timed\s*(?:test|exam))\b",
+    re.IGNORECASE,
+)
+
+
+def extract_quantified_duration_spec(raw_text: str, attachment_count: int = 0) -> Dict[str, Any]:
+    """
+    Distill per-item vs total durations, item count, exact-duration locks ('đúng 75 phút'),
+    and timed practice exam cues from accented or unaccented prompts.
+    """
+    norm = _strip_accents(str(raw_text or "")).lower()
+    cleaned = _strip_clock_spans_for_duration(norm)
+
+    base_dur, base_inf = _extract_flexible_duration_min(norm)
+    is_exact = bool(_EXACT_DUR_CUE_RE.search(cleaned))
+    is_timed_practice = bool(_TIMED_PRACTICE_RE.search(norm))
+
+    explicit_count: Optional[int] = None
+    m_cnt = _EXPLICIT_ITEM_COUNT_RE.search(cleaned)
+    if m_cnt:
+        cnt_val = int(m_cnt.group(1))
+        if 2 <= cnt_val <= 20:
+            explicit_count = cnt_val
+
+    has_habit_freq = bool(_WEEKLY_HABIT_FREQ_RE.search(cleaned))
+    per_item_min: Optional[int] = None
+    m_pre = _PREFIX_PER_ITEM_RE.search(cleaned)
+    if m_pre:
+        per_item_min = _parse_dur_tokens(m_pre.group(1), m_pre.group(2), m_pre.group(3), m_pre.group(4), m_pre.group(5))
+    if per_item_min is None:
+        m_suf = _SUFFIX_PER_ITEM_RE.search(cleaned)
+        if m_suf:
+            per_item_min = _parse_dur_tokens(m_suf.group(1), m_suf.group(2), m_suf.group(3), m_suf.group(4), m_suf.group(5))
+
+    # Avoid misclassifying recurring habits ("3 buổi/tuần, mỗi buổi 45p") unless test/file items exist
+    is_per_item = bool(
+        per_item_min is not None
+        and (not has_habit_freq or explicit_count is not None or int(attachment_count or 0) >= 1 or is_timed_practice)
+    )
+    if not is_per_item:
+        per_item_min = None
+
+    effective_count = int(attachment_count) if int(attachment_count or 0) >= 2 else (explicit_count or 1)
+    effective_dur = per_item_min if is_per_item else base_dur
+    dur_inferred = False if is_per_item else base_inf
+
+    total_min: Optional[int] = None
+    if is_per_item and per_item_min is not None:
+        total_min = int(per_item_min) * max(1, effective_count)
+    elif base_dur is not None and not base_inf:
+        total_min = int(base_dur)
+
+    return {
+        "duration_min": int(effective_dur) if effective_dur is not None else None,
+        "dur_inferred": dur_inferred,
+        "is_per_item": is_per_item,
+        "per_item_duration_min": int(per_item_min) if per_item_min is not None else None,
+        "explicit_item_count": explicit_count,
+        "effective_item_count": effective_count,
+        "total_duration_min": total_min,
+        "is_exact_duration": is_exact,
+        "is_timed_practice_exam": is_timed_practice,
+    }
+
+
 def _extract_flexible_duration_min(norm_text: str) -> Tuple[Optional[int], bool]:
     """Extract explicit task duration including 'X tiếng rưỡi' and phrasing with 'tổng thời gian' / 'thời lượng'."""
     half_m = re.search(r"\b(\d+)\s*(?:tieng|gio|h)\s*ruoi\b", norm_text)
@@ -220,7 +373,7 @@ def _extract_flexible_duration_min(norm_text: str) -> Tuple[Optional[int], bool]
 
     m = re.search(
         r"\b(?:trong(?:\s+vong|\s+khoang)?\s+)?"
-        r"(?:tong\s+)?(?:thoi\s*gian(?:\s+la)?\s+|thoi\s*luong\s+|khoang\s+|tam\s+|mat\s+|keo\s*dai\s+)"
+        r"(?:tong\s+)?(?:thoi\s*gian(?:\s+la)?\s+|thoi\s*luong\s+|khoang\s+|tam\s+|mat\s+|keo\s*dai(?:\s+dung)?\s+)"
         r"(\d+(?:[.,]\d+)?)\s*(tieng|gio|h|hours?|hrs?|phut|p|m|mins?|minutes?)\b",
         norm_text,
     )
@@ -234,27 +387,37 @@ def _extract_flexible_duration_min(norm_text: str) -> Tuple[Optional[int], bool]
 
 
 def _is_temporal_or_constraint_clause(clause_norm: str) -> bool:
-    """Identify secondary comma-clauses describing time windows, duration bounds, or pacing constraints."""
+    """Identify secondary comma/sentence-clauses describing time windows, per-item durations, or deadlines."""
     c = clause_norm.strip(" ,;:-.")
     if not c:
         return True
     has_day_or_clock = bool(
         re.search(
-            r"\b(?:\d{1,2}\s*(?::|h|gio)|thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|hom\s*nay|ngay\s*mai|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+            r"\b(?:\d{1,2}\s*(?::|h|gio)|thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|"
+            r"hom\s*nay|ngay\s*mai|ngay\s*kia|ngay\s*mot|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
             c,
         )
     )
-    if re.match(r"^(?:tu|from|toi|den|truoc|to|until|deadline|han\s*chot|han\s*nop|vao|luc)\b", c) and (
-        has_day_or_clock or re.search(r"\b(?:sang|trua|chieu|toi|dem)\b", c)
+    if re.match(
+        r"^(?:tu|from|toi|den|truoc|to|until|deadline|han\s*(?:chot|nop|cuoi|la)?|het\s*han|vao|luc|"
+        r"lam\s*xong(?:\s*het)?|hoan\s*thanh(?:\s*het|\s*xong)?|xong\s*het|nop\s*bai|"
+        r"due(?:\s*(?:by|on|is))?|finish(?:\s*all)?(?:\s*by)?)\b",
+        c,
+    ) and (has_day_or_clock or re.search(r"\b(?:sang|trua|chieu|toi|dem)\b", c)):
+        return True
+    if re.search(
+        rf"\b(?:moi|tung|each|every|per)\b.*\b\d+(?:[.,]\d+)?\s*{_DUR_UNIT_EXPR}\b"
+        rf"|\b\d+(?:[.,]\d+)?\s*{_DUR_UNIT_EXPR}\s*(?:each\b|per\b|/\s*\w+|moi\b)",
+        c,
     ):
         return True
     if re.search(
-        r"\b(?:tong\s*thoi\s*gian|thoi\s*luong|thuc\s*hien\s+trong|hoan\s*thanh\s+trong|lam\s+trong|keo\s*dai(?:\s+trong)?|trong\s+khoang)\b",
+        r"\b(?:tong\s*thoi\s*gian|thoi\s*luong|thuc\s*hien\s+trong|hoan\s*thanh\s+trong|lam\s+trong|keo\s*dai(?:\s+(?:dung|trong))?|trong\s+khoang)\b",
         c,
-    ) and re.search(r"\b\d+(?:[.,]\d+)?\s*(?:tieng|gio|h|phut|p|m|mins?|hours?)\b", c):
+    ) and re.search(rf"\b\d+(?:[.,]\d+)?\s*{_DUR_UNIT_EXPR}\b", c):
         return True
     if re.match(
-        r"^(?:trong(?:\s+vong|\s+khoang)?\s+)?\d+(?:[.,]\d+)?\s*(?:tieng|gio|h|phut|p|m|mins?|hours?)(?:\s+(?:lien\s*tuc|lien\s*mach))?$",
+        rf"^(?:trong(?:\s+vong|\s+khoang)?\s+)?\d+(?:[.,]\d+)?\s*{_DUR_UNIT_EXPR}(?:\s+(?:lien\s*tuc|lien\s*mach))?$",
         c,
     ):
         return True
@@ -274,7 +437,7 @@ def _clean_conversational_title(raw_text: str) -> str:
     if not first_line:
         return ""
 
-    raw_clauses = [c.strip() for c in re.split(r"[,;]+", first_line) if c.strip()]
+    raw_clauses = [c.strip() for c in re.split(r"(?:[,;]+|(?<!\d)[.!?]+(?=\s|$))", first_line) if c.strip()]
     kept_clauses: List[str] = []
     for cl in raw_clauses:
         cl_norm = _strip_accents(cl).lower().strip()
@@ -286,7 +449,9 @@ def _clean_conversational_title(raw_text: str) -> str:
 
     clause_patterns = (
         r"(?:,\s*)?\b(?:từ|tu|from)\s+(?:(?!(?:tới|đến|trước|\bto\b|\buntil\b))[^;\n]){1,55}?\b(?:tới|toi|đến|den|trước|truoc|to|until)\s+[^,\n]+",
-        r"(?:,\s*)?\b(?:cần\s*|can\s*|phải\s*|phai\s*)?(?:thực\s*hiện|thuc\s*hien|làm|lam|hoàn\s*thành|hoan\s*thanh|học|hoc|kéo\s*dài|keo\s*dai)?\s*(?:trong(?:\s*vòng|\s*khoảng|\s*tổng\s*thời\s*gian|\s*thời\s*gian)?|tổng\s*thời\s*gian|tong\s*thoi\s*gian|thời\s*gian|thoi\s*gian|thời\s*lượng|thoi\s*luong|khoảng|khoang|mất|mat|tầm|tam)\s+\d+(?:[.,]\d+)?\s*(?:tiếng|tieng|giờ|gio|h|phút|phut|p|m|mins?|hours?)(?:\s+(?:liên\s*tục|lien\s*tuc|liền\s*mạch|lien\s*mach|liền|lien|không\s*chia\s*nhỏ|khong\s*chia\s*nho))?\b",
+        r"(?:,\s*)?\b(?:mỗi|moi|từng|tung|each|every|per)\s+(?:một\s+|mot\s+)?(?:bài(?:\s*(?:test|thi|kiểm\s*tra|kiem\s*tra|tập|tap|lab))?|đề(?:\s*(?:thi|test))?|test|exam|quiz|paper|file|tệp|tep|phần|phan|task|item)[^,.;\n]{0,45}?\b\d+(?:[.,]\d+)?\s*(?:tiếng|tieng|giờ|gio|h|hours?|hrs?|phút|phut|p|m|mins?|minutes?)\b",
+        r"(?:,\s*)?\b(?:cần\s*|can\s*|phải\s*|phai\s*)?(?:thực\s*hiện|thuc\s*hien|làm|lam|hoàn\s*thành|hoan\s*thanh|học|hoc|kéo\s*dài|keo\s*dai)?\s*(?:trong(?:\s*vòng|\s*khoảng|\s*tổng\s*thời\s*gian|\s*thời\s*gian)?|tổng\s*thời\s*gian|tong\s*thoi\s*gian|thời\s*gian|thoi\s*gian|thời\s*lượng|thoi\s*luong|kéo\s*dài(?:\s*đúng)?|keo\s*dai(?:\s*dung)?|đúng|dung|khoảng|khoang|mất|mat|tầm|tam)\s+\d+(?:[.,]\d+)?\s*(?:tiếng|tieng|giờ|gio|h|phút|phut|p|m|mins?|hours?)(?:\s+(?:liên\s*tục|lien\s*tuc|liền\s*mạch|lien\s*mach|liền|lien|không\s*chia\s*nhỏ|khong\s*chia\s*nho))?\b",
+        r"(?:,\s*)?\b(?:(?:làm\s*xong|lam\s*xong|hoàn\s*thành|hoan\s*thanh)(?:\s*hết|\s*het)?\s+(?:hết\s*hạn|het\s*han|hạn|han|deadline)|hết\s*hạn(?:\s*là)?|het\s*han(?:\s*la)?|hạn(?:\s*chót|\s*nộp|\s*cuối|\s*là)?|han(?:\s*chot|\s*nop|\s*cuoi|\s*la)?|deadline(?:\s*is|\s*là)?|due(?:\s*(?:by|on|is))?)\s+(?:là\s+|la\s+)?[^,;.\n]+$",
         r"(?:,\s*)?\b(?:làm\s+|lam\s+)?(?:liên\s*tục|lien\s*tuc|liền\s*mạch|lien\s*mach|liền\s*1\s*mạch|lien\s*1\s*mach|không\s*thể\s*chia\s*nhỏ|khong\s*the\s*chia\s*nho|không\s*chia\s*nhỏ|khong\s*chia\s*nho)\b",
         r"(?:,\s*)?\b(?:từ\s+)?\d{1,2}\s*(?::|h|giờ|gio)\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:-|–|—|đến|den|tới|toi|to)\s*\d{1,2}\s*(?::|h|giờ|gio)\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\b",
         r"\b(?:hằng\s*ngày|hàng\s*ngày|mỗi\s*ngày|lặp\s*lại|cố\s*định|mỗi\s*tuần|hằng\s*tuần|daily|weekly)\b",
@@ -300,9 +465,12 @@ def _clean_conversational_title(raw_text: str) -> str:
     lead_patterns = (
         r"^(?:them|tao|len\s*lich|dat\s*lich|nhac\s*minh|sua|chinh|cap\s*nhat|doi|"
         r"add|create|schedule|remind)\s+",
+        r"^(?:(?:cho\s+)?(?:minh|toi|to|em|anh|chi)\s+)?(?:dang\s+)?(?:muon|can(?:\s+phai)?|dinh|du\s*dinh|tinh|nho\s+ban|giup\s+(?:minh|toi|em))\s+",
+        r"^(?:danh\s+thoi\s+gian(?:\s+de|\s+cho|\s+vao)?|sap\s+xep(?:\s+thoi\s+gian|\s+lich)?(?:\s+de|\s+cho)?|bo\s+tri(?:\s+thoi\s+gian)?(?:\s+de|\s+cho)?)\s+",
+        r"^(?:i\s+(?:want|need|would\s+like|plan)\s+to(?:\s+spend\s+time(?:\s+on)?)?|please\s+(?:schedule|add|plan)|help\s+me\s+(?:schedule|plan)|spend\s+time(?:\s+on)?)\s+",
         r"^(?:lich\s*(?:lap(?:\s*lai)?|co\s*dinh|hang\s*ngay)|cong\s*viec|task|viec)\s*[:\-]?\s*",
     )
-    for _ in range(3):
+    for _ in range(4):
         prev = cleaned
         for pat in lead_patterns:
             m = re.match(pat, _strip_accents(cleaned).lower())
@@ -312,13 +480,25 @@ def _clean_conversational_title(raw_text: str) -> str:
             break
 
     cleaned = re.sub(
+        r"(?:,\s*)?\b(?:từ|tu|trong|với|voi|theo|dựa\s*trên|dua\s*tren|gồm|gom)\s+(?:các\s+|cac\s+)?(?:\d+\s+)?(?:bài\s*(?:test|thi|kiểm\s*tra|kiem\s*tra|tập|tap|lab)|đề(?:\s*thi|\s*test)?|de(?:\s*thi|\s*test)?|tờ\s*đề|to\s*de|files?|tệp(?:\s*đính\s*kèm)?|tep(?:\s*dinh\s*kem)?|tài\s*liệu|tai\s*lieu)(?:\s+(?:này|nay|đính\s*kèm|dinh\s*kem|trên|tren|đó|do|sau))?\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"(?:,\s*)?\b(?:with|from|using|across)\s+(?:these\s+|the\s+)?(?:\d+\s+)?(?:attached\s+)?(?:practice\s+)?(?:tests?|exams?|quizzes?|files?|pdfs?|papers?|documents?|attachments?)(?:\s+attached)?\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
         r"(?:,\s*)?\b(?:cần\s*hoàn\s*thành|can\s*hoan\s*thanh|hoàn\s*thành|hoan\s*thanh|cần\s*thực\s*hiện|can\s*thuc\s*hien|thực\s*hiện|thuc\s*hien|cần\s*làm|can\s*lam|trong\s+tổng\s+thời\s+gian|tong\s+thoi\s+gian|liên\s*tục|lien\s*tuc|trong|từ|tu|tới|toi|đến|den)\s*$",
         "",
         cleaned,
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(
-        r"\b((?:làm|lam)\s+(?:bài|bai)\s+(?:tập|tap)|(?:bài|bai)\s+(?:tập|tap)|(?:ôn|on)\s+(?:thi|tập|tap)|(?:đồ|do)\s+(?:án|an)|(?:báo|bao)\s+(?:cáo|cao)|(?:thực|thuc)\s+(?:hành|hanh)|học|hoc|lab)\s+(?:môn\s+học|mon\s+hoc|môn|mon|học\s+phần|hoc\s+phan|bộ\s+môn|bo\s+mon)\s+(?=\S)",
+        r"\b((?:làm|lam)\s+(?:bài|bai)\s+(?:tập|tap)|(?:bài|bai)\s+(?:tập|tap)|(?:luyện|luyen|giải|giai|làm|lam)\s+(?:đề|de)|(?:ôn|on)\s+(?:thi|tập|tap)|(?:đồ|do)\s+(?:án|an)|(?:báo|bao)\s+(?:cáo|cao)|(?:thực|thuc)\s+(?:hành|hanh)|học|hoc|lab)\s+(?:môn\s+học|mon\s+hoc|môn|mon|học\s+phần|hoc\s+phan|bộ\s+môn|bo\s+mon)\s+(?=\S)",
         r"\1 ",
         cleaned,
         flags=re.IGNORECASE,

@@ -304,3 +304,151 @@ def test_five_pdf_upload_context_window_and_difficulty_sorting():
     assert len(b4["proposal_bundle"]["candidate_tasks"]) == 5
     desc_order = [ld for _, ld, _ in _chronological_task_loads(b4["proposal_bundle"]["options"][0])]
     assert desc_order == sorted(desc_order, reverse=True), f"Expected descending difficulty order, got {desc_order}"
+
+
+def test_five_practice_tests_per_item_exact_75m_vi_no_false_conflict():
+    ws_id = "test_5_tests_per_item_vi"
+    client.delete(f"/api/state?workspace_id={ws_id}")
+    profile = _sample_profile()
+
+    # Exact shape that previously exploded to "14 phần việc · 1185 phút" and triggered false conflict
+    five_tests = [
+        {
+            "filename": "Test_1_Easy.pdf",
+            "content": _make_digital_pdf_b64([
+                "Question 1 (35 points): Basic pointer arithmetic",
+                "Question 2 (35 points): Bitwise flags and masks",
+                "Question 3 (30 points): Memory layout sections",
+            ]),
+        },
+        {
+            "filename": "Test_2_Easy_Medium.pdf",
+            "content": _make_digital_pdf_b64([
+                "Question 1 (30 points): Stack frame trace",
+                "Question 2 (35 points): Struct alignment and padding",
+                "Question 3 (35 points): Implement linked list helpers",
+            ]),
+        },
+        {
+            "filename": "Test_3_Medium.pdf",
+            "content": _make_digital_pdf_b64([
+                "Question 1 (40 points): Direct-mapped cache hit rate",
+                "Question 2 (30 points): Fork and waitpid output",
+                "Question 3 (30 points): Unix pipe redirection",
+            ]),
+        },
+        {
+            "filename": "Test_4_Medium_Hard.pdf",
+            "content": _make_digital_pdf_b64([
+                "Question 1 (50 points): Implement allocator coalescing",
+                "Question 2 (50 points): Virtual memory page table walk",
+            ]),
+        },
+        {
+            "filename": "Test_5_Hard_Edge_Case.pdf",
+            "content": _make_digital_pdf_b64([
+                "Question 1 (35 points): Deadlock hazard in semaphore graph",
+                "Question 2 (35 points): Signal handler race condition",
+                "Question 3 (30 points): Kernel shell zombie reaping edge case",
+            ]),
+        },
+    ]
+
+    r = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": (
+                "Mình muốn dành thời gian luyện đề môn lập trình hệ thống từ 5 bài test này, "
+                "mỗi đề kéo dài đúng 75 phút. Làm xong hết hạn là ngày mai."
+            ),
+            "commitments": profile,
+            "tasks": [],
+            "pinned_blocks": [],
+            "attachments": five_tests,
+            "workspace_id": ws_id,
+            "auto_save": True,
+            "propose_options": "SMART",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("conflict") is None, f"Unexpected conflict: {body.get('conflict')} -> {body.get('reply_vi')}"
+    assert body["status"] == "PROPOSED_OPTIONS"
+    assert body["intent"] in ("ADD_TASK", "ADD_TASKS", "PROPOSE_SCHEDULE")
+
+    bundle = body["proposal_bundle"]
+    cand_tasks = bundle["candidate_tasks"]
+    assert len(cand_tasks) == 5
+    for idx, t in enumerate(cand_tasks):
+        title_lower = str(t.get("title") or "").lower()
+        assert "mình muốn" not in title_lower
+        assert "dành thời gian" not in title_lower
+        assert "5 bài test này" not in title_lower
+        assert t["duration_min"] == 75
+        assert t["buffer_mode"] == "NONE"
+        assert t["is_splittable"] is False
+        assert t["deadline_day"] == "Tuesday"
+        atts = t.get("attachments") or []
+        assert len(atts) == 1
+        assert atts[0]["filename"] == five_tests[idx]["filename"]
+        assert atts[0]["estimated_min"] == 75
+
+    loads = {t["cognitive_load"] for t in cand_tasks}
+    assert loads == {1, 2, 3}, f"Expected graded loads {{1, 2, 3}} across Easy..Edge Case, got {loads}"
+
+    opt0_blocks = bundle["options"][0]["schedule"]["blocks"]
+    placed_slots_total = sum(int(b["end_slot"]) - int(b["start_slot"]) for b in opt0_blocks)
+    assert placed_slots_total == 5 * 5, f"Expected exact 25 slots (375m, no buffer inflation), got {placed_slots_total}"
+
+
+def test_english_per_test_prompt_with_and_without_attachments():
+    profile = _sample_profile()
+
+    # 1. Without attachments: "5 tests, each test needs 75 minutes before Friday" -> 5 tasks x 75m
+    r_no_att = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Computer Systems Programming revision with 5 tests, each test needs 75 minutes before Friday",
+            "commitments": profile,
+            "tasks": [],
+            "pinned_blocks": [],
+            "auto_save": False,
+        },
+    )
+    assert r_no_att.status_code == 200
+    b_no = r_no_att.json()
+    assert b_no["status"] == "APPLIED"
+    assert len(b_no["updated_tasks"]) == 5
+    for t in b_no["updated_tasks"]:
+        assert t["duration_min"] == 75
+        assert t["is_splittable"] is False
+        assert t["deadline_day"] == "Friday"
+
+    # 2. Genuine multi-file underestimate (tiny total duration on 2 large project specs without per-item cues)
+    two_projects = [
+        {
+            "filename": "Project_Part_A.md",
+            "content": "# Project Part A\n## Module 1: Build Parser (2 hours)\n## Module 2: Build Evaluator (2 hours)\n",
+        },
+        {
+            "filename": "Project_Part_B.md",
+            "content": "# Project Part B\n## Module 3: Build Benchmarks (2 hours)\n## Module 4: Write Report (1 hour)\n",
+        },
+    ]
+    r_conf = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Làm xong toàn bộ đồ án lớn này trong 20 phút trước Thứ 6",
+            "commitments": profile,
+            "tasks": [],
+            "pinned_blocks": [],
+            "attachments": two_projects,
+            "auto_save": False,
+        },
+    )
+    assert r_conf.status_code == 200
+    b_conf = r_conf.json()
+    assert b_conf["status"] == "NEEDS_CLARIFICATION"
+    assert b_conf.get("conflict") == "USER_VS_DOC_UNDERESTIMATE"
+    assert "2 tệp đính kèm" in b_conf["reply_vi"]
+    assert "Project_Part_A.md" not in b_conf["reply_vi"]

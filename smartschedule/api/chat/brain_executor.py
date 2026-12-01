@@ -21,6 +21,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     append_completion_log,
     digest_all_attachments,
     expand_or_attach_tasks_from_digests,
+    expand_quantified_tasks_without_attachments,
     find_dependency_cycle,
     handle_adapt_next_week,
 )
@@ -51,12 +52,14 @@ from smartschedule.core.utils import (
 from smartschedule.nlp.chat_brain import ChatBrainPlan
 from smartschedule.nlp.clause_condenser import (
     _WEEKDAY_VI_MAP,
+    _clean_conversational_title,
     _date_iso_for_weekday,
     _extract_flexible_duration_min,
     _extract_recurring_days,
     _extract_time_range,
     _parse_clock_token,
     _resolve_day_token,
+    extract_quantified_duration_spec,
 )
 from smartschedule.nlp.free_context_engine import extract_avoid_windows
 from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
@@ -85,7 +88,15 @@ _NEGATION_HINT_RE = re.compile(
 )
 _DAY_ORDER = {wd: idx for idx, wd in enumerate(WEEKDAYS)} | {f"Next {wd}": 7 + idx for idx, wd in enumerate(WEEKDAYS)}
 _VI_WEEKDAY_PATTERNS = (
-    ("Monday", re.compile(r"\b(?:thu\s*(?:2|hai)|t2|monday|mon)\b", re.IGNORECASE)),
+    (
+        "Monday",
+        re.compile(
+            r"\b(?:thu\s*(?:2|hai)|t2|monday)\b|"
+            r"(?<!\bde\s)(?<!\bhoc\s)(?<!\blam\s)(?<!\bon\s)(?<!\bthi\s)(?<!\bbai\s)(?<!\btap\s)(?<!\bcua\s)(?<!\bcac\s)"
+            r"\bmon\b(?!\s+(?:hoc|phan|nay|do|kia|lap|toan|ly|hoa|van|anh|tin|triet|giai|xac|csdl|he|ktmt|ctdl|co|nhap)\b)",
+            re.IGNORECASE,
+        ),
+    ),
     ("Tuesday", re.compile(r"\b(?:thu\s*(?:3|ba)|t3|tuesday|tue)\b", re.IGNORECASE)),
     ("Wednesday", re.compile(r"\b(?:thu\s*(?:4|tu)|t4|wednesday|wed)\b", re.IGNORECASE)),
     ("Thursday", re.compile(r"\b(?:thu\s*(?:5|nam)|t5|thursday)\b", re.IGNORECASE)),
@@ -2169,10 +2180,20 @@ def _execute_brain_plan_inner(
             base_ts = int(time.time() * 1000) % 100000
             start_work_idx = len(work_tasks)
             newly_added_tasks: List[Dict[str, Any]] = []
+            raw_payload_atts = payload.get("attachments") if isinstance(payload, dict) else None
+            q_dur_exec = extract_quantified_duration_spec(
+                raw_prompt or "",
+                attachment_count=len(raw_payload_atts or []),
+            )
             for idx_s, spec in enumerate(specs):
                 title = str(spec.title or "").strip()
                 if not title:
                     continue
+                if re.match(
+                    r"^(?:(?:cho\s+)?(?:minh|toi|em)\s+)?(?:muon\s+)?danh\s+thoi\s+gian\b|^i\s+(?:want|need)\s+to\s+spend\s+time\b",
+                    _strip_accents(title).lower(),
+                ):
+                    title = _clean_conversational_title(title) or title
 
                 if is_neg_day_prompt and neg_weekdays:
                     matched_habit_idx = next(
@@ -2359,7 +2380,10 @@ def _execute_brain_plan_inner(
                     buf_mode = "NONE"
                     is_split = False
                 else:
-                    dur_min = max(15, round_up_to_15(int(spec.duration_min or 60)))
+                    if q_dur_exec.get("is_per_item") and q_dur_exec.get("per_item_duration_min"):
+                        dur_min = max(15, round_up_to_15(int(q_dur_exec["per_item_duration_min"])))
+                    else:
+                        dur_min = max(15, round_up_to_15(int(spec.duration_min or 60)))
                     cog_val = max(1, min(3, int(spec.cognitive_load or 2)))
                     sa_time_norm = _normalize_hhmm(spec.start_after_time)
                     if avoid_wins:
@@ -2381,8 +2405,12 @@ def _execute_brain_plan_inner(
                         sa_iso = _date_iso_for_weekday(work_profile, sa_day_norm)
                         sa_t = sa_time_norm or "08:00"
                         start_after_iso = f"{sa_iso}T{sa_t}:00+07:00"
-                    buf_mode = "COGNITIVE_LOAD"
-                    is_split = bool(spec.is_splittable) if spec.is_splittable is not None else (dur_min > 180)
+                    buf_mode = "NONE" if q_dur_exec.get("is_exact_duration") else "COGNITIVE_LOAD"
+                    is_split = (
+                        False
+                        if (q_dur_exec.get("is_per_item") and dur_min <= 180)
+                        else (bool(spec.is_splittable) if spec.is_splittable is not None else (dur_min > 180))
+                    )
 
                 h4_resp = _check_h4_window_feasibility(
                     title=title,
@@ -2459,15 +2487,17 @@ def _execute_brain_plan_inner(
                 }
 
             # Attach parsed PDF/MD/TXT metadata & expand 1 umbrella task into N tasks for N attachments
-            raw_payload_atts = payload.get("attachments") if isinstance(payload, dict) else None
             if newly_added_tasks and raw_payload_atts:
                 all_digests_exec = digest_all_attachments(raw_payload_atts, parse_document_constraint_digest)
                 if all_digests_exec:
-                    umb_name = str(newly_added_tasks[0].get("title") or "")
+                    raw_umb_name = str(newly_added_tasks[0].get("title") or "")
+                    umb_name = _clean_conversational_title(raw_umb_name) or raw_umb_name
                     linked_tasks, expanded_multi = expand_or_attach_tasks_from_digests(
                         newly_added_tasks,
                         all_digests_exec,
                         umbrella_title=umb_name,
+                        per_item_duration_min=q_dur_exec.get("per_item_duration_min"),
+                        exact_duration=bool(q_dur_exec.get("is_exact_duration")),
                     )
                     if linked_tasks:
                         work_tasks[start_work_idx : start_work_idx + len(newly_added_tasks)] = linked_tasks
@@ -2493,6 +2523,37 @@ def _execute_brain_plan_inner(
                             notes_vi.append(
                                 f"Tự động phân rã {len(all_digests_exec)} tệp đính kèm thành {len(linked_tasks)} công việc có gắn tệp."
                             )
+            elif (
+                not raw_payload_atts
+                and q_dur_exec.get("is_per_item")
+                and q_dur_exec.get("per_item_duration_min")
+                and len(newly_added_tasks) == 1
+                and int(q_dur_exec.get("explicit_item_count") or 0) >= 2
+            ):
+                linked_no_att = expand_quantified_tasks_without_attachments(
+                    newly_added_tasks[0],
+                    int(q_dur_exec["explicit_item_count"]),
+                    int(q_dur_exec["per_item_duration_min"]),
+                    exact_duration=bool(q_dur_exec.get("is_exact_duration")),
+                    is_english=bool(re.search(r"\b(?:tests?|exams?|quizzes|minutes?|each)\b", norm_add_prompt)),
+                )
+                work_tasks[start_work_idx : start_work_idx + 1] = linked_no_att
+                old_set = {str(t.get("task_id") or "") for t in newly_added_tasks}
+                created_ids = [c for c in created_ids if c not in old_set] + [
+                    str(t.get("task_id") or "") for t in linked_no_att
+                ]
+                affected_items = [it for it in affected_items if it.get("id") not in old_set] + [
+                    {"kind": "task", "id": str(t.get("task_id") or ""), "title": str(t.get("title") or "")}
+                    for t in linked_no_att
+                ]
+                last_lt = linked_no_att[-1]
+                mutated_tid = str(last_lt.get("task_id") or mutated_tid)
+                traced_task = {
+                    "task_id": mutated_tid,
+                    "title": last_lt.get("title"),
+                    "trace_hash": last_lt.get("trace_hash"),
+                    "keyword_hashes": last_lt.get("keyword_hashes"),
+                }
             if not created_ids:
                 if redirected_avoid_update:
                     continue

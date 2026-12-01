@@ -125,8 +125,13 @@ def _strip_accents(text: str) -> str:
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
+_MON_DAY_EXPR = (
+    r"\bmonday\b|\bthu\s*(?:2|hai)\b|\bt2\b|"
+    r"(?<!\bde\s)(?<!\bhoc\s)(?<!\blam\s)(?<!\bon\s)(?<!\bthi\s)(?<!\bbai\s)(?<!\btap\s)(?<!\bcua\s)(?<!\bcac\s)"
+    r"\bmon\b(?!\s+(?:hoc|phan|nay|do|kia|lap|toan|ly|hoa|van|anh|tin|triet|giai|xac|csdl|he|ktmt|ctdl|co|nhap)\b)"
+)
 _WEEKDAY_PATTERNS: Tuple[Tuple[str, str], ...] = (
-    (r"\b(?:monday|mon|thu\s*(?:2|hai)|t2)\b", "Monday"),
+    (_MON_DAY_EXPR, "Monday"),
     (r"\b(?:tuesday|tue|tues|thu\s*(?:3|ba)|t3)\b", "Tuesday"),
     (r"\b(?:wednesday|wed|thu\s*(?:4|tu)|t4)\b", "Wednesday"),
     (r"\b(?:thursday|thurs|thu\s*(?:5|nam)|t5)\b|\bthu\b(?!\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)\b)", "Thursday"),
@@ -690,7 +695,7 @@ class OfflineNLParser:
         priority = 3
         cognitive_load = 2
 
-        if re.search(r"\b(?:on\s*thi|thi|exam|midterm|final|giua\s*ky|cuoi\s*ky|#exam)\b", norm_text):
+        if re.search(r"\b(?:on\s*thi|luyen\s*de|giai\s*de|thi|exam|midterm|final|giua\s*ky|cuoi\s*ky|#exam)\b", norm_text):
             category, priority, cognitive_load = "EXAM", 5, 3
         elif re.search(r"\b(?:quiz|kiem\s*tra|test|#quiz)\b", norm_text):
             category, priority, cognitive_load = "QUIZ", 4, 3

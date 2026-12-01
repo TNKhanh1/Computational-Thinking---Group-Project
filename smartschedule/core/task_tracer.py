@@ -381,7 +381,12 @@ def extract_hidden_criteria_updates(
         updates["buffer_multiplier"] = max(float(updates.get("buffer_multiplier", 1.20)), 1.35)
         if not any("đệm" in s for s in summary_vi):
             summary_vi.append("Tăng thời gian dự phòng chống trễ (+35%)")
-    elif re.search(r"\b(?:bo\s*buffer|tat\s*dem|khong\s*tru\s*hao|dung\s*gio\s*goc|no\s*buffer)\b", norm):
+    elif re.search(
+        r"\b(?:bo\s*buffer|tat\s*dem|khong\s*tru\s*hao|dung\s*gio\s*goc|no\s*buffer|"
+        r"keo\s*dai\s*dung\s+\d+|dung\s+\d+\s*(?:phut|p|tieng|gio|h|mins?|minutes?|hours?)|"
+        r"chinh\s*xac\s+\d+\s*(?:phut|p|mins?|minutes?)|exact(?:ly)?\s+\d+\s*(?:mins?|minutes?|hours?|hrs?))\b",
+        norm,
+    ):
         updates["buffer_mode"] = "NONE"
         updates["buffer_multiplier"] = 1.0
         summary_vi.append("Tắt thời gian trừ hao (dùng đúng thời lượng gốc)")

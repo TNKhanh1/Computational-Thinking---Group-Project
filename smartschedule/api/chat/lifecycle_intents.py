@@ -1195,6 +1195,8 @@ def expand_or_attach_tasks_from_digests(
     all_digests: List[Dict[str, Any]],
     *,
     umbrella_title: str = "",
+    per_item_duration_min: Optional[int] = None,
+    exact_duration: bool = False,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """
     Link parsed `TaskAttachment` metadata onto created tasks, and expand a single umbrella task
@@ -1206,40 +1208,74 @@ def expand_or_attach_tasks_from_digests(
 
     if len(all_digests) == 1:
         att_meta = dict(all_digests[0]["attachment_meta"])
+        if per_item_duration_min:
+            att_meta["estimated_min"] = max(15, round_up_to_15(int(per_item_duration_min)))
         out_one: List[Dict[str, Any]] = []
         for t in new_tasks:
             tc = dict(t)
+            if per_item_duration_min and len(new_tasks) == 1:
+                dur_one = max(15, round_up_to_15(int(per_item_duration_min)))
+                tc["duration_min"] = dur_one
+                if dur_one <= 180:
+                    tc["is_splittable"] = False
+                    tc["work_rhythm"] = "FLOW"
+                    tc["min_chunk_min"] = dur_one
+                    tc["max_chunk_min"] = max(180, dur_one)
+            if exact_duration:
+                tc["buffer_mode"] = "NONE"
+                tc["buffer_multiplier"] = 1.0
             if not tc.get("attachments"):
                 tc["attachments"] = [att_meta]
-            out_one.append(tc)
+            elif per_item_duration_min:
+                tc["attachments"] = [{**dict(a), "estimated_min": max(15, round_up_to_15(int(per_item_duration_min)))} for a in tc["attachments"]]
+            out_one.append(enrich_task_trace_metadata(tc))
         return out_one, False
 
     if len(new_tasks) == 1:
         base = dict(new_tasks[0])
         base_id = str(base.get("task_id") or "T_ATT")
-        umb = umbrella_title.strip() or str(base.get("title") or "").strip()
-        if umb.lower() in ("phan tich tep dinh kem", "phân tích tệp đính kèm"):
+        raw_umb = umbrella_title.strip() or str(base.get("title") or "").strip()
+        umb = _clean_conversational_title(raw_umb) or raw_umb
+        if fold(umb) in ("phan tich tep dinh kem", ""):
             umb = ""
         expanded: List[Dict[str, Any]] = []
         for idx, dg in enumerate(all_digests):
             t_new = dict(base)
             t_new["task_id"] = f"{base_id}_F{idx + 1}"
             t_new["title"] = _short_doc_label(dg, umb)
-            t_new["duration_min"] = max(30, min(180, round_up_to_15(int(dg.get("suggested_total_min") or 60))))
+            if per_item_duration_min:
+                dur_each = max(15, round_up_to_15(int(per_item_duration_min)))
+                t_new["duration_min"] = dur_each
+                is_split = dur_each > 180
+            else:
+                dur_each = max(30, min(180, round_up_to_15(int(dg.get("suggested_total_min") or 60))))
+                t_new["duration_min"] = dur_each
+                is_split = dur_each > 90
             t_new["cognitive_load"] = max(1, min(3, int(dg.get("suggested_load") or base.get("cognitive_load") or 2)))
             t_new["priority"] = max(int(base.get("priority") or 3), int(dg.get("suggested_priority") or 3))
-            t_new["is_splittable"] = bool(t_new["duration_min"] > 90)
-            t_new["min_chunk_min"] = 30 if t_new["is_splittable"] else t_new["duration_min"]
-            t_new["max_chunk_min"] = 90 if t_new["is_splittable"] else max(180, t_new["duration_min"])
-            t_new["attachments"] = [dict(dg["attachment_meta"])]
+            t_new["is_splittable"] = bool(is_split)
+            t_new["work_rhythm"] = None if is_split else "FLOW"
+            t_new["min_chunk_min"] = 30 if is_split else dur_each
+            t_new["max_chunk_min"] = 90 if is_split else max(180, dur_each)
+            if exact_duration:
+                t_new["buffer_mode"] = "NONE"
+                t_new["buffer_multiplier"] = 1.0
+            att_copy = dict(dg["attachment_meta"])
+            if per_item_duration_min:
+                att_copy["estimated_min"] = dur_each
+            t_new["attachments"] = [att_copy]
             expanded.append(enrich_task_trace_metadata(t_new))
         return expanded, True
 
     # Multiple tasks already created alongside multiple files: attach best matching digest per task
+    distinct_doc_loads = {int(dg.get("suggested_load") or 2) for dg in all_digests}
+    task_loads = {int(t.get("cognitive_load") or 2) for t in new_tasks}
+    should_sync_loads = len(distinct_doc_loads) >= 2 and len(task_loads) == 1
     out_many: List[Dict[str, Any]] = []
     used_indices: set[int] = set()
     for t_idx, t in enumerate(new_tasks):
         tc = dict(t)
+        matched_dg: Optional[Dict[str, Any]] = None
         if not tc.get("attachments"):
             title_norm = fold(str(tc.get("title") or ""))
             match_idx = None
@@ -1254,9 +1290,63 @@ def expand_or_attach_tasks_from_digests(
             if match_idx is None:
                 match_idx = t_idx if t_idx < len(all_digests) else 0
             used_indices.add(match_idx)
-            tc["attachments"] = [dict(all_digests[match_idx]["attachment_meta"])]
-        out_many.append(tc)
+            matched_dg = all_digests[match_idx]
+            att_copy = dict(matched_dg["attachment_meta"])
+            if per_item_duration_min:
+                att_copy["estimated_min"] = max(15, round_up_to_15(int(per_item_duration_min)))
+            tc["attachments"] = [att_copy]
+        if per_item_duration_min and len(new_tasks) == len(all_digests):
+            dur_each = max(15, round_up_to_15(int(per_item_duration_min)))
+            tc["duration_min"] = dur_each
+            if dur_each <= 180:
+                tc["is_splittable"] = False
+                tc["work_rhythm"] = "FLOW"
+                tc["min_chunk_min"] = dur_each
+                tc["max_chunk_min"] = max(180, dur_each)
+            tc["attachments"] = [
+                {**dict(a), "estimated_min": dur_each} if isinstance(a, dict) else a
+                for a in (tc.get("attachments") or [])
+            ]
+        if exact_duration:
+            tc["buffer_mode"] = "NONE"
+            tc["buffer_multiplier"] = 1.0
+        if should_sync_loads and matched_dg is not None:
+            tc["cognitive_load"] = max(1, min(3, int(matched_dg.get("suggested_load") or tc.get("cognitive_load") or 2)))
+        out_many.append(enrich_task_trace_metadata(tc))
     return out_many, False
+
+
+def expand_quantified_tasks_without_attachments(
+    base_task: Dict[str, Any],
+    item_count: int,
+    per_item_duration_min: int,
+    *,
+    exact_duration: bool = False,
+    is_english: bool = False,
+) -> List[Dict[str, Any]]:
+    """Expand a single quantified multi-test/item request ('5 tests, each 75m') when no files are attached."""
+    n = max(2, min(20, int(item_count or 1)))
+    dur_each = max(15, round_up_to_15(int(per_item_duration_min)))
+    base_id = str(base_task.get("task_id") or "T_MULTI")
+    raw_umb = str(base_task.get("title") or "").strip()
+    umb = _clean_conversational_title(raw_umb) or raw_umb or ("Practice Test" if is_english else "Luyện đề")
+    unit_word = "Test" if is_english else "Đề"
+    is_split = dur_each > 180
+    expanded: List[Dict[str, Any]] = []
+    for idx in range(n):
+        t_new = dict(base_task)
+        t_new["task_id"] = f"{base_id}_I{idx + 1}"
+        t_new["title"] = f"{umb} · {unit_word} {idx + 1}"[:110]
+        t_new["duration_min"] = dur_each
+        t_new["is_splittable"] = bool(is_split)
+        t_new["work_rhythm"] = None if is_split else "FLOW"
+        t_new["min_chunk_min"] = 45 if is_split else dur_each
+        t_new["max_chunk_min"] = 90 if is_split else max(180, dur_each)
+        if exact_duration:
+            t_new["buffer_mode"] = "NONE"
+            t_new["buffer_multiplier"] = 1.0
+        expanded.append(enrich_task_trace_metadata(t_new))
+    return expanded
 
 
 def is_doc_underestimate(user_min: Optional[int], digest: Dict[str, Any]) -> bool:
@@ -1275,6 +1365,8 @@ def detect_doc_choice(norm_prompt: str) -> Optional[str]:
 def doc_conflict_response(ctx: ChatTurnContext, draft: Dict[str, Any], digest: Dict[str, Any], user_min: int) -> Dict[str, Any]:
     total = int(digest["suggested_total_min"])
     n_ms = len(digest.get("milestones") or [])
+    filenames = list(digest.get("filenames") or [])
+    doc_label = f"**{len(filenames)} tệp đính kèm**" if len(filenames) > 1 else f"(`{digest['filename']}`)"
     pend = dict(draft)
     pend["intent"] = "ADD_TASK"
     pend["doc_conflict"] = True
@@ -1285,7 +1377,7 @@ def doc_conflict_response(ctx: ChatTurnContext, draft: Dict[str, Any], digest: D
         intent="ADD_TASK",
         reply_vi=(
             f"Bạn nhập **{user_min} phút** cho **{draft.get('title')}**, nhưng đề bài đính kèm "
-            f"(`{digest['filename']}`) có `{n_ms}` phần việc, ước tính khoảng **{total} phút** — "
+            f"{doc_label} có `{n_ms}` phần việc, ước tính khoảng **{total} phút** — "
             f"thời lượng bạn nhập chưa bằng một nửa. Bạn muốn xếp theo cách nào?"
         ),
         quick_chips=[
@@ -1311,6 +1403,7 @@ def build_milestone_tasks(
     tasks = [dict(t) for t in tasks_raw]
     created: List[str] = []
     base_title = str(draft.get("title") or digest.get("filename") or "Đề bài")
+    per_file = list(digest.get("per_file_digests") or [])
     milestones = list(digest.get("milestones") or [])
     total_steps = len(milestones)
     for i, ms in enumerate(milestones):
@@ -1318,8 +1411,15 @@ def build_milestone_tasks(
         deps = [created[-1]] if (created and ms.get("depends_on_prev")) else []
         step_title = str(ms.get("title") or f"Phần {i + 1}")
         est_m = int(ms.get("estimated_min") or 60)
+        src_digest = digest
+        if per_file:
+            for dg_file in per_file:
+                pref = str(dg_file.get("doc_title") or dg_file.get("filename") or "").strip()
+                if pref and step_title.lower().startswith(pref.lower()):
+                    src_digest = dg_file
+                    break
         att_meta = build_task_attachment_meta(
-            digest,
+            src_digest,
             step_title=step_title,
             step_index=i + 1,
             total_steps=total_steps,
@@ -1333,8 +1433,8 @@ def build_milestone_tasks(
                 deadline_day=str(draft.get("deadline_day") or now_day),
                 deadline_time=str(draft.get("deadline_time") or "23:59"),
                 category=str(draft.get("category") or "ASSIGNMENT"),
-                priority=int(digest.get("suggested_priority") or draft.get("priority") or 3),
-                cognitive_load=int(ms.get("cognitive_load") or 2),
+                priority=int(src_digest.get("suggested_priority") or digest.get("suggested_priority") or draft.get("priority") or 3),
+                cognitive_load=int(ms.get("cognitive_load") or src_digest.get("suggested_load") or 2),
                 depends_on=deps,
                 attachments=[att_meta],
             )

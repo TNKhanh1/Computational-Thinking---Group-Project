@@ -44,6 +44,7 @@ from smartschedule.api.chat.lifecycle_intents import (
     digest_attachments,
     doc_conflict_response,
     expand_or_attach_tasks_from_digests,
+    expand_quantified_tasks_without_attachments,
     find_dependency_cycle,
     cycle_clarification,
     handle_adapt_next_week,
@@ -87,6 +88,7 @@ from smartschedule.nlp.clause_condenser import (
     _extract_time_range,
     _infer_fixed_category,
     _resolve_now_weekday,
+    extract_quantified_duration_spec,
 )
 from smartschedule.nlp.context_router import parse_context_with_online_model
 from smartschedule.nlp.intent_classifier import IntentResult, classify_intent
@@ -1052,14 +1054,26 @@ def _process_chat_turn_impl(
     if payload.get("attachments") and not (pending_draft and (pending_draft.get("doc_checked") or pending_draft.get("doc_conflict"))):
         dg = digest_attachments(payload.get("attachments"), _m7_parse_doc)
         if dg:
+            q_dur_pre = extract_quantified_duration_spec(
+                prompt,
+                attachment_count=len(payload.get("attachments") or []),
+            )
             dur_att, dur_att_inf = _extract_flexible_duration_min(norm_prompt)
-            if not dur_att_inf and dur_att and is_doc_underestimate(int(dur_att), dg):
-                dl_day_att, day_inf_att = _OFFLINE_NL.extract_deadline_day(norm_prompt, now_day)
-                title_att = _clean_conversational_title(prompt) or dg["filename"]
+            compare_user_min = q_dur_pre.get("total_duration_min") or dur_att
+            skip_underestimate = bool(q_dur_pre.get("is_per_item") or q_dur_pre.get("is_exact_duration"))
+            if not skip_underestimate and not dur_att_inf and compare_user_min and is_doc_underestimate(int(compare_user_min), dg):
+                dl_day_att, day_inf_att = _OFFLINE_NL.extract_deadline_day(
+                    _strip_accents(re.sub(r"\bmôn\b", "mon_subj", prompt, flags=re.IGNORECASE)).lower(),
+                    now_day,
+                )
+                fallback_doc_title = (
+                    dg.get("doc_title") if len(dg.get("filenames") or []) > 1 else dg["filename"]
+                )
+                title_att = _clean_conversational_title(prompt) or fallback_doc_title
                 draft_att: Dict[str, Any] = {
                     "intent": "ADD_TASK",
                     "title": title_att,
-                    "duration_min": round_up_to_15(int(dur_att)),
+                    "duration_min": round_up_to_15(int(compare_user_min)),
                     "deadline_day": dl_day_att if (not day_inf_att and dl_day_att) else now_day,
                     "has_time_bounds": True,
                 }
@@ -1080,7 +1094,15 @@ def _process_chat_turn_impl(
                     saved_state=saved_state,
                 )
                 return doc_conflict_response(ctx_att, draft_att, dg, int(draft_att["duration_min"]))
-            attachment_digest_for_llm = dg
+            dg_llm = dict(dg)
+            if q_dur_pre.get("is_per_item") or q_dur_pre.get("is_exact_duration"):
+                dg_llm["user_duration_spec"] = {
+                    "is_per_item": bool(q_dur_pre.get("is_per_item")),
+                    "per_item_duration_min": q_dur_pre.get("per_item_duration_min"),
+                    "effective_item_count": q_dur_pre.get("effective_item_count"),
+                    "is_exact_duration": bool(q_dur_pre.get("is_exact_duration")),
+                }
+            attachment_digest_for_llm = dg_llm
 
     # Fast-path 0-API completion for pure duration/range clarification answers (Chốt 7)
     fast_res = _try_fast_path_draft_completion(
@@ -1680,6 +1702,7 @@ def _process_chat_turn_impl(
 
     # (P14a) Resume a USER_VS_DOC_UNDERESTIMATE clarification
     resume_keep = False
+    saved_att_digests: List[Dict[str, Any]] = []
     if draft.get("doc_conflict"):
         choice = detect_doc_choice(norm_prompt)
         digest_saved = draft.get("attachment_digest") or {}
@@ -1706,6 +1729,7 @@ def _process_chat_turn_impl(
             )
         if choice == "KEEP_USER":
             resume_keep = True
+            saved_att_digests = list(digest_saved.get("per_file_digests") or []) if digest_saved else []
             draft.pop("doc_conflict", None)
             draft.pop("attachment_digest", None)
             draft["doc_checked"] = True
@@ -1726,8 +1750,26 @@ def _process_chat_turn_impl(
 
     cross_win = _extract_cross_day_window(parse_norm, now_day)
     s_time, e_time = (None, None) if cross_win else _extract_time_range(parse_norm)
+    q_dur = (
+        extract_quantified_duration_spec(parse_prompt, attachment_count=len(payload.get("attachments") or []))
+        if parse_prompt
+        else {"is_per_item": False, "is_exact_duration": False}
+    )
     dur_min, dur_inferred = _extract_flexible_duration_min(parse_norm)
-    dl_day, day_inferred = _OFFLINE_NL.extract_deadline_day(parse_norm, now_day)
+    if q_dur.get("is_per_item") and q_dur.get("per_item_duration_min"):
+        dur_min = int(q_dur["per_item_duration_min"])
+        dur_inferred = False
+        draft["per_item_duration_min"] = round_up_to_15(dur_min)
+        draft["item_count"] = int(q_dur.get("effective_item_count") or 1)
+        draft["is_splittable"] = False
+    elif (q_dur.get("explicit_item_count") or 0) >= 2 and not q_dur.get("is_per_item"):
+        draft["item_count"] = int(q_dur["explicit_item_count"])
+    if q_dur.get("is_exact_duration"):
+        draft["exact_duration"] = True
+        draft["buffer_mode"] = "NONE"
+        draft["buffer_multiplier"] = 1.0
+    dl_norm_for_day = _strip_accents(re.sub(r"\bmôn\b", "mon_subj", parse_prompt, flags=re.IGNORECASE)).lower()
+    dl_day, day_inferred = _OFFLINE_NL.extract_deadline_day(dl_norm_for_day, now_day)
     dl_time, time_inferred, _, _ = _OFFLINE_NL.extract_clock_time(parse_norm)
     title_parsed = _clean_conversational_title(parse_prompt) if parse_prompt else ""
     cat, prio, cog_load = _OFFLINE_NL.extract_category_priority_load(parse_prompt.lower(), parse_norm)
@@ -1853,6 +1895,8 @@ def _process_chat_turn_impl(
     all_att_digests: List[Dict[str, Any]] = []
     if payload.get("attachments") and _m7_parse_doc is not None:
         all_att_digests = digest_all_attachments(payload.get("attachments"), _m7_parse_doc)
+    elif saved_att_digests:
+        all_att_digests = saved_att_digests
     if not draft.get("doc_checked") and payload.get("attachments"):
         digest = digest_attachments(payload.get("attachments"), _m7_parse_doc)
         if digest:
@@ -1866,8 +1910,15 @@ def _process_chat_turn_impl(
                 if not draft.get("deadline_day") and len(all_att_digests) >= 2:
                     draft["deadline_day"] = "Sunday"
                     draft["deadline_time"] = draft.get("deadline_time") or "23:59"
-            elif is_doc_underestimate(user_min, digest):
-                draft.setdefault("title", title_parsed or digest["filename"])
+            elif (
+                not draft.get("per_item_duration_min")
+                and not draft.get("exact_duration")
+                and is_doc_underestimate(user_min, digest)
+            ):
+                fallback_doc_t = (
+                    digest.get("doc_title") if len(digest.get("filenames") or []) > 1 else digest["filename"]
+                )
+                draft.setdefault("title", title_parsed or fallback_doc_t)
                 return doc_conflict_response(ctx, draft, digest, user_min)
 
     missing = []
@@ -2073,7 +2124,18 @@ def _process_chat_turn_impl(
         [enriched_new],
         all_att_digests,
         umbrella_title=str(draft["title"]),
+        per_item_duration_min=draft.get("per_item_duration_min"),
+        exact_duration=bool(draft.get("exact_duration") or buf_mode == "NONE"),
     )
+    if not all_att_digests and int(draft.get("item_count") or 1) >= 2 and draft.get("per_item_duration_min"):
+        expanded_tasks = expand_quantified_tasks_without_attachments(
+            enriched_new,
+            int(draft["item_count"]),
+            int(draft["per_item_duration_min"]),
+            exact_duration=bool(draft.get("exact_duration") or buf_mode == "NONE"),
+            is_english=bool(re.search(r"\b(?:tests?|exams?|quizzes|minutes?|each)\b", norm_prompt)),
+        )
+        expanded_from_multi = True
     tasks_raw.extend(expanded_tasks)
     final_mutated_id = expanded_tasks[-1]["task_id"] if expanded_tasks else new_tid
     created_ids_att = [str(t.get("task_id") or "") for t in expanded_tasks] if expanded_from_multi else None
@@ -2100,6 +2162,13 @@ def _process_chat_turn_impl(
             f"{task_obj.duration_min} phút, trong khung từ {draft.get('start_after_time', '08:00')} {sa_day_vi} "
             f"đến {task_obj.deadline_time} {day_vi}"
         )
+    elif expanded_from_multi and len(expanded_tasks) > 1:
+        total_multi_min = sum(int(t.get("duration_min") or 0) for t in expanded_tasks)
+        first_m = int(expanded_tasks[0].get("duration_min") or task_obj.duration_min)
+        if all(int(t.get("duration_min") or 0) == first_m for t in expanded_tasks):
+            time_desc = f"{len(expanded_tasks)} phần × {first_m} phút (tổng {total_multi_min} phút), hạn {task_obj.deadline_time} {day_vi}"
+        else:
+            time_desc = f"{len(expanded_tasks)} phần (tổng {total_multi_min} phút), hạn {task_obj.deadline_time} {day_vi}"
     else:
         time_desc = f"{task_obj.duration_min} phút, hạn {task_obj.deadline_time} {day_vi}"
 
@@ -2115,18 +2184,28 @@ def _process_chat_turn_impl(
         if online_ctx and online_ctx.get("human_thinking_summary_vi")
         else ""
     )
-    context_note = (
-        f"[{parser_tag}] Tóm tắt thành 1 công việc duy nhất: **{task_obj.title}** (SHA-256 `#{enriched_new['trace_hash'][:8]}`) · "
-        f"Thời gian: `{time_desc}` · Giữ liền 1 khối liên tục (không chia nhỏ){ai_note}."
-        if not is_split
-        else f"[{parser_tag}] Tóm tắt thành 1 công việc: **{task_obj.title}** (SHA-256 `#{enriched_new['trace_hash'][:8]}`) · "
-        f"Thời gian: `{time_desc}` · Cho phép chia thành các phiên `{min_c}–{max_c}p`{ai_note}."
-    )
+    if expanded_from_multi and len(expanded_tasks) > 1:
+        context_note = (
+            f"[{parser_tag}] Tách thành **{len(expanded_tasks)} công việc** cho **{task_obj.title}** · "
+            f"Thời gian: `{time_desc}`{ai_note}."
+        )
+    else:
+        context_note = (
+            f"[{parser_tag}] Tóm tắt thành 1 công việc duy nhất: **{task_obj.title}** (SHA-256 `#{enriched_new['trace_hash'][:8]}`) · "
+            f"Thời gian: `{time_desc}` · Giữ liền 1 khối liên tục (không chia nhỏ){ai_note}."
+            if not is_split
+            else f"[{parser_tag}] Tóm tắt thành 1 công việc: **{task_obj.title}** (SHA-256 `#{enriched_new['trace_hash'][:8]}`) · "
+            f"Thời gian: `{time_desc}` · Cho phép chia thành các phiên `{min_c}–{max_c}p`{ai_note}."
+        )
 
     reply_main = (
-        f"Đã tách {len(all_att_digests)} tài liệu đính kèm thành **{len(expanded_tasks)} phần ôn tập** cho **{task_obj.title}**."
-        if expanded_from_multi
-        else " ".join([f"Đã lên lịch cho **{task_obj.title}** ({time_desc})."] + extra_notes)
+        f"Đã tách {len(all_att_digests)} tài liệu đính kèm thành **{len(expanded_tasks)} phần** cho **{task_obj.title}** ({time_desc})."
+        if expanded_from_multi and all_att_digests
+        else (
+            f"Đã tách thành **{len(expanded_tasks)} phần** cho **{task_obj.title}** ({time_desc})."
+            if expanded_from_multi
+            else " ".join([f"Đã lên lịch cho **{task_obj.title}** ({time_desc})."] + extra_notes)
+        )
     )
     return _finalize_solve_and_package(
         intent="ADD_TASK",

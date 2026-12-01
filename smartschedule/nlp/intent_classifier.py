@@ -167,7 +167,10 @@ _SINGLE_LINE_TIME_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _CONTINUATION_CONNECTOR_RE = re.compile(
-    r"^\s*(?:tu|den|toi|truoc|sau|va|hoac|khong|tranh|ne|thu\s*[2-7]|t[2-7]|chu\s*nhat|cn)\b",
+    r"^\s*(?:tu|den|toi|truoc|sau|va|hoac|khong|tranh|ne|thu\s*[2-7]|t[2-7]|chu\s*nhat|cn|"
+    r"moi\s+(?:de|bai|test|exam|quiz|file|tep|phan|task|item)|"
+    r"tung\s+(?:de|bai|test|file|phan)|each|every|keo\s*dai|thoi\s*luong|"
+    r"tong\s*thoi\s*gian|het\s*han|han(?:\s*chot|\s*nop|\s*la)?|deadline|lam\s*xong)\b",
     re.IGNORECASE,
 )
 _TIME_AND_DAY_STRIP_RE = re.compile(
@@ -280,7 +283,15 @@ def classify_intent(
     if _TASK_LIST_QUERY_RE.search(norm) and not _ADD_SIGNAL_RE.match(norm):
         return IntentResult("QUERY_SCHEDULE", 0.9, ["task_progress_list_query"])
 
-    if _COMPLETE_RE.search(norm) and not _PARTIAL_PROGRESS_RE.search(norm):
+    has_future_deadline_and_duration = bool(
+        re.search(r"\b\d+(?:[.,]\d+)?\s*(?:phut|p|m|mins?|minutes?|tieng|gio|h|hours?)\b", norm)
+        and re.search(
+            r"\b(?:hom\s*nay|ngay\s*mai|mai|ngay\s*kia|ngay\s*mot|tuan\s*(?:nay|sau|toi)|"
+            r"thu\s*[2-7]|chu\s*nhat|truoc|het\s*han|han(?:\s*(?:chot|nop|la))?|deadline|before|by|tomorrow)\b",
+            norm,
+        )
+    )
+    if _COMPLETE_RE.search(norm) and not _PARTIAL_PROGRESS_RE.search(norm) and not has_future_deadline_and_duration:
         return IntentResult("COMPLETE_TASK", 0.85, ["completion_cue"])
 
     if _QUERY_RE.search(norm) and not _ADD_SIGNAL_RE.match(norm):

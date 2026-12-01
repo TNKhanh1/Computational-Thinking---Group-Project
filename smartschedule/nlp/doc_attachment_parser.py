@@ -506,10 +506,71 @@ def _infer_cognitive_load(text: str) -> int:
     return 2
 
 
-def _estimate_milestone_minutes(body_text: str, cognitive_load: int, weight_pct: Optional[int]) -> int:
+_EXAM_NON_QUIZ_EXCLUSION_RE = re.compile(
+    r"\b(?:project|do\s*an|capstone|syllabus|assignment|lab\d*|thuc\s*hanh|bao\s*cao)\b",
+    re.IGNORECASE,
+)
+_EXAM_NAME_OR_TITLE_RE = re.compile(
+    r"\b(?:test|exam|quiz|mock|midterm|final|de\s*(?:thi|kiem\s*tra|luyen|so)|bai\s*(?:test|kiem\s*tra|thi))\b",
+    re.IGNORECASE,
+)
+_EXAM_HEADER_DURATION_RE = re.compile(
+    r"\b(?:thoi\s*gian(?:\s*lam\s*bai)?|time(?:\s*limit|\s*allowed)?|exam\s*duration|duration)\s*"
+    r"[:\-–=]?\s*(\d+(?:[.,]\d+)?)\s*(phut|p|mins?|minutes?|tieng|gio|h|hours?|hrs?)\b",
+    re.IGNORECASE,
+)
+_QUESTION_PREFIX_RE = re.compile(r"^(?:question|cau(?:\s*hoi)?|problem)\b", re.IGNORECASE)
+
+
+def _extract_exam_header_duration_min(extracted_text: str) -> Optional[int]:
+    head_lines = "\n".join(str(extracted_text or "").splitlines()[:15])
+    folded = _strip_accents(head_lines).lower()
+    m = _EXAM_HEADER_DURATION_RE.search(folded)
+    if not m:
+        return None
+    val = float(m.group(1).replace(",", "."))
+    unit = m.group(2).lower()
+    mins = int(round(val * 60.0)) if unit.startswith(("t", "g", "h")) else int(round(val))
+    if 15 <= mins <= 240:
+        return round_up_to_15(mins)
+    return None
+
+
+def _is_exam_or_quiz_paper(safe_name: str, extracted_text: str, sections: List[Tuple[str, str, str]]) -> bool:
+    stem = _strip_accents(Path(str(safe_name or "")).stem.replace("_", " ").replace("-", " ")).lower()
+    head = _strip_accents("\n".join(str(extracted_text or "").splitlines()[:8])).lower()
+    if _EXAM_NON_QUIZ_EXCLUSION_RE.search(stem) or _EXAM_NON_QUIZ_EXCLUSION_RE.search(head):
+        return False
+    if _EXAM_NAME_OR_TITLE_RE.search(stem) or _EXAM_NAME_OR_TITLE_RE.search(head):
+        return True
+    q_count = sum(1 for pref, _, _ in sections if _QUESTION_PREFIX_RE.match(_strip_accents(pref or "").strip()))
+    return q_count >= 3
+
+
+def _infer_filename_difficulty_hint(safe_name: str) -> Optional[int]:
+    stem = _strip_accents(Path(str(safe_name or "")).stem.replace("_", " ").replace("-", " ")).lower()
+    if re.search(r"\b(?:hard|advanced|edge\s*case|challenging|kho|nang\s*cao)\b", stem):
+        return 3
+    if re.search(r"\b(?:medium|intermediate|vua|trung\s*binh)\b", stem):
+        return 2
+    if re.search(r"\b(?:easy|basic|basics|intro|warm\s*up|de|co\s*ban)\b", stem):
+        return 1
+    return None
+
+
+def _estimate_milestone_minutes(
+    body_text: str,
+    cognitive_load: int,
+    weight_pct: Optional[int],
+    *,
+    is_exam_paper: bool = False,
+) -> int:
     explicit = _extract_explicit_duration_min(body_text)
     if explicit is not None:
         return explicit
+    if is_exam_paper:
+        exam_base = {1: 15, 2: 20, 3: 30}
+        return exam_base.get(cognitive_load, 20)
     base_by_load = {1: 30, 2: 60, 3: 75}
     est = base_by_load.get(cognitive_load, 60)
     if weight_pct is not None:
@@ -645,14 +706,19 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
         }
 
     sections = _segment_milestones(extracted_text, safe_name)
+    is_exam_paper = _is_exam_or_quiz_paper(safe_name, extracted_text, sections)
+    exam_header_min = _extract_exam_header_duration_min(extracted_text) if is_exam_paper else None
     milestones: List[Dict[str, Any]] = []
+    has_explicit_ms_durations = False
 
     for idx, (prefix, title, body) in enumerate(sections):
         weight_pct = _extract_weight_pct(title)
         if weight_pct is None:
             weight_pct = _extract_weight_pct(body)
         load = _infer_cognitive_load(body)
-        est_min = _estimate_milestone_minutes(body, load, weight_pct)
+        if _extract_explicit_duration_min(body) is not None:
+            has_explicit_ms_durations = True
+        est_min = _estimate_milestone_minutes(body, load, weight_pct, is_exam_paper=is_exam_paper)
 
         if idx == 0:
             depends_on_prev = False
@@ -676,10 +742,27 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
             }
         )
 
-    suggested_total_min = round_up_to_15(sum(m["estimated_min"] for m in milestones))
+    if is_exam_paper and milestones:
+        raw_sum = sum(m["estimated_min"] for m in milestones)
+        if exam_header_min is not None and not has_explicit_ms_durations:
+            target_total = exam_header_min
+            scale = float(target_total) / float(max(1, raw_sum))
+            for m in milestones:
+                m["estimated_min"] = max(5, int(round(m["estimated_min"] * scale)))
+            suggested_total_min = target_total
+        elif not has_explicit_ms_durations and raw_sum > 90:
+            suggested_total_min = 90
+        else:
+            suggested_total_min = round_up_to_15(raw_sum)
+    else:
+        suggested_total_min = round_up_to_15(sum(m["estimated_min"] for m in milestones))
+
+    file_diff_hint = _infer_filename_difficulty_hint(safe_name)
     raw_max_load = max((m["cognitive_load"] for m in milestones), default=2)
     raw_min_load = min((m["cognitive_load"] for m in milestones), default=2)
-    if raw_max_load == 3 or suggested_total_min >= 120:
+    if file_diff_hint is not None:
+        suggested_load = file_diff_hint
+    elif raw_max_load == 3 or suggested_total_min >= 120:
         suggested_load = 3
     elif raw_max_load == 1 or (raw_min_load == 1 and suggested_total_min <= 60):
         suggested_load = 1
