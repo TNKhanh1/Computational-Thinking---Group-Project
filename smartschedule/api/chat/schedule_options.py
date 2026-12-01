@@ -409,12 +409,24 @@ def generate_schedule_proposal_options(
             diff_tag_vi="Xếp vào khung giờ phù hợp nhất",
         )
 
+    has_tight_span = any(
+        tm.task_id in target_ids and getattr(tm, "max_days_span", None) is not None and int(tm.max_days_span) <= 4
+        for tm in cand_task_models
+    )
+    alt2_title = "Khung giờ thay thế trong hạn" if has_tight_span else "Giãn về nửa sau tuần"
+    alt2_desc = (
+        "Xếp vào khung giờ thay thế trong khoảng ngày đã chọn."
+        if has_tight_span
+        else "Để thoáng đầu tuần, xếp gọn vào nửa sau."
+    )
+    alt2_diff = "Khung giờ thay thế trong hạn" if has_tight_span else "Để thoáng đầu tuần, làm nửa sau"
+
     # Build solver variants masking already-proposed target spans to guarantee distinct placements
     strategy_templates = [
         ("Khung giờ phù hợp nhất", "", "Xếp vào khung giờ phù hợp và có khoảng nghỉ.", "REGULAR", "Xếp vào khung giờ phù hợp nhất"),
         ("Đổi sang buổi trống khác", "", "Dời sang buổi trống hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần"),
         ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn"),
-        ("Giãn về nửa sau tuần", "", "Để thoáng đầu tuần, xếp gọn vào nửa sau.", "ALTERNATE_2", "Để thoáng đầu tuần, làm nửa sau"),
+        (alt2_title, "", alt2_desc, "ALTERNATE_2", alt2_diff),
     ]
 
     for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
@@ -440,11 +452,18 @@ def generate_schedule_proposal_options(
                     tasks_try.append(t_sp)
                     mutated_for_split = True
                     continue
-            # Clear single-window lock on alternate tries if user had locked start_after/preferred_window
+            # Clear single-window lock on alternate tries while NEVER rotating into an avoided window!
             if s_kind in ("ALTERNATE_1", "ALTERNATE_2") and tm.task_id in target_ids:
-                alt_win = {"MORNING": "AFTERNOON", "AFTERNOON": "EVENING", "EVENING": "MORNING"}.get(
-                    str(tm.preferred_window or "").upper(), "EVENING" if s_kind == "ALTERNATE_1" else "MORNING"
-                )
+                avoid_set = {str(w).upper() for w in (getattr(tm, "avoid_windows", None) or [])}
+                cur_pw = str(tm.preferred_window or "").upper()
+                allowed_wins = [w for w in ("MORNING", "AFTERNOON", "EVENING") if w not in avoid_set]
+                other_wins = [w for w in allowed_wins if w != cur_pw]
+                if other_wins:
+                    alt_win = other_wins[0] if (s_kind == "ALTERNATE_1" or len(other_wins) == 1) else other_wins[-1]
+                elif allowed_wins:
+                    alt_win = allowed_wins[0]
+                else:
+                    alt_win = "ANYTIME"
                 t_alt = tm.model_copy(update={"preferred_window": alt_win}, deep=True)
                 tasks_try.append(t_alt)
             else:
@@ -646,13 +665,29 @@ def intercept_chat_turn_for_options(
         and not payload.get("attachments")
     ):
         hydrated_from_pending = True
+        inner_payload["is_pending_proposal_edit"] = True
         inner_payload["tasks"] = copy.deepcopy(pend_bundle["candidate_tasks"])
         if isinstance(pend_bundle.get("candidate_commitments"), dict):
             inner_payload["commitments"] = copy.deepcopy(pend_bundle["candidate_commitments"])
         if isinstance(pend_bundle.get("candidate_pinned_blocks"), list):
             inner_payload["pinned_blocks"] = copy.deepcopy(pend_bundle["candidate_pinned_blocks"])
-        if isinstance(pend_bundle.get("target_task_ids"), list) and pend_bundle.get("target_task_ids"):
-            inner_payload["target_task_ids_hint"] = list(pend_bundle["target_task_ids"])
+        pend_tids = [str(x) for x in (pend_bundle.get("target_task_ids") or []) if x]
+        if pend_tids:
+            inner_payload["target_task_ids_hint"] = list(pend_tids)
+            inner_payload["pending_target_task_ids"] = list(pend_tids)
+        if not inner_payload.get("last_task_id"):
+            inner_payload["last_task_id"] = (
+                pend_bundle.get("mutated_task_id")
+                or (pend_tids[0] if pend_tids else None)
+            )
+        pend_opts = pend_bundle.get("options")
+        if (
+            isinstance(pend_opts, list)
+            and pend_opts
+            and isinstance(pend_opts[0], dict)
+            and isinstance(pend_opts[0].get("schedule"), dict)
+        ):
+            inner_payload["current_schedule"] = copy.deepcopy(pend_opts[0]["schedule"])
         pend_excl_sigs = [str(s) for s in (pend_bundle.get("shown_signatures") or []) if s]
 
         # Preserve true pre-proposal baseline while user hasn't clicked Accept yet
@@ -748,7 +783,13 @@ def intercept_chat_turn_for_options(
         candidate_profile=cand_profile,
     )
     opt_count = len(options)
-    if rearrange_mode == "DIFFICULTY_PARETO":
+    if hydrated_from_pending and intent in ("MODIFY_SCHEDULE", "MODIFY_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE", "REARRANGE_TASKS"):
+        base_reply = str(res.get("reply_vi") or "").strip()
+        if base_reply:
+            proposal_reply = f"{base_reply}\n\nĐã cập nhật lại {opt_count} phương án theo chỉnh sửa của bạn."
+        else:
+            proposal_reply = f"Đã cập nhật lại {opt_count} phương án theo chỉnh sửa của bạn."
+    elif rearrange_mode == "DIFFICULTY_PARETO":
         proposal_reply = f"Đã chuẩn bị {opt_count} phương án sắp xếp theo độ khó cho bạn lựa chọn."
     elif rearrange_mode == "DIFFICULTY_ASC":
         proposal_reply = f"Đã sắp xếp từ dễ đến khó với {opt_count} phương án khung giờ."
@@ -810,6 +851,8 @@ def intercept_chat_turn_for_options(
                     "auto_applied_option_id": top_opt.get("option_id"),
                     "triage_metrics": gate_metrics,
                     "alt_proposal_bundle": proposal_bundle if len(options) > 1 else None,
+                    "hydrated_from_pending_proposal": hydrated_from_pending,
+                    "supersedes_pending_proposal": hydrated_from_pending,
                     "baseline_snapshot": {
                         "commitments": baseline_comm,
                         "tasks": baseline_tasks,

@@ -60,6 +60,10 @@ from smartschedule.api.chat.rearrange_intents import (
     apply_task_ordering_transform,
     detect_rearrange_request,
 )
+from smartschedule.api.chat.schedule_edit_handler import (
+    apply_conversational_schedule_edit,
+    is_schedule_modification_prompt,
+)
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
 from smartschedule.core.models import CommitmentsProfile, FixedEvent, ScheduleBlock, Task
@@ -91,8 +95,15 @@ from smartschedule.nlp.clause_condenser import (
     extract_quantified_duration_spec,
 )
 from smartschedule.nlp.context_router import parse_context_with_online_model
+from smartschedule.nlp.free_context_engine import extract_avoid_windows
 from smartschedule.nlp.intent_classifier import IntentResult, classify_intent
 from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
+from smartschedule.nlp.temporal_normalizer import (
+    extract_daily_quota_and_sessions,
+    extract_relative_day_span,
+    has_explicit_duration_signal,
+    strip_temporal_span_and_quota_clauses,
+)
 
 # ---------------------------------------------------------------------------
 # Fault-tolerant plug-ins (M5 / M7 / M3). Each is optional: when absent the
@@ -214,10 +225,10 @@ def _detect_intent(
             norm,
         )
     )
-    if recurring_cue:
-        return "ADD_RECURRING"
-
     now_day = _resolve_now_weekday(profile)
+    # Bounded relative spans ("mỗi ngày 1 tiếng trong 3 ngày") are finite multi-day tasks, NOT infinite recurring events
+    if recurring_cue and extract_relative_day_span(prompt, now_day, profile=profile) is None:
+        return "ADD_RECURRING"
     has_cross_window = _extract_cross_day_window(norm, now_day) is not None
     dur_val, dur_inferred = _extract_flexible_duration_min(norm)
     has_explicit_dur = not dur_inferred and dur_val is not None
@@ -811,24 +822,48 @@ def _try_fast_path_draft_completion(
         partial = pending_draft.get("partial_task")
         if not isinstance(partial, dict) or not partial.get("title"):
             return None
-        resolved_t = _resolve_fast_path_window(
-            clean_norm=clean_norm,
-            norm_prompt=norm_prompt,
-            existing_start=partial.get("start_time") or partial.get("start_after_time"),
+        quota_fp = extract_daily_quota_and_sessions(
+            prompt,
+            span_days=partial.get("max_days_span"),
         )
-        if resolved_t is None:
-            return None
-        s_t, e_t, dur_t = resolved_t
         task_data = dict(partial)
-        task_data["duration_min"] = dur_t
-        if s_t and e_t:
-            task_data["start_time"] = s_t
-            task_data["end_time"] = e_t
-            task_data["deadline_time"] = e_t
-            exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
-        else:
+        if quota_fp.get("total_duration_min") or quota_fp.get("per_day_duration_min"):
+            span_mul = max(1, int(partial.get("max_days_span") or 1))
+            dur_t = round_up_to_15(
+                int(
+                    quota_fp.get("total_duration_min")
+                    or (int(quota_fp["per_day_duration_min"]) * span_mul)
+                )
+            )
+            task_data["duration_min"] = max(15, dur_t)
+            if quota_fp.get("target_chunk_count"):
+                task_data["target_chunk_count"] = int(quota_fp["target_chunk_count"])
+                if int(quota_fp["target_chunk_count"]) >= 2:
+                    task_data["is_splittable"] = True
+            elif (partial.get("max_days_span") or 0) >= 2 and dur_t >= 60:
+                task_data["is_splittable"] = True
             task_data["start_time"] = None
             task_data["end_time"] = None
+            exec_payload["prompt"] = f"{partial['title']} {prompt}".strip()
+        else:
+            resolved_t = _resolve_fast_path_window(
+                clean_norm=clean_norm,
+                norm_prompt=norm_prompt,
+                existing_start=partial.get("start_time") or partial.get("start_after_time"),
+            )
+            if resolved_t is None:
+                return None
+            s_t, e_t, dur_t = resolved_t
+            task_data["duration_min"] = dur_t
+            if s_t and e_t:
+                task_data["start_time"] = s_t
+                task_data["end_time"] = e_t
+                task_data["deadline_time"] = e_t
+                exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
+            else:
+                task_data["start_time"] = None
+                task_data["end_time"] = None
+                exec_payload["prompt"] = f"{partial['title']} {dur_t} phút"
 
         try:
             spec = BrainTaskSpec.model_validate(task_data)
@@ -1206,16 +1241,48 @@ def _process_chat_turn_impl(
                 },
             )
 
-    # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
-    llm_attempted = False
-    api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
-    deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None
-    provider_ov = str(payload.get("llm_provider") or "").strip() or None
+    # Conversational schedule modification interceptor (active proposal edits & live schedule tweaks)
     allow_chat_brain = (
         mode_hint in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and not (pending_draft and pending_draft.get("doc_conflict"))
         and not (pending_draft and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP"))
     )
+    if (
+        not pending_draft
+        and not payload.get("attachments")
+        and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
+        and (tasks_raw or payload.get("is_pending_proposal_edit"))
+        and is_schedule_modification_prompt(prompt, has_tasks_or_proposal=True)
+    ):
+        conv_edit = apply_conversational_schedule_edit(
+            prompt=prompt,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            completed_blocks=completed_blocks,
+            now_day=now_day,
+            t0=t0,
+            finalize_fn=finalize,
+            current_schedule=payload.get("current_schedule") if isinstance(payload, dict) else None,
+            pending_target_ids=(
+                payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint")
+                if isinstance(payload, dict)
+                else None
+            ),
+            last_task_id=last_task_id,
+            is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
+            past_time_checker=_build_past_time_clarification,
+            parser_engine_used="deterministic_edit",
+            parse_ms=0.0,
+        )
+        if conv_edit.get("status") != "NEEDS_CLARIFICATION" or not allow_chat_brain or len(tasks_raw) >= 2:
+            return conv_edit
+
+    # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
+    llm_attempted = False
+    api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None
+    provider_ov = str(payload.get("llm_provider") or "").strip() or None
     if allow_chat_brain:
         if get_chat_brain_status(
             api_key_override=api_key_ov,
@@ -1240,6 +1307,8 @@ def _process_chat_turn_impl(
             pinned_raw=pinned_raw,
             last_task_id=last_task_id,
             completed_blocks=completed_blocks,
+            is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")),
+            pending_target_task_ids=payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint"),
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
@@ -1769,15 +1838,54 @@ def _process_chat_turn_impl(
         draft["buffer_mode"] = "NONE"
         draft["buffer_multiplier"] = 1.0
     dl_norm_for_day = _strip_accents(re.sub(r"\bmôn\b", "mon_subj", parse_prompt, flags=re.IGNORECASE)).lower()
+    rel_span_off = extract_relative_day_span(parse_prompt, now_day, profile=profile) if parse_prompt else None
     dl_day, day_inferred = _OFFLINE_NL.extract_deadline_day(dl_norm_for_day, now_day)
+    if rel_span_off:
+        dl_day = str(rel_span_off["deadline_day"])
+        day_inferred = False
+        draft["deadline_day"] = dl_day
+        draft["start_after_day"] = str(rel_span_off["start_after_day"])
+        draft["max_days_span"] = int(rel_span_off["max_days_span"])
+        if rel_span_off.get("needs_14d") and int(getattr(profile, "horizon_days", 7) or 7) < 14:
+            profile = profile.model_copy(update={"horizon_days": 14})
+    eff_span_off = (
+        int(rel_span_off["span_days"])
+        if rel_span_off
+        else draft.get("max_days_span")
+    )
+    quota_off = (
+        extract_daily_quota_and_sessions(parse_prompt, span_days=eff_span_off)
+        if parse_prompt
+        else {}
+    )
+    if quota_off.get("total_duration_min") or quota_off.get("per_day_duration_min"):
+        span_mul_off = max(1, int(eff_span_off or 1))
+        dur_min = round_up_to_15(
+            int(quota_off.get("total_duration_min") or (int(quota_off["per_day_duration_min"]) * span_mul_off))
+        )
+        dur_inferred = False
+        if quota_off.get("target_chunk_count"):
+            draft["target_chunk_count"] = int(quota_off["target_chunk_count"])
+        if (draft.get("target_chunk_count") or 0) >= 2 or (eff_span_off or 0) >= 2:
+            draft["is_splittable"] = True
     dl_time, time_inferred, _, _ = _OFFLINE_NL.extract_clock_time(parse_norm)
     title_parsed = _clean_conversational_title(parse_prompt) if parse_prompt else ""
+    if title_parsed:
+        title_parsed = strip_temporal_span_and_quota_clauses(title_parsed) or title_parsed
     cat, prio, cog_load = _OFFLINE_NL.extract_category_priority_load(parse_prompt.lower(), parse_norm)
     hidden = (
         extract_hidden_criteria_updates(parse_prompt, focus_preference=profile.focus_preference)
         if parse_prompt
         else {"has_hidden_updates": False, "updates": {}, "summary_vi": []}
     )
+    if parse_prompt:
+        det_avoid_off = extract_avoid_windows(parse_prompt)
+        if det_avoid_off:
+            merged_aw = list(draft.get("avoid_windows") or [])
+            for w in det_avoid_off:
+                if w not in merged_aw:
+                    merged_aw.append(w)
+            draft["avoid_windows"] = merged_aw
 
     online_ctx = (
         parse_context_with_online_model(
@@ -1962,13 +2070,24 @@ def _process_chat_turn_impl(
                 {"label": "⏱ 90 phút · Hạn Chủ nhật", "prompt": "khoảng 90 phút trước Chủ nhật"},
             ]
         elif "time_range" in missing:
-            q_vi = f"Bạn ước lượng **{draft['title']}** cần làm trong **bao lâu** (hoặc từ mấy giờ đến mấy giờ)?"
-            chips = [
-                {"label": "⏱ 45 phút", "prompt": "khoảng 45 phút"},
-                {"label": "⏱ 60 phút", "prompt": "khoảng 60 phút"},
-                {"label": "⏱ 90 phút", "prompt": "khoảng 90 phút"},
-                {"label": "⏱ 2 tiếng", "prompt": "khoảng 2 tiếng"},
-            ]
+            span_off = draft.get("max_days_span")
+            if span_off and int(span_off) >= 2:
+                dl_vi_off = _WEEKDAY_VI_MAP.get(str(draft.get("deadline_day") or now_day), str(draft.get("deadline_day") or now_day))
+                q_vi = f"Bạn ước lượng **{draft['title']}** cần làm trong **bao lâu** (đã giữ khung **{span_off} ngày** tới **{dl_vi_off}**)?"
+                chips = [
+                    {"label": "⏱ Mỗi ngày 45 phút", "prompt": "mỗi ngày 45 phút"},
+                    {"label": "⏱ Mỗi ngày 1 tiếng", "prompt": "mỗi ngày 1 tiếng"},
+                    {"label": "⏱ Tổng cộng 2 tiếng", "prompt": "tổng cộng 2 tiếng"},
+                    {"label": "⏱ Tổng cộng 3 tiếng", "prompt": "tổng cộng 3 tiếng"},
+                ]
+            else:
+                q_vi = f"Bạn ước lượng **{draft['title']}** cần làm trong **bao lâu** (hoặc từ mấy giờ đến mấy giờ)?"
+                chips = [
+                    {"label": "⏱ 45 phút", "prompt": "khoảng 45 phút"},
+                    {"label": "⏱ 60 phút", "prompt": "khoảng 60 phút"},
+                    {"label": "⏱ 90 phút", "prompt": "khoảng 90 phút"},
+                    {"label": "⏱ 2 tiếng", "prompt": "khoảng 2 tiếng"},
+                ]
         else:
             q_vi = f"Công việc **{draft['title']}** ({draft['duration_min']} phút) cần hoàn thành trước **ngày nào**?"
             chips = [
@@ -2036,7 +2155,7 @@ def _process_chat_turn_impl(
                 draft["start_after_time"] = sa_t_av
         if draft.get("start_after_day"):
             sa_iso = _date_iso_for_weekday(profile, str(draft["start_after_day"]))
-            sa_time = str(draft.get("start_after_time") or "08:00")
+            sa_time = str(draft.get("start_after_time") or ("00:00" if draft.get("max_days_span") else "08:00"))
             start_after_iso = f"{sa_iso}T{sa_time}:00+07:00"
 
     past_add = _build_past_time_clarification(
@@ -2082,15 +2201,45 @@ def _process_chat_turn_impl(
             overlap_add["updated_tasks"] = tasks_raw
             return overlap_add
 
-    explicit_split_req = "is_splittable" in hidden["updates"]
+    explicit_split_req = "is_splittable" in hidden["updates"] or "is_splittable" in draft
+    tc_off = draft.get("target_chunk_count")
+    span_off_final = draft.get("max_days_span")
     if explicit_split_req:
         is_split = bool(draft["is_splittable"])
     elif online_ctx and online_ctx.get("is_splittable") is not None:
         is_split = bool(online_ctx["is_splittable"])
+    elif tc_off and int(tc_off) >= 2:
+        is_split = True
+    elif span_off_final and int(span_off_final) >= 2 and final_dur >= 60:
+        is_split = True
     else:
         is_split = final_dur > 180
-    min_c = int(draft.get("min_chunk_min") or (45 if is_split else final_dur))
-    max_c = int(draft.get("max_chunk_min") or (90 if is_split else max(180, final_dur)))
+
+    off_kwargs: Dict[str, Any] = {}
+    if not is_split:
+        off_kwargs["work_rhythm"] = "FLOW"
+        off_kwargs["min_chunk_min"] = int(draft.get("min_chunk_min") or final_dur)
+        off_kwargs["max_chunk_min"] = int(draft.get("max_chunk_min") or max(180, final_dur))
+    elif tc_off and int(tc_off) >= 2:
+        per_c_off = max(15, round_up_to_15(final_dur // int(tc_off)))
+        min_c_off = int(draft.get("min_chunk_min") or max(15, min(per_c_off, 45)))
+        max_c_off = int(draft.get("max_chunk_min") or max(min_c_off, per_c_off))
+        off_kwargs["min_chunk_min"] = min_c_off
+        off_kwargs["max_chunk_min"] = max_c_off
+        off_kwargs["target_chunk_count"] = int(tc_off)
+        if draft.get("work_rhythm"):
+            off_kwargs["work_rhythm"] = draft["work_rhythm"]
+    else:
+        if draft.get("work_rhythm"):
+            off_kwargs["work_rhythm"] = draft["work_rhythm"]
+        if draft.get("min_chunk_min"):
+            off_kwargs["min_chunk_min"] = int(draft["min_chunk_min"])
+        if draft.get("max_chunk_min"):
+            off_kwargs["max_chunk_min"] = int(draft["max_chunk_min"])
+    if span_off_final is not None:
+        off_kwargs["max_days_span"] = int(span_off_final)
+    if tc_off is not None and "target_chunk_count" not in off_kwargs:
+        off_kwargs["target_chunk_count"] = int(tc_off)
 
     task_obj = Task(
         task_id=new_tid,
@@ -2102,15 +2251,14 @@ def _process_chat_turn_impl(
         category=str(draft.get("category") or "ASSIGNMENT"),
         cognitive_load=int(draft.get("cognitive_load") or 2),
         is_splittable=is_split,
-        work_rhythm=draft.get("work_rhythm") if is_split else "FLOW",
-        min_chunk_min=min_c,
-        max_chunk_min=max_c,
         preferred_window=draft.get("preferred_window"),
         avoid_windows=list(draft.get("avoid_windows") or []),
+        avoid_days=list(draft.get("avoid_days") or []),
         start_after=start_after_iso,
         buffer_mode=buf_mode,
         buffer_multiplier=float(draft.get("buffer_multiplier") or 1.0),
         depends_on=[str(d) for d in (draft.get("depends_on") or [])],
+        **off_kwargs,
     )
     enriched_new = enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
     if draft.get("avoid_windows"):
@@ -2195,7 +2343,7 @@ def _process_chat_turn_impl(
             f"Thời gian: `{time_desc}` · Giữ liền 1 khối liên tục (không chia nhỏ){ai_note}."
             if not is_split
             else f"[{parser_tag}] Tóm tắt thành 1 công việc: **{task_obj.title}** (SHA-256 `#{enriched_new['trace_hash'][:8]}`) · "
-            f"Thời gian: `{time_desc}` · Cho phép chia thành các phiên `{min_c}–{max_c}p`{ai_note}."
+            f"Thời gian: `{time_desc}` · Cho phép chia thành các phiên `{task_obj.min_chunk_min or 45}–{task_obj.max_chunk_min or 90}p`{ai_note}."
         )
 
     reply_main = (

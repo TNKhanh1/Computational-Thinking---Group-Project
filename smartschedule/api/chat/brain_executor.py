@@ -26,6 +26,11 @@ from smartschedule.api.chat.lifecycle_intents import (
     handle_adapt_next_week,
 )
 from smartschedule.api.chat.rearrange_intents import apply_task_ordering_transform
+from smartschedule.api.chat.schedule_edit_handler import (
+    apply_conversational_schedule_edit,
+    is_schedule_modification_prompt,
+    resolve_modification_targets,
+)
 from smartschedule.nlp.doc_attachment_parser import parse_document_constraint_digest
 from smartschedule.api.chat.scope_guard import OUT_OF_SCOPE_CHIPS, OUT_OF_SCOPE_REPLY_VI, reply_is_out_of_scope
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
@@ -63,6 +68,12 @@ from smartschedule.nlp.clause_condenser import (
 )
 from smartschedule.nlp.free_context_engine import extract_avoid_windows
 from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
+from smartschedule.nlp.temporal_normalizer import (
+    extract_daily_quota_and_sessions,
+    extract_relative_day_span,
+    has_explicit_duration_signal,
+    strip_temporal_span_and_quota_clauses,
+)
 
 _VALID_WINDOWS = {"MORNING", "AFTERNOON", "EVENING", "ANYTIME"}
 _VALID_CATEGORIES = {"EXAM", "QUIZ", "PROJECT", "LAB", "ASSIGNMENT", "READING", "HABIT"}
@@ -1193,8 +1204,18 @@ def _execute_brain_plan_inner(
                 pending_draft,
             )
             dl_d = _normalize_day_label(src_draft.deadline_day, now_day) if src_draft.deadline_day else now_day
+            sa_d = _normalize_day_label(src_draft.start_after_day, now_day) if src_draft.start_after_day else None
+            rel_span_cl = extract_relative_day_span(raw_prompt, now_day, profile=profile) if raw_prompt else None
+            max_span_cl = getattr(src_draft, "max_days_span", None)
+            if rel_span_cl:
+                dl_d = rel_span_cl["deadline_day"]
+                sa_d = rel_span_cl["start_after_day"]
+                max_span_cl = rel_span_cl["max_days_span"]
+            clean_src_title = (
+                strip_temporal_span_and_quota_clauses(str(src_draft.title).strip()) or str(src_draft.title).strip()
+            )
             partial: Dict[str, Any] = {
-                "title": str(src_draft.title).strip(),
+                "title": clean_src_title,
                 "deadline_day": dl_d,
                 "deadline_time": _normalize_hhmm(src_draft.deadline_time, "23:59") or "23:59",
                 "category": str(src_draft.category or "ASSIGNMENT").upper(),
@@ -1202,12 +1223,22 @@ def _execute_brain_plan_inner(
                 "cognitive_load": max(1, min(3, int(src_draft.cognitive_load or 2))),
                 "preferred_window": str(src_draft.preferred_window or "").upper() or None,
                 "avoid_windows": [str(w).upper() for w in (src_draft.avoid_windows or []) if str(w).upper() in _VALID_WINDOWS],
-                "start_after_day": _normalize_day_label(src_draft.start_after_day, now_day) if src_draft.start_after_day else None,
+                "avoid_days": _normalize_avoid_days(getattr(src_draft, "avoid_days", None)),
+                "start_after_day": sa_d,
                 "start_after_time": _normalize_hhmm(src_draft.start_after_time),
+                "max_days_span": max_span_cl,
+                "target_chunk_count": getattr(src_draft, "target_chunk_count", None),
                 "start_time": s_t,
                 "end_time": e_t,
             }
             draft_payload["partial_task"] = {k: v for k, v in partial.items() if v is not None and v != []}
+            if "duration_min" in (plan.missing_fields or []) and max_span_cl and not chips:
+                chips = [
+                    {"label": "⏱ Mỗi ngày 45 phút", "prompt": "mỗi ngày 45 phút"},
+                    {"label": "⏱ Mỗi ngày 1 tiếng", "prompt": "mỗi ngày 1 tiếng"},
+                    {"label": "⏱ Tổng cộng 2 tiếng", "prompt": "tổng cộng 2 tiếng"},
+                    {"label": "⏱ Tổng cộng 3 tiếng", "prompt": "tổng cộng 3 tiếng"},
+                ]
         elif src_fe is not None and str(src_fe.title or "").strip():
             day_val, days_to_check = _normalize_fixed_event_days(src_fe.day_of_week)
             fe_s = _normalize_hhmm(src_fe.start_time)
@@ -1622,6 +1653,23 @@ def _execute_brain_plan_inner(
                 if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.50:
                     tid_match = trace["task_id"]
                     target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
+            if target_idx is None and raw_prompt and work_tasks:
+                mod_trace = resolve_modification_targets(
+                    raw_prompt,
+                    work_tasks,
+                    now_day=now_day,
+                    current_schedule=payload.get("current_schedule") if isinstance(payload, dict) else None,
+                    pending_target_ids=(
+                        payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint")
+                        if isinstance(payload, dict)
+                        else None
+                    ),
+                    last_task_id=last_task_id,
+                    is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
+                )
+                if mod_trace.get("matched") and mod_trace.get("target_task_ids"):
+                    tid_match = str(mod_trace["target_task_ids"][0])
+                    target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
 
             if target_idx is None:
                 task_chips = [
@@ -1650,6 +1698,7 @@ def _execute_brain_plan_inner(
                 )
 
             updated = dict(work_tasks[target_idx])
+            rel_span_upd = extract_relative_day_span(raw_prompt, now_day, profile=work_profile) if raw_prompt else None
             cand_day = _normalize_day_label(upd.new_deadline_day, now_day) if upd.new_deadline_day else str(updated.get("deadline_day") or now_day)
             raw_ns, raw_ne = _strip_hallucinated_explicit_times(
                 raw_prompt,
@@ -1661,7 +1710,10 @@ def _execute_brain_plan_inner(
             cand_dl_time = raw_ne if has_win else (_normalize_hhmm(upd.new_deadline_time) or str(updated.get("deadline_time") or "23:59"))
 
             sa_day_norm = _normalize_day_label(upd.new_start_after_day, now_day) if upd.new_start_after_day else None
-            if (cand_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next "))) and int(
+            if rel_span_upd and upd.new_deadline_day is None:
+                cand_day = str(rel_span_upd["deadline_day"])
+                sa_day_norm = str(rel_span_upd["start_after_day"])
+            if (cand_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next ")) or (rel_span_upd and rel_span_upd.get("needs_14d"))) and int(
                 getattr(work_profile, "horizon_days", 7) or 7
             ) < 14:
                 work_profile = work_profile.model_copy(update={"horizon_days": 14})
@@ -1766,9 +1818,41 @@ def _execute_brain_plan_inner(
                             updated["deadline_time"] = new_end_hhmm
                             cand_dl_time = updated["deadline_time"]
                             updated["due"] = None
-            if upd.new_deadline_day:
+            if upd.new_deadline_day or rel_span_upd:
                 updated["deadline_day"] = cand_day
                 updated["due"] = None
+            if rel_span_upd:
+                updated["max_days_span"] = int(rel_span_upd["max_days_span"])
+                if not upd.new_start_after_day and not has_win:
+                    sa_iso_rel = _date_iso_for_weekday(work_profile, str(rel_span_upd["start_after_day"]))
+                    updated["start_after"] = f"{sa_iso_rel}T00:00:00+07:00"
+            if upd.new_max_days_span is not None:
+                updated["max_days_span"] = int(upd.new_max_days_span)
+            if upd.new_target_chunk_count is not None:
+                updated["target_chunk_count"] = int(upd.new_target_chunk_count)
+                if int(upd.new_target_chunk_count) >= 2:
+                    updated["is_splittable"] = True
+            eff_span_upd = (
+                int(rel_span_upd["span_days"])
+                if rel_span_upd
+                else (upd.new_max_days_span or updated.get("max_days_span"))
+            )
+            quota_upd = (
+                extract_daily_quota_and_sessions(raw_prompt, span_days=eff_span_upd)
+                if raw_prompt
+                else {}
+            )
+            if quota_upd.get("total_duration_min") and upd.new_duration_min is None:
+                q_tot = max(15, round_up_to_15(int(quota_upd["total_duration_min"])))
+                updated["duration_min"] = q_tot
+                if quota_upd.get("target_chunk_count"):
+                    tc_upd = int(quota_upd["target_chunk_count"])
+                    updated["target_chunk_count"] = tc_upd
+                    if tc_upd >= 2:
+                        updated["is_splittable"] = True
+                        per_c_upd = max(15, round_up_to_15(q_tot // tc_upd))
+                        updated["min_chunk_min"] = max(15, min(per_c_upd, 45))
+                        updated["max_chunk_min"] = max(updated["min_chunk_min"], per_c_upd)
             if upd.new_deadline_time or has_win:
                 updated["deadline_time"] = cand_dl_time
                 updated["due"] = None
@@ -1847,6 +1931,9 @@ def _execute_brain_plan_inner(
                     if sa_d_up and sa_t_up:
                         updated["start_after"] = f"{_date_iso_for_weekday(work_profile, sa_d_up)}T{sa_t_up}:00+07:00"
                 avoided_all.extend(w for w in updated["avoid_windows"] if w not in avoided_all)
+            if getattr(upd, "clear_avoid_days", None):
+                clr_set = set(_normalize_avoid_days(list(upd.clear_avoid_days)))
+                updated["avoid_days"] = [d for d in (updated.get("avoid_days") or []) if d not in clr_set]
             if upd.new_avoid_days is not None:
                 merged_ad = _normalize_avoid_days(list(updated.get("avoid_days") or []) + list(upd.new_avoid_days))
                 updated["avoid_days"] = merged_ad
@@ -2177,13 +2264,49 @@ def _execute_brain_plan_inner(
             redirected_habit_keys: set[str] = set()
             redirected_task_ids: set[str] = set()
 
+            raw_payload_atts = payload.get("attachments") if isinstance(payload, dict) else None
+            if (
+                not raw_payload_atts
+                and len(ordered_actions) == 1
+                and (work_tasks or (isinstance(payload, dict) and payload.get("is_pending_proposal_edit")))
+                and raw_prompt
+                and not pending_draft
+                and is_schedule_modification_prompt(raw_prompt, has_tasks_or_proposal=True)
+            ):
+                edit_res = apply_conversational_schedule_edit(
+                    prompt=raw_prompt,
+                    profile=work_profile,
+                    tasks_raw=work_tasks,
+                    pinned_raw=work_pins,
+                    completed_blocks=completed_blocks,
+                    now_day=now_day,
+                    t0=t0,
+                    finalize_fn=finalize_fn,
+                    current_schedule=payload.get("current_schedule") if isinstance(payload, dict) else None,
+                    pending_target_ids=(
+                        payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint")
+                        if isinstance(payload, dict)
+                        else None
+                    ),
+                    last_task_id=last_task_id,
+                    is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
+                    past_time_checker=past_time_checker,
+                    parser_engine_used=model_used,
+                    parse_ms=parse_ms,
+                )
+                return edit_res
+
             base_ts = int(time.time() * 1000) % 100000
             start_work_idx = len(work_tasks)
             newly_added_tasks: List[Dict[str, Any]] = []
-            raw_payload_atts = payload.get("attachments") if isinstance(payload, dict) else None
             q_dur_exec = extract_quantified_duration_spec(
                 raw_prompt or "",
                 attachment_count=len(raw_payload_atts or []),
+            )
+            rel_span_prompt = (
+                extract_relative_day_span(raw_prompt, now_day, profile=work_profile)
+                if raw_prompt
+                else None
             )
             for idx_s, spec in enumerate(specs):
                 title = str(spec.title or "").strip()
@@ -2194,6 +2317,9 @@ def _execute_brain_plan_inner(
                     _strip_accents(title).lower(),
                 ):
                     title = _clean_conversational_title(title) or title
+                cleaned_span_title = strip_temporal_span_and_quota_clauses(title)
+                if cleaned_span_title and len(cleaned_span_title) >= 2:
+                    title = cleaned_span_title
 
                 if is_neg_day_prompt and neg_weekdays:
                     matched_habit_idx = next(
@@ -2255,9 +2381,27 @@ def _execute_brain_plan_inner(
 
                 target_day = _normalize_day_label(spec.deadline_day, now_day)
                 sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None
-                if (target_day.startswith("Next ") or (sa_day_norm and sa_day_norm.startswith("Next "))) and int(
-                    getattr(work_profile, "horizon_days", 7) or 7
-                ) < 14:
+                max_days_span_val: Optional[int] = getattr(spec, "max_days_span", None)
+                target_chunks_val: Optional[int] = getattr(spec, "target_chunk_count", None)
+                if rel_span_prompt and len(specs) == 1:
+                    target_day = str(rel_span_prompt["deadline_day"])
+                    sa_day_norm = str(rel_span_prompt["start_after_day"])
+                    max_days_span_val = int(rel_span_prompt["max_days_span"])
+                eff_span_exec = (
+                    int(rel_span_prompt["span_days"])
+                    if (rel_span_prompt and len(specs) == 1)
+                    else max_days_span_val
+                )
+                quota_exec = (
+                    extract_daily_quota_and_sessions(raw_prompt, span_days=eff_span_exec)
+                    if (raw_prompt and len(specs) == 1)
+                    else {}
+                )
+                if (
+                    target_day.startswith("Next ")
+                    or (sa_day_norm and sa_day_norm.startswith("Next "))
+                    or (rel_span_prompt and len(specs) == 1 and rel_span_prompt.get("needs_14d"))
+                ) and int(getattr(work_profile, "horizon_days", 7) or 7) < 14:
                     work_profile = work_profile.model_copy(update={"horizon_days": 14})
 
                 # DEF-1: strip hallucinated clock windows when raw_prompt didn't give clock times
@@ -2380,7 +2524,76 @@ def _execute_brain_plan_inner(
                     buf_mode = "NONE"
                     is_split = False
                 else:
-                    if q_dur_exec.get("is_per_item") and q_dur_exec.get("per_item_duration_min"):
+                    if (
+                        raw_prompt
+                        and len(specs) == 1
+                        and not raw_payload_atts
+                        and not pending_draft
+                        and not quota_exec.get("total_duration_min")
+                        and not quota_exec.get("per_day_duration_min")
+                        and not q_dur_exec.get("per_item_duration_min")
+                        and not has_explicit_duration_signal(raw_prompt)
+                    ):
+                        partial_cl = {
+                            "title": title,
+                            "deadline_day": target_day,
+                            "deadline_time": dl_time,
+                            "category": cat,
+                            "priority": max(1, min(5, int(spec.priority or 3))),
+                            "cognitive_load": max(1, min(3, int(spec.cognitive_load or 2))),
+                            "preferred_window": pref_win,
+                            "avoid_windows": avoid_wins,
+                            "avoid_days": _normalize_avoid_days(getattr(spec, "avoid_days", None)),
+                            "start_after_day": sa_day_norm,
+                            "start_after_time": _normalize_hhmm(spec.start_after_time),
+                            "max_days_span": max_days_span_val,
+                            "target_chunk_count": getattr(spec, "target_chunk_count", None),
+                        }
+                        clean_partial = {k: v for k, v in partial_cl.items() if v is not None and v != []}
+                        span_note = (
+                            f" trong **{max_days_span_val} ngày** (tới {_WEEKDAY_VI_MAP.get(target_day, target_day)})"
+                            if max_days_span_val
+                            else f" (hạn **{_WEEKDAY_VI_MAP.get(target_day, target_day)}**)"
+                        )
+                        dur_chips = (
+                            [
+                                {"label": "⏱ Mỗi ngày 45 phút", "prompt": "mỗi ngày 45 phút"},
+                                {"label": "⏱ Mỗi ngày 1 tiếng", "prompt": "mỗi ngày 1 tiếng"},
+                                {"label": "⏱ Tổng cộng 2 tiếng", "prompt": "tổng cộng 2 tiếng"},
+                                {"label": "⏱ Tổng cộng 3 tiếng", "prompt": "tổng cộng 3 tiếng"},
+                            ]
+                            if max_days_span_val and max_days_span_val >= 2
+                            else [
+                                {"label": "⏱ 45 phút", "prompt": "khoảng 45 phút"},
+                                {"label": "⏱ 60 phút", "prompt": "khoảng 60 phút"},
+                                {"label": "⏱ 90 phút", "prompt": "khoảng 90 phút"},
+                                {"label": "⏱ 2 tiếng", "prompt": "khoảng 2 tiếng"},
+                            ]
+                        )
+                        return _rollback(
+                            _non_applied(
+                                status="NEEDS_CLARIFICATION",
+                                intent="ADD_TASK",
+                                reply_vi=f"Bạn dự kiến dành **bao lâu** cho **{title}**{span_note}?",
+                                profile=profile,
+                                tasks_raw=tasks_raw,
+                                pinned_raw=pinned_raw,
+                                t0=t0,
+                                pending_draft={
+                                    "intent": "LLM_FOLLOWUP",
+                                    "missing_fields": ["duration_min"],
+                                    "partial_task": clean_partial,
+                                },
+                                missing_fields=["duration_min"],
+                                quick_chips=dur_chips,
+                                meta=meta,
+                                plan_summary_vi="Thiếu thời lượng làm việc — hỏi 1 bước nhưng vẫn giữ nguyên hạn và khung ngày đã hiểu.",
+                            )
+                        )
+
+                    if quota_exec.get("total_duration_min"):
+                        dur_min = max(15, round_up_to_15(int(quota_exec["total_duration_min"])))
+                    elif q_dur_exec.get("is_per_item") and q_dur_exec.get("per_item_duration_min"):
                         dur_min = max(15, round_up_to_15(int(q_dur_exec["per_item_duration_min"])))
                     else:
                         dur_min = max(15, round_up_to_15(int(spec.duration_min or 60)))
@@ -2403,14 +2616,24 @@ def _execute_brain_plan_inner(
                     start_after_iso = None
                     if sa_day_norm:
                         sa_iso = _date_iso_for_weekday(work_profile, sa_day_norm)
-                        sa_t = sa_time_norm or "08:00"
+                        sa_t = sa_time_norm or "00:00"
                         start_after_iso = f"{sa_iso}T{sa_t}:00+07:00"
                     buf_mode = "NONE" if q_dur_exec.get("is_exact_duration") else "COGNITIVE_LOAD"
-                    is_split = (
-                        False
-                        if (q_dur_exec.get("is_per_item") and dur_min <= 180)
-                        else (bool(spec.is_splittable) if spec.is_splittable is not None else (dur_min > 180))
+                    target_chunks_val: Optional[int] = (
+                        int(quota_exec["target_chunk_count"])
+                        if quota_exec.get("target_chunk_count")
+                        else getattr(spec, "target_chunk_count", None)
                     )
+                    if q_dur_exec.get("is_per_item") and dur_min <= 180:
+                        is_split = False
+                    elif target_chunks_val and target_chunks_val >= 2:
+                        is_split = True
+                    elif max_days_span_val and max_days_span_val >= 2 and dur_min >= 60 and spec.is_splittable is not False:
+                        is_split = True
+                    elif spec.is_splittable is not None:
+                        is_split = bool(spec.is_splittable)
+                    else:
+                        is_split = dur_min > 180
 
                 h4_resp = _check_h4_window_feasibility(
                     title=title,
@@ -2445,8 +2668,29 @@ def _execute_brain_plan_inner(
                         has_any_dag = True
 
                 new_tid = f"T_CHAT_{base_ts}_{len(work_tasks) + 1}_{idx_s + 1}"
-                min_c = 45 if is_split else dur_min
-                max_c = 90 if is_split else max(180, dur_min)
+                if not is_split:
+                    task_kwargs: Dict[str, Any] = {
+                        "work_rhythm": "FLOW",
+                        "min_chunk_min": dur_min,
+                        "max_chunk_min": max(180, dur_min),
+                    }
+                elif target_chunks_val and target_chunks_val >= 2:
+                    per_c = max(15, round_up_to_15(dur_min // target_chunks_val))
+                    min_c = max(15, min(per_c, 45))
+                    max_c = max(min_c, per_c)
+                    task_kwargs = {
+                        "min_chunk_min": min_c,
+                        "max_chunk_min": max_c,
+                        "target_chunk_count": target_chunks_val,
+                    }
+                else:
+                    # Leave work_rhythm / chunk bounds unset on Task so profile.default_work_rhythm applies cleanly
+                    task_kwargs = {}
+                if max_days_span_val is not None:
+                    task_kwargs["max_days_span"] = max_days_span_val
+                if target_chunks_val is not None and "target_chunk_count" not in task_kwargs:
+                    task_kwargs["target_chunk_count"] = target_chunks_val
+
                 task_obj = Task(
                     task_id=new_tid,
                     title=title,
@@ -2457,15 +2701,13 @@ def _execute_brain_plan_inner(
                     category=cat,
                     cognitive_load=max(1, min(3, int(spec.cognitive_load or 2))),
                     is_splittable=is_split,
-                    work_rhythm=None if is_split else "FLOW",
-                    min_chunk_min=min_c,
-                    max_chunk_min=max_c,
                     preferred_window=pref_win,
                     avoid_windows=avoid_wins,
                     avoid_days=_normalize_avoid_days(getattr(spec, "avoid_days", None)),
                     start_after=start_after_iso,
                     buffer_mode=buf_mode,
                     depends_on=deps,
+                    **task_kwargs,
                 )
                 enriched = enrich_task_trace_metadata(task_obj.model_dump(mode="json"))
 

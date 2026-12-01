@@ -443,10 +443,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
   const prevTasks = (state.tasks || []).map((t) => ({ ...t }));
   const preChatUndoSnap = captureUndoSnapshot(state);
   try {
-    const latestPendingMsg = [...targetStream]
-      .slice(0, -1)
-      .reverse()
-      .find((m) => m?.proposalBundle && m.proposalBundle.status === "PENDING");
+    const altStream = isCopilot ? (state.chatMessages || []) : (state.copilotMessages || []);
+    const findPendingMsg = (stream) =>
+      [...stream]
+        .reverse()
+        .find((m) => m?.proposalBundle && m.proposalBundle.status === "PENDING");
+    const latestPendingMsg =
+      findPendingMsg(targetStream.slice(0, -1)) || findPendingMsg(altStream);
     const pendBundlePayload = latestPendingMsg
       ? {
           msg_id: latestPendingMsg.id,
@@ -457,6 +460,8 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
           candidate_commitments: latestPendingMsg.proposalBundle.candidate_commitments,
           candidate_tasks: latestPendingMsg.proposalBundle.candidate_tasks,
           candidate_pinned_blocks: latestPendingMsg.proposalBundle.candidate_pinned_blocks,
+          mutated_task_id: latestPendingMsg.proposalBundle.mutated_task_id || null,
+          options: latestPendingMsg.proposalBundle.options || [],
           target_task_ids:
             latestPendingMsg.proposalBundle.target_task_ids ||
             latestPendingMsg.proposalBundle.options?.[0]?.target_task_ids ||
@@ -571,7 +576,15 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     if (attachedBundle) {
       attachedBundle._baseRevision = state.scheduleRevision;
     }
-    if (latestPendingMsg && (res.supersedes_pending_proposal || (isProposedOptions && res.intent === "REARRANGE_TASKS"))) {
+    if (res.mutated_task_id) {
+      state.lastMutatedTaskId = res.mutated_task_id;
+    } else if (attachedBundle?.mutated_task_id) {
+      state.lastMutatedTaskId = attachedBundle.mutated_task_id;
+    }
+    if (
+      latestPendingMsg &&
+      (res.supersedes_pending_proposal || isProposedOptions || isAutoApplied || res.finalized)
+    ) {
       latestPendingMsg.proposalBundle.status = "SUPERSEDED";
     }
 
