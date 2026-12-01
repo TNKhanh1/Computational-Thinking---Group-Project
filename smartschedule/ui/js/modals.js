@@ -359,6 +359,11 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
   const isPinned = pinnedIds.has(block.block_id) || block.state === "PINNED";
   const doneInfo = state.completedBlocks[block.block_id];
   const srcTask = state.tasks.find((t) => t.task_id === block.task_id);
+  const srcHabit = !srcTask
+    ? (state.commitments?.personal_habits || []).find(
+        (h) => h.habit_id === block.task_id || (String(block.category || "").toUpperCase() === "HABIT" && h.name === block.title)
+      )
+    : null;
   const currentTaskDur = Math.max(15, Number(srcTask?.duration_min || block.duration_min || 60));
   const load = Number(block.cognitive_load || 2);
   const energyVal = Number(block.energy_level);
@@ -432,6 +437,8 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
       <button type="button" class="btn" id="btnModalTogglePin">${isPinned ? "Bỏ ghim" : isDev ? "📌 Ghim (PINNED)" : "📌 Ghim"}</button>
       ${srcTask ? `<button type="button" class="btn" id="btnModalEditTask">✏️ Sửa task</button>` : ""}
       ${srcTask ? `<button type="button" class="btn btn-danger" id="btnModalDeleteTask">🗑️ Xóa task</button>` : ""}
+      ${srcHabit ? `<button type="button" class="btn" id="btnModalEditHabit">✏️ Sửa thói quen</button>` : ""}
+      ${srcHabit ? `<button type="button" class="btn btn-danger" id="btnModalDeleteHabit">🗑️ Xóa thói quen</button>` : ""}
     </div>
 
     <!-- Bảng tùy chọn khi bấm "Chưa hoàn thành" -->
@@ -649,6 +656,14 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     callbacks.onEditTask?.(block.task_id);
   });
   body.querySelector("#btnModalDeleteTask")?.addEventListener("click", () => callbacks.onDeleteTask?.(block.task_id));
+  body.querySelector("#btnModalEditHabit")?.addEventListener("click", () => {
+    callbacks.onClose?.();
+    if (srcHabit) callbacks.onEditHabit?.(srcHabit.habit_id);
+  });
+  body.querySelector("#btnModalDeleteHabit")?.addEventListener("click", () => {
+    callbacks.onClose?.();
+    if (srcHabit) callbacks.onDeleteHabit?.(srcHabit.habit_id);
+  });
   body.querySelector("#btnSubmitCheckin").addEventListener("click", () => {
     const actualMin = Number(body.querySelector("#inpActualMin").value) || block.duration_min;
     callbacks.onCheckinBlock(block, actualMin);

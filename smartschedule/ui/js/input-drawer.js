@@ -514,10 +514,23 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
   const sleep = state.commitments.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
   const sleepHours = computeSleepHours(sleep.daily_start_time, sleep.daily_end_time);
   const fixedList = state.commitments.fixed_events || [];
+  const editingFixed = state.editingFixedEventId
+    ? fixedList.find((ev) => ev.event_id === state.editingFixedEventId) || null
+    : null;
+  const editingFixedDays = editingFixed
+    ? Array.isArray(editingFixed.day_of_week)
+      ? new Set(editingFixed.day_of_week)
+      : String(editingFixed.day_of_week || "").toUpperCase() === "ALL"
+        ? new Set(WEEKDAYS_EN)
+        : new Set([editingFixed.day_of_week])
+    : new Set(["Monday"]);
 
   const fixedRowsHtml = fixedList
     .map((ev) => {
-      const daysStr = Array.isArray(ev.day_of_week) ? ev.day_of_week.join(", ") : ev.day_of_week;
+      const daysStr =
+        String(ev.day_of_week || "").toUpperCase() === "ALL"
+          ? "Hằng ngày (T2–CN)"
+          : humanizeWeekdaysVi(Array.isArray(ev.day_of_week) ? ev.day_of_week.join(", ") : ev.day_of_week);
       return `
         <div class="summary-row">
           <div>
@@ -526,7 +539,10 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
               ${esc(CATEGORY_LABELS[ev.category] || ev.category)} · ${esc(daysStr)} · ${esc(ev.start_time)}–${esc(ev.end_time)}
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-danger" data-del-fixed="${esc(ev.event_id)}">🗑️</button>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button type="button" class="btn btn-sm" data-edit-fixed="${esc(ev.event_id)}">✏️ Sửa</button>
+            <button type="button" class="btn btn-sm btn-danger" data-del-fixed="${esc(ev.event_id)}">🗑️</button>
+          </div>
         </div>`;
     })
     .join("");
@@ -570,24 +586,29 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
       </div>
     </div>
 
-    <!-- 2. Thêm sự kiện cố định -->
-    <form id="frmFixedEvent" class="card" style="padding:14px;display:flex;flex-direction:column;gap:12px;">
+    <!-- 2. Thêm / Sửa sự kiện cố định -->
+    <form id="frmFixedEvent" class="card" style="padding:14px;display:flex;flex-direction:column;gap:12px;${editingFixed ? "border:1.5px solid var(--p-accent);" : ""}">
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-        <h3>🏫 Thêm lịch cố định (Lớp học, Bữa ăn, Làm thêm, CLB)</h3>
-        <button type="button" class="btn btn-sm" id="btnAddQuickMeals">+ Tạo nhanh 3 bữa ăn mẫu (Sáng / Trưa / Tối)</button>
+        <h3>${editingFixed ? `✏️ Đang sửa lịch cố định: ${esc(editingFixed.title)}` : "🏫 Thêm lịch cố định (Lớp học, Bữa ăn, Làm thêm, CLB)"}</h3>
+        ${
+          editingFixed
+            ? `<button type="button" class="btn btn-sm" id="btnCancelEditFixed">Hủy sửa</button>`
+            : `<button type="button" class="btn btn-sm" id="btnAddQuickMeals">+ Tạo nhanh 3 bữa ăn mẫu (Sáng / Trưa / Tối)</button>`
+        }
       </div>
       <div class="form-grid-2">
         <div class="field">
           <label for="inpFixedTitle">Tên sự kiện *</label>
-          <input type="text" id="inpFixedTitle" class="input" required placeholder="VD: Lý thuyết CTDL & Giải thuật" />
+          <input type="text" id="inpFixedTitle" class="input" required value="${esc(editingFixed?.title || "")}" placeholder="VD: Lý thuyết CTDL & Giải thuật" />
         </div>
         <div class="field">
           <label for="inpFixedCat">Phân loại</label>
           <select id="inpFixedCat" class="select">
-            <option value="ACADEMIC_CLASS">Lớp học (ACADEMIC_CLASS)</option>
-            <option value="MEAL">Bữa ăn (MEAL)</option>
-            <option value="WORK">Làm thêm (WORK)</option>
-            <option value="MEETING">Họp / CLB (MEETING)</option>
+            <option value="ACADEMIC_CLASS" ${(editingFixed?.category || "ACADEMIC_CLASS") === "ACADEMIC_CLASS" ? "selected" : ""}>Lớp học trên trường</option>
+            <option value="MEAL" ${editingFixed?.category === "MEAL" ? "selected" : ""}>Bữa ăn hằng ngày</option>
+            <option value="WORK" ${editingFixed?.category === "WORK" ? "selected" : ""}>Làm thêm</option>
+            <option value="MEETING" ${editingFixed?.category === "MEETING" ? "selected" : ""}>Họp / CLB</option>
+            <option value="PERSONAL" ${editingFixed?.category === "PERSONAL" ? "selected" : ""}>Sinh hoạt cố định khác</option>
           </select>
         </div>
       </div>
@@ -597,7 +618,7 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
           ${WEEKDAYS_EN.map(
             (en, i) => `
             <label class="pill-choice" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" name="chkFixedDay" value="${en}" ${i === 0 ? "checked" : ""} />
+              <input type="checkbox" name="chkFixedDay" value="${en}" ${editingFixedDays.has(en) ? "checked" : ""} />
               <span>${WEEKDAYS_VI_SHORT[i]}</span>
             </label>`
           ).join("")}
@@ -606,14 +627,14 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
       <div class="form-grid-3">
         <div class="field">
           <label for="inpFixedStart">Từ giờ</label>
-          <input type="time" id="inpFixedStart" class="input mono" value="08:00" required />
+          <input type="time" id="inpFixedStart" class="input mono" value="${esc(editingFixed?.start_time || "08:00")}" required />
         </div>
         <div class="field">
           <label for="inpFixedEnd">Đến giờ</label>
-          <input type="time" id="inpFixedEnd" class="input mono" value="10:30" required />
+          <input type="time" id="inpFixedEnd" class="input mono" value="${esc(editingFixed?.end_time || "10:30")}" required />
         </div>
         <div class="field" style="justify-content:flex-end;">
-          <button type="submit" class="btn btn-primary" style="margin-top:auto;">➕ Thêm sự kiện cố định</button>
+          <button type="submit" class="btn btn-primary" style="margin-top:auto;">${editingFixed ? "💾 Lưu thay đổi" : "➕ Thêm sự kiện cố định"}</button>
         </div>
       </div>
     </form>
@@ -657,7 +678,7 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
   bodyEl.querySelector("#inpSleepStart").addEventListener("change", updateSleep);
   bodyEl.querySelector("#inpSleepEnd").addEventListener("change", updateSleep);
 
-  // Add fixed event
+  // Add / Update fixed event
   bodyEl.querySelector("#frmFixedEvent").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const title = bodyEl.querySelector("#inpFixedTitle").value.trim();
@@ -669,22 +690,43 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
       callbacks.onToast("Vui lòng nhập tên, chọn ít nhất 1 thứ và đảm bảo giờ kết thúc sau giờ bắt đầu.", "warn");
       return;
     }
+    const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
     state.commitments.fixed_events = state.commitments.fixed_events || [];
-    state.commitments.fixed_events.push({
-      event_id: `FE_${Date.now().toString().slice(-5)}`,
-      title,
-      day_of_week: days.length === 1 ? days[0] : days,
-      start_time,
-      end_time,
-      category,
-    });
+    if (editingFixed) {
+      const idx = state.commitments.fixed_events.findIndex((e) => e.event_id === editingFixed.event_id);
+      if (idx >= 0) {
+        state.commitments.fixed_events[idx] = {
+          ...state.commitments.fixed_events[idx],
+          title,
+          day_of_week,
+          start_time,
+          end_time,
+          category,
+        };
+      }
+      state.editingFixedEventId = null;
+    } else {
+      state.commitments.fixed_events.push({
+        event_id: `FE_${Date.now().toString().slice(-5)}`,
+        title,
+        day_of_week,
+        start_time,
+        end_time,
+        category,
+      });
+    }
     invalidateSolverCaches();
     renderInputModal(modalRoot, callbacks);
-    callbacks.onDataMutated("Đã thêm lịch cố định.");
+    callbacks.onDataMutated(editingFixed ? `Đã cập nhật lịch cố định "${title}".` : "Đã thêm lịch cố định.");
+  });
+
+  bodyEl.querySelector("#btnCancelEditFixed")?.addEventListener("click", () => {
+    state.editingFixedEventId = null;
+    renderInputModal(modalRoot, callbacks);
   });
 
   // Quick 3 meals
-  bodyEl.querySelector("#btnAddQuickMeals").addEventListener("click", () => {
+  bodyEl.querySelector("#btnAddQuickMeals")?.addEventListener("click", () => {
     state.commitments.fixed_events = state.commitments.fixed_events || [];
     const existingIds = new Set(state.commitments.fixed_events.map((e) => e.event_id));
     const meals = [
@@ -708,10 +750,18 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
     }
   });
 
-  // Delete fixed event
+  // Edit / Delete fixed event
+  bodyEl.querySelectorAll("[data-edit-fixed]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.editingFixedEventId = btn.getAttribute("data-edit-fixed");
+      renderInputModal(modalRoot, callbacks);
+      bodyEl.querySelector("#frmFixedEvent")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+  );
   bodyEl.querySelectorAll("[data-del-fixed]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-del-fixed");
+      if (state.editingFixedEventId === id) state.editingFixedEventId = null;
       state.commitments.fixed_events = (state.commitments.fixed_events || []).filter((e) => e.event_id !== id);
       invalidateSolverCaches();
       renderInputModal(modalRoot, callbacks);
@@ -758,6 +808,9 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
   const nowTimeVal = nowMatch ? nowMatch[2] : "08:00";
 
   const habits = state.commitments.personal_habits || [];
+  const editingHabit = state.editingHabitId
+    ? habits.find((h) => h.habit_id === state.editingHabitId) || null
+    : null;
   const cal = state.calibration;
 
   const habitRowsHtml = habits
@@ -770,7 +823,10 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
             ${esc(WINDOW_LABELS[h.preferred_window] || h.preferred_window)} · ${h.frequency_per_week} buổi/tuần · ${h.duration_min}p/buổi
           </div>
         </div>
-        <button type="button" class="btn btn-sm btn-danger" data-del-habit="${esc(h.habit_id)}">🗑️</button>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button type="button" class="btn btn-sm" data-edit-habit="${esc(h.habit_id)}">✏️ Sửa</button>
+          <button type="button" class="btn btn-sm btn-danger" data-del-habit="${esc(h.habit_id)}">🗑️</button>
+        </div>
       </div>`
     )
     .join("");
@@ -829,7 +885,7 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
             <option value="HABIT_NONE" ${bufMode === "HABIT" && (!estHabit || estHabit === "RARELY") ? "selected" : ""}>Không dùng đệm (1.00x gốc)</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field dev-mode-only">
           <label>Hiệu chỉnh tự động từ lịch sử Check-in M7 (EWMA)</label>
           <div style="font-size:12px;padding:8px 10px;border-radius:var(--r-sm);background:var(--p-bg);border:1px solid var(--p-line);">
             ${
@@ -842,29 +898,32 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
       </div>
     </div>
 
-    <!-- 3. Thói quen lặp (duy nhất 1 chỗ quản lý) -->
-    <form id="frmAddHabit" class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
-      <h3>🌱 Thói quen lặp hằng tuần (PersonalHabit)</h3>
+    <!-- 3. Thói quen lặp hằng ngày / hằng tuần -->
+    <form id="frmAddHabit" class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;${editingHabit ? "border:1.5px solid var(--p-accent);" : ""}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <h3>${editingHabit ? `✏️ Đang sửa thói quen: ${esc(editingHabit.name)}` : "🌱 Thói quen hằng ngày / hằng tuần"}</h3>
+        ${editingHabit ? `<button type="button" class="btn btn-sm" id="btnCancelEditHabit">Hủy sửa</button>` : ""}
+      </div>
       <div class="form-grid-3">
         <div class="field">
           <label for="inpHabitName">Tên thói quen *</label>
-          <input type="text" id="inpHabitName" class="input" required placeholder="VD: Chạy bộ / Đọc sách" />
+          <input type="text" id="inpHabitName" class="input" required value="${esc(editingHabit?.name || "")}" placeholder="VD: Chạy bộ / Đọc sách" />
         </div>
         <div class="field">
           <label for="inpHabitWindow">Buổi ưu tiên</label>
           <select id="inpHabitWindow" class="select">
-            <option value="MORNING">Sáng (06–12h)</option>
-            <option value="AFTERNOON">Chiều (12–18h)</option>
-            <option value="EVENING">Tối (18–23h)</option>
-            <option value="ANYTIME">Linh hoạt</option>
+            <option value="MORNING" ${editingHabit?.preferred_window === "MORNING" ? "selected" : ""}>Sáng (06–12h)</option>
+            <option value="AFTERNOON" ${editingHabit?.preferred_window === "AFTERNOON" ? "selected" : ""}>Chiều (12–18h)</option>
+            <option value="EVENING" ${(editingHabit?.preferred_window || "EVENING") === "EVENING" ? "selected" : ""}>Tối (18–23h)</option>
+            <option value="ANYTIME" ${editingHabit?.preferred_window === "ANYTIME" ? "selected" : ""}>Linh hoạt</option>
           </select>
         </div>
         <div class="field">
-          <label>Tần suất & Thời lượng</label>
+          <label>Số buổi/tuần &amp; Phút/buổi</label>
           <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;">
-            <input type="number" id="inpHabitFreq" class="input mono" min="1" max="7" value="3" title="Buổi/tuần" />
-            <input type="number" id="inpHabitDur" class="input mono" min="15" step="15" value="30" title="Phút/buổi" />
-            <button type="submit" class="btn btn-primary">➕</button>
+            <input type="number" id="inpHabitFreq" class="input mono" min="1" max="7" value="${editingHabit?.frequency_per_week || 3}" title="Buổi/tuần" />
+            <input type="number" id="inpHabitDur" class="input mono" min="15" step="15" value="${editingHabit?.duration_min || 30}" title="Phút/buổi" />
+            <button type="submit" class="btn btn-primary">${editingHabit ? "💾 Lưu" : "➕ Thêm"}</button>
           </div>
         </div>
       </div>
@@ -931,29 +990,60 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
     bodyEl.querySelector(sel).addEventListener("change", saveTemporalAndBuffer)
   );
 
-  // Add habit
+  // Add / Update habit
   bodyEl.querySelector("#frmAddHabit").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const name = bodyEl.querySelector("#inpHabitName").value.trim();
     if (!name) return;
+    const preferred_window = bodyEl.querySelector("#inpHabitWindow").value;
+    const frequency_per_week = Math.max(1, Math.min(7, Number(bodyEl.querySelector("#inpHabitFreq").value) || 3));
+    const duration_min = Math.max(15, Math.ceil((Number(bodyEl.querySelector("#inpHabitDur").value) || 30) / 15) * 15);
     state.commitments.personal_habits = state.commitments.personal_habits || [];
-    state.commitments.personal_habits.push({
-      habit_id: `HABIT_${Date.now().toString().slice(-4)}`,
-      name,
-      preferred_window: bodyEl.querySelector("#inpHabitWindow").value,
-      frequency_per_week: Math.max(1, Math.min(7, Number(bodyEl.querySelector("#inpHabitFreq").value) || 3)),
-      duration_min: Math.max(15, Math.ceil((Number(bodyEl.querySelector("#inpHabitDur").value) || 30) / 15) * 15),
-      category: "HABIT",
-      cognitive_load: 1,
-    });
+    if (editingHabit) {
+      const idx = state.commitments.personal_habits.findIndex((h) => h.habit_id === editingHabit.habit_id);
+      if (idx >= 0) {
+        state.commitments.personal_habits[idx] = {
+          ...state.commitments.personal_habits[idx],
+          name,
+          preferred_window,
+          frequency_per_week,
+          duration_min,
+        };
+      }
+      state.editingHabitId = null;
+    } else {
+      state.commitments.personal_habits.push({
+        habit_id: `HABIT_${Date.now().toString().slice(-4)}`,
+        name,
+        preferred_window,
+        frequency_per_week,
+        duration_min,
+        category: "HABIT",
+        cognitive_load: 1,
+      });
+    }
     invalidateSolverCaches();
     renderInputModal(modalRoot, callbacks);
-    callbacks.onDataMutated("Đã thêm thói quen hằng tuần.");
+    callbacks.onDataMutated(editingHabit ? `Đã cập nhật thói quen "${name}".` : "Đã thêm thói quen hằng tuần.");
   });
+
+  bodyEl.querySelector("#btnCancelEditHabit")?.addEventListener("click", () => {
+    state.editingHabitId = null;
+    renderInputModal(modalRoot, callbacks);
+  });
+
+  bodyEl.querySelectorAll("[data-edit-habit]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.editingHabitId = btn.getAttribute("data-edit-habit");
+      renderInputModal(modalRoot, callbacks);
+      bodyEl.querySelector("#frmAddHabit")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+  );
 
   bodyEl.querySelectorAll("[data-del-habit]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-del-habit");
+      if (state.editingHabitId === id) state.editingHabitId = null;
       state.commitments.personal_habits = (state.commitments.personal_habits || []).filter((h) => h.habit_id !== id);
       invalidateSolverCaches();
       renderInputModal(modalRoot, callbacks);

@@ -624,29 +624,26 @@
   transform: translateY(-1px);
 }
 
-/* Bottom-Left Collapsible Unconfirmed Past Bar (`^`) */
+/* Bottom-Right Collapsible Unconfirmed Past Bar (`^`) */
 .unconfirmed-past-drawer {
   position: fixed;
-  left: 82px;
+  right: 18px;
+  left: auto;
   bottom: 14px;
   z-index: 55;
-  width: min(410px, calc(100vw - 100px));
+  width: min(410px, calc(100vw - 36px));
   border-radius: 12px;
   background: var(--p-surface);
   border: 1.5px solid rgba(239, 68, 68, 0.55);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
   overflow: hidden;
-  transition: left 0.2s ease, transform 0.18s ease;
-}
-
-body.left-sidebar-open .unconfirmed-past-drawer {
-  left: 256px;
+  transition: right 0.2s ease, transform 0.18s ease;
 }
 
 @media (max-width: 860px) {
-  .unconfirmed-past-drawer,
-  body.left-sidebar-open .unconfirmed-past-drawer {
-    left: 14px;
+  .unconfirmed-past-drawer {
+    right: 14px;
+    left: auto;
     width: calc(100vw - 28px);
   }
 }

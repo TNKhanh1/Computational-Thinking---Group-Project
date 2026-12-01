@@ -466,33 +466,21 @@ export function renderBiorhythmView(container, callbacks) {
   const recoveryStyle = String(comm.recovery_style || bioMeta.recovery_style || "MODERATE_BREAK").toUpperCase();
   const lateEnergy = String(comm.late_evening_energy || bioMeta.late_evening_energy || (getEnergyForHour(comm, 23) >= 2 ? "HIGH" : "MEDIUM")).toUpperCase();
   const horizonDays = Number(comm.horizon_days || 14);
-  const cal = state.calibration?.calibration || null;
 
   const habitChipsHtml = habits.length
     ? habits
         .map((h) => {
           const avoid = Array.isArray(h.avoid_days) && h.avoid_days.length ? ` · né ${humanizeWeekdaysVi(h.avoid_days.join(", "))}` : "";
-          return `<span class="bio-meta-chip">🔁 ${esc(h.name)} (${h.frequency_per_week}b/tuần · ${h.duration_min}p · ${esc(WINDOW_LABELS[h.preferred_window] || h.preferred_window)}${esc(avoid)})</span>`;
+          return `<button type="button" class="bio-meta-chip" data-bio-edit-habit="${esc(h.habit_id)}" style="cursor:pointer;" title="Nhấn để sửa thói quen">🔁 ${esc(h.name)} (${h.frequency_per_week}b/tuần · ${h.duration_min}p · ${esc(WINDOW_LABELS[h.preferred_window] || h.preferred_window)}${esc(avoid)}) ✏️</button>`;
         })
         .join("")
     : `<span class="bio-meta-chip is-muted">Chưa có thói quen lặp</span>`;
 
   const mealChipsHtml = mealEvents.length
     ? mealEvents
-        .map((m) => `<span class="bio-meta-chip">🍽️ ${esc(m.title)} (${esc(m.start_time)}–${esc(m.end_time)})</span>`)
+        .map((m) => `<button type="button" class="bio-meta-chip" data-bio-edit-fixed="${esc(m.event_id)}" style="cursor:pointer;" title="Nhấn để sửa khung giờ ăn">🍽️ ${esc(m.title)} (${esc(m.start_time)}–${esc(m.end_time)}) ✏️</button>`)
         .join("")
     : `<span class="bio-meta-chip is-muted">Chưa đặt giờ bữa ăn</span>`;
-
-  const calHtml = cal
-    ? cal.ready_to_apply
-      ? `<div class="bio-cal-row">
-           <span>📈 <strong>Hiệu chuẩn M7 (EWMA):</strong> ${cal.sample_count} phiên (${cal.mean_ratio}x thực/ước) → gợi ý <strong class="mono">×${Number(cal.recommended_alpha_light).toFixed(2)} / ×${Number(cal.recommended_alpha_heavy).toFixed(2)}</strong></span>
-           <button type="button" class="btn btn-primary btn-sm" id="btnBioApplyCalibrationAlpha">✨ Áp dụng hệ số gợi ý</button>
-         </div>`
-      : `<div class="bio-cal-row is-pending">
-           <span>📈 <strong>Hiệu chuẩn M7 (EWMA):</strong> Đang thu thập <strong>${cal.sample_count}/${cal.min_samples_required}</strong> phiên hoàn thành thực tế để tự động đề xuất hệ số đệm cá nhân.</span>
-         </div>`
-    : "";
 
   const barsHtml = (summary.period_mood_bars || [])
     .map(
@@ -631,7 +619,6 @@ export function renderBiorhythmView(container, callbacks) {
           ${mealChipsHtml}
           ${habitChipsHtml}
         </div>
-        ${calHtml}
       </div>
     </section>
   `;
@@ -786,8 +773,16 @@ export function renderBiorhythmView(container, callbacks) {
     );
   });
 
-  container.querySelector("#btnBioApplyCalibrationAlpha")?.addEventListener("click", () => {
-    callbacks.onApplyCalibrationAlpha?.();
+  container.querySelectorAll("[data-bio-edit-habit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.onEditHabit?.(btn.getAttribute("data-bio-edit-habit"));
+    });
+  });
+
+  container.querySelectorAll("[data-bio-edit-fixed]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks.onEditFixedEvent?.(btn.getAttribute("data-bio-edit-fixed"));
+    });
   });
 
   container.querySelector("#btnScrollToBioSummary")?.addEventListener("click", () => {

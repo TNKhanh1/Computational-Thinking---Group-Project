@@ -1894,6 +1894,26 @@ function renderAll() {
     onEditTask: (taskId) => {
       openQuickEditTaskModal(taskId);
     },
+    onEditFixedEvent: (eventId) => {
+      state.editingFixedEventId = eventId;
+      openInputModal("commitments");
+    },
+    onEditHabit: (habitId) => {
+      state.editingHabitId = habitId;
+      openInputModal("profile");
+    },
+    onDeleteHabit: (habitId) => {
+      if (!habitId) return;
+      handleMutateCommitments(
+        () => {
+          state.commitments.personal_habits = (state.commitments.personal_habits || []).filter(
+            (h) => h.habit_id !== habitId
+          );
+        },
+        "xóa thói quen",
+        "🗑️ Đã xóa thói quen khỏi lịch tuần."
+      );
+    },
     onDeleteTask: (taskId) => handleDeleteTask(taskId),
     onDeleteCompletedHistory: (entryId) => handleDeleteCompletedHistory(entryId),
     onDeleteFixedEvent: (eventId) => handleDeleteFixedEvent(eventId),
@@ -2585,6 +2605,16 @@ function openQuickAddTaskModal() {
   renderQuickAddTaskModal(modal, {
     onAddTask: (newTask) => handleQuickAddTask(newTask),
     onCommitAttachmentSubtasks: (pl) => handleCommitAttachmentSubtasks(pl),
+    onOpenCommitmentsEditor: () => {
+      closeModal("quickAddTaskModal");
+      state.editingFixedEventId = null;
+      openInputModal("commitments");
+    },
+    onOpenHabitsEditor: () => {
+      closeModal("quickAddTaskModal");
+      state.editingHabitId = null;
+      openInputModal("profile");
+    },
     onToast: (msg, tone) => showToast(msg, tone),
   });
   openModal("quickAddTaskModal");
@@ -2772,6 +2802,22 @@ function openBlockModal(blockId, focusSection = null) {
     onStartLiveFocus: (blk) => ensureLiveFocusController()?.start(blk),
     onEditTask: (tid) => {
       openQuickEditTaskModal(tid);
+    },
+    onEditHabit: (hid) => {
+      state.editingHabitId = hid;
+      openInputModal("profile");
+    },
+    onDeleteHabit: (hid) => {
+      if (!hid) return;
+      handleMutateCommitments(
+        () => {
+          state.commitments.personal_habits = (state.commitments.personal_habits || []).filter(
+            (h) => h.habit_id !== hid
+          );
+        },
+        "xóa thói quen",
+        "🗑️ Đã xóa thói quen khỏi lịch tuần."
+      );
     },
     onDeleteTask: (tid) => handleDeleteTask(tid),
     onCheckinBlock: (blk, mins) => handleCheckinBlock(blk, mins),
@@ -3125,7 +3171,11 @@ function wireStaticListeners() {
 
   // Top bar & Settings buttons
   document.getElementById("btnOpenQuickAddTask")?.addEventListener("click", () => openQuickAddTaskModal());
-  document.getElementById("btnOpenInputModal")?.addEventListener("click", () => openInputModal());
+  document.getElementById("btnOpenFixedHabitsEditor")?.addEventListener("click", () => {
+    state.editingFixedEventId = null;
+    state.editingHabitId = null;
+    openInputModal("commitments");
+  });
   document.getElementById("btnTopWeights")?.addEventListener("click", () => {
     closeAllPopovers();
     fetchSolverWeights(true);

@@ -64,6 +64,7 @@ export const state = {
   inputTab: "tasks", // tasks | commitments | profile
   editingTaskId: null,
   editingFixedEventId: null,
+  editingHabitId: null,
 
   // Dual Independent Chat Streams:
   //   1) Main Assistant (`#viewChat`): `chatMessages`, `pendingAttachments`, `chatModeHint`, `pendingChatDraft`

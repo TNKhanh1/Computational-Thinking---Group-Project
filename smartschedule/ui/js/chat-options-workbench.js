@@ -667,10 +667,6 @@ function _renderWorkbench(root, modal, callbacks) {
     <div class="modal-header" style="padding:12px 18px;">
       <div>
         <h2 style="font-size:15.5px;margin:0;">🛠️ Bàn Xếp Lịch Thủ Công (Kéo-Thả & Công Cụ Trực Tiếp)</h2>
-        <p style="font-size:12px;color:var(--p-muted);margin:2px 0 0;">
-          <strong>Tab Trái (2/3):</strong> Chuột phải vào ô để Bật/Tắt viền Highlight (khóa cố định không cho thuật toán đổi chỗ) ·
-          <strong>Tab Phải (1/3):</strong> Kéo thả qua lại, Chuột phải để Tách / Đổi giờ / Gộp ô.
-        </p>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer;">

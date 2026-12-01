@@ -101,6 +101,17 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
 
   bodyEl.innerHTML = `
     <form id="frmQuickAddTask" class="quick-add-form" novalidate>
+      ${
+        !editingTask
+          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--p-surface-2, var(--p-bg));border:1px solid var(--p-border);font-size:12px;">
+               <span style="color:var(--p-muted);">Chỉnh lịch lặp hằng ngày / hằng tuần:</span>
+               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                 <button type="button" class="btn btn-sm" id="btnQuickGoFixed">📌 Sửa/Thêm lịch cố định</button>
+                 <button type="button" class="btn btn-sm" id="btnQuickGoHabits">🔁 Sửa/Thêm thói quen</button>
+               </div>
+             </div>`
+          : ""
+      }
       <div class="doc-upload-bar">
         <span>📄 Có đề bài / đề cương (<code>.pdf</code>, <code>.md</code>, <code>.txt</code>)?</span>
         <div>
@@ -272,6 +283,8 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     });
   };
 
+  bodyEl.querySelector("#btnQuickGoFixed")?.addEventListener("click", () => callbacks.onOpenCommitmentsEditor?.());
+  bodyEl.querySelector("#btnQuickGoHabits")?.addEventListener("click", () => callbacks.onOpenHabitsEditor?.());
   uploadDocBtn?.addEventListener("click", () => uploadDocInp?.click());
   uploadDocInp?.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
