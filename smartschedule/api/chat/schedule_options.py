@@ -40,6 +40,7 @@ from smartschedule.core.utils import (
     SLOTS_PER_DAY,
     day_time_to_slot,
     parse_day_to_index,
+    parse_iso_datetime,
     parse_time_to_slot_offset,
     round_up_to_15,
     slot_to_day_time,
@@ -157,9 +158,9 @@ def _compute_placement_signature_and_summary(
         bid = str(b.get("block_id") or "")
         tid = str(b.get("task_id") or "")
         tup = (b.get("day"), b.get("start_time"), b.get("end_time"))
-        if tid in target_ids or bid not in base_map or base_map[bid] != tup:
+        is_target = (tid in target_ids) if target_ids else (bid not in base_map or base_map[bid] != tup)
+        if is_target:
             highlighted_ids.append(bid)
-        if tid in target_ids or (not target_ids and (bid not in base_map or base_map[bid] != tup)):
             target_spans.append(
                 (
                     int(b.get("start_slot", 0)),
@@ -217,10 +218,11 @@ def _compute_option_changes_vi(
     new_grp, new_titles = _group(blocks)
 
     def _fmt_spans(spans: List[Tuple[int, str, str, str]]) -> str:
-        parts = [f"{_WEEKDAY_VI_MAP.get(d, d)} {s}–{e}" for _, d, s, e in spans[:2]]
-        if len(spans) > 2:
-            parts.append(f"+{len(spans) - 2} buổi")
-        return ", ".join(parts)
+        prefix = f"(Tách {len(spans)} buổi) " if len(spans) >= 2 and len(new_grp) == 1 else ""
+        parts = [f"{_WEEKDAY_VI_MAP.get(d, d)} {s}–{e}" for _, d, s, e in spans[:4]]
+        if len(spans) > 4:
+            parts.append(f"+{len(spans) - 4} buổi")
+        return prefix + ", ".join(parts)
 
     target_lines: List[str] = []
     for tid, new_spans in new_grp.items():
@@ -233,9 +235,9 @@ def _compute_option_changes_vi(
         title = new_titles.get(tid) or base_titles.get(tid) or tid
         target_lines.append(f"• **{title}**: {_fmt_spans(new_spans)}")
 
-    if len(target_lines) > 5:
-        shown = target_lines[:4]
-        shown.append(f"• và {len(target_lines) - 4} việc khác")
+    if len(target_lines) > 6:
+        shown = target_lines[:5]
+        shown.append(f"• và {len(target_lines) - 5} buổi/việc khác")
         return shown
     return target_lines
 
@@ -266,6 +268,121 @@ def _parse_signature_masks(signatures: List[str]) -> List[FixedEvent]:
     return masks
 
 
+def _is_task_atomic_locked(tm: Task) -> bool:
+    """True when task must remain a single continuous block (explicit clock lock or atomic/FLOW lock)."""
+    if str(getattr(tm, "work_rhythm", "") or "").upper() == "FLOW":
+        return True
+    if "is_splittable" in tm.model_fields_set and not tm.is_splittable and str(getattr(tm, "buffer_mode", "")).upper() == "NONE":
+        return True
+    if tm.start_after and tm.deadline_time and str(tm.deadline_time) != "23:59" and not tm.is_splittable:
+        try:
+            sa_dt = parse_iso_datetime(str(tm.start_after))
+            dl_off = parse_time_to_slot_offset(str(tm.deadline_time), is_end_or_deadline=True)
+            sa_off = (sa_dt.hour * 60 + sa_dt.minute) // 15
+            span_min = (dl_off - sa_off) * 15
+            if 15 <= span_min <= int(tm.duration_min) + 15:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _build_multi_session_subtasks(tm: Task, *, chained: bool = True) -> List[Task]:
+    """
+    Decompose a long Task (`duration_min >= 120`) into 2-6 balanced 15-minute-aligned
+    session sub-tasks (`(Buổi 1/K)`, `(Buổi 2/K)`, ...). Keeps `tm.task_id` on Part 1 so
+    callers tracking `target_task_ids` retain provenance while allowing separate task items.
+    """
+    dur = max(15, round_up_to_15(int(tm.duration_min or 60)))
+    total_q = max(2, dur // 15)
+    if total_q < 4:
+        return []
+    k_hint = getattr(tm, "target_chunk_count", None)
+    if k_hint and int(k_hint) >= 2:
+        k = min(6, int(k_hint), total_q // 2)
+    elif dur >= 300:
+        k = min(6, max(4, round(total_q / 4.0)))
+    elif dur >= 180:
+        k = min(5, max(3, round(total_q / 4.0)))
+    else:
+        # 120-165 min -> 2-3 balanced sessions of 45-60 min
+        k = min(3, max(2, total_q // 3))
+    k = max(2, min(k, total_q // 2))
+    base_s, rem_s = divmod(total_q, k)
+    part_mins = [(base_s + (1 if idx < rem_s else 0)) * 15 for idx in range(k)]
+
+    base_title = re.sub(r"\s*\(Buổi\s*\d+/\d+\)\s*$", "", str(tm.title or "Công việc"), flags=re.IGNORECASE).strip()
+    out: List[Task] = []
+    prev_tid: Optional[str] = None
+    for idx, p_min in enumerate(part_mins):
+        tid_i = tm.task_id if idx == 0 else f"{tm.task_id}_S{idx + 1}"
+        deps = list(tm.depends_on) if idx == 0 else ([prev_tid] if (chained and prev_tid) else list(tm.depends_on))
+        t_part = tm.model_copy(
+            update={
+                "task_id": tid_i,
+                "title": f"{base_title[:72]} (Buổi {idx + 1}/{k})",
+                "duration_min": p_min,
+                "is_splittable": False,
+                "work_rhythm": None,
+                "min_chunk_min": p_min,
+                "max_chunk_min": max(180, p_min),
+                "target_chunk_count": None,
+                "depends_on": deps,
+            },
+            deep=True,
+        )
+        t_part.model_fields_set.update({"is_splittable", "min_chunk_min", "max_chunk_min"})
+        out.append(t_part)
+        prev_tid = tid_i
+    return out
+
+
+def _has_forced_clock_slot(
+    res: Dict[str, Any],
+    candidate_tasks: List[Dict[str, Any]],
+    candidate_profile: CommitmentsProfile,
+    explicit_tids: List[str],
+) -> bool:
+    """
+    True ONLY when the user explicitly forced specific clock start-end hours for this scheduling turn
+    (e.g. '14:00 đến 16:00', 'lúc 19h làm 2 tiếng'), rather than flexible duration/deadline requests.
+    """
+    if res.get("forced_clock_slot"):
+        return True
+    intent = str(res.get("intent") or "")
+    if intent not in ("ADD_TASK", "ADD_TASKS", "MODIFY_TASK", "MODIFY_SCHEDULE", "ADJUST_DEADLINE"):
+        return False
+    if not explicit_tids:
+        return False
+    t_map = {str(t.get("task_id") or ""): t for t in (candidate_tasks or []) if isinstance(t, dict) and t.get("task_id")}
+    matched = [t_map[tid] for tid in explicit_tids if tid in t_map]
+    if not matched:
+        return False
+    for t in matched:
+        if t.get("is_splittable") or (t.get("max_days_span") and int(t["max_days_span"]) >= 2):
+            return False
+        sa_raw = str(t.get("start_after") or "").strip()
+        dl_day = str(t.get("deadline_day") or "").strip()
+        dl_time = str(t.get("deadline_time") or "").strip()
+        if not sa_raw or not dl_day or not dl_time or dl_time == "23:59":
+            return False
+        try:
+            sa_dt = parse_iso_datetime(sa_raw)
+            ws_dt = parse_iso_datetime(candidate_profile.planning_week_start)
+            sa_day_idx = (sa_dt.date() - ws_dt.date()).days
+            dl_day_idx = parse_day_to_index(dl_day)
+            if sa_day_idx != dl_day_idx:
+                return False
+            sa_min = sa_dt.hour * 60 + sa_dt.minute
+            dl_min = int(dl_time.split(":")[0]) * 60 + int(dl_time.split(":")[1])
+            dur = int(t.get("duration_min") or 0)
+            if dur <= 0 or abs((dl_min - sa_min) - dur) > 15:
+                return False
+        except Exception:
+            return False
+    return True
+
+
 def generate_schedule_proposal_options(
     *,
     candidate_profile: CommitmentsProfile,
@@ -286,6 +403,7 @@ def generate_schedule_proposal_options(
     """
     Produce 1-3 genuinely distinct, constraint-valid schedule options without extra LLM calls.
     """
+    baseline_id_set = {str(t.get("task_id") or "") for t in (baseline_tasks_raw or []) if isinstance(t, dict) and t.get("task_id")}
     target_id_list = _identify_target_task_ids(
         baseline_tasks_raw,
         candidate_tasks_raw,
@@ -299,6 +417,7 @@ def generate_schedule_proposal_options(
     base_pin_models = [ScheduleBlock.model_validate(pb) for pb in (baseline_pinned_raw or [])]
     cand_pin_models = [ScheduleBlock.model_validate(pb) for pb in (candidate_pinned_raw or [])]
     cand_task_models = [Task.model_validate(t) for t in (candidate_tasks_raw or [])]
+    cand_id_set = {tm.task_id for tm in cand_task_models}
 
     # Clean output commitments (strip any temporary mask events)
     clean_comm_dump = candidate_profile.model_dump(mode="json")
@@ -315,22 +434,31 @@ def generate_schedule_proposal_options(
         badge_vi: str,
         desc_vi: str,
         diff_tag_vi: str = "",
+        extra_target_ids: Optional[List[str]] = None,
     ) -> bool:
         blocks = sched_dict.get("blocks") or []
         unplaced_ids = {str(u.get("task_id")) for u in (sched_dict.get("unplaced_tasks") or [])}
-        if target_ids and target_ids.issubset(unplaced_ids):
+        eff_target_list = list(dict.fromkeys(list(target_id_list) + list(extra_target_ids or [])))
+        for tm_u in tasks_models_used:
+            if tm_u.task_id not in cand_id_set and tm_u.task_id not in baseline_id_set and tm_u.task_id not in eff_target_list:
+                eff_target_list.append(tm_u.task_id)
+        eff_target_set = set(eff_target_list)
+        if eff_target_set and eff_target_set.issubset(unplaced_ids):
+            return False
+        # Require at least all newly decomposed parts when registering a multi-session split option
+        if extra_target_ids and any(tid in unplaced_ids for tid in extra_target_ids):
             return False
         sig, summary_vi, hi_ids = _compute_placement_signature_and_summary(
-            blocks, target_ids, baseline_blocks_raw
+            blocks, eff_target_set, baseline_blocks_raw
         )
         if not sig or sig in seen_sigs:
             return False
         seen_sigs.add(sig)
         opt_num = len(options) + 1
-        changes_vi = _compute_option_changes_vi(blocks, baseline_blocks_raw, target_ids)
-        is_single_task = len(target_id_list) <= 1
+        changes_vi = _compute_option_changes_vi(blocks, baseline_blocks_raw, eff_target_set)
+        is_single_task = len(eff_target_list) <= 1
         eff_diff_tag = summary_vi if is_single_task else (diff_tag_vi or title_vi)
-        eff_badge = ""
+        eff_badge = badge_vi
         options.append(
             {
                 "option_id": f"OPT_{opt_num}_{uuid.uuid4().hex[:4].upper()}",
@@ -343,7 +471,7 @@ def generate_schedule_proposal_options(
                 "description_vi": summary_vi if is_single_task else desc_vi,
                 "slot_signature": sig,
                 "highlight_block_ids": hi_ids,
-                "target_task_ids": list(target_id_list),
+                "target_task_ids": eff_target_list,
                 "commitments": clean_comm_dump,
                 "tasks": [t.model_dump(mode="json") for t in tasks_models_used],
                 "pinned_blocks": clean_pins_dump,
@@ -421,30 +549,170 @@ def generate_schedule_proposal_options(
     )
     alt2_diff = "Khung giờ thay thế trong hạn" if has_tight_span else "Để thoáng đầu tuần, làm nửa sau"
 
+    # Helper to solve & attempt registering one option variant with incremental signature masking
+    def _attempt_variant_solve(
+        tasks_try: List[Task],
+        *,
+        s_title: str,
+        s_badge: str = "",
+        s_desc: str = "",
+        s_diff: str = "",
+        pacing_override: Optional[str] = None,
+        solver_override: Optional[str] = None,
+        mask_mode: str = "FULL",
+        extra_target_ids: Optional[List[str]] = None,
+    ) -> bool:
+        if len(options) >= max_options:
+            return False
+        pins_try = cand_pin_models if (len(options) == 0 and not excl_list) else base_pin_models
+        if rearrange_mode:
+            pins_try = [pb for pb in base_pin_models if pb.task_id not in target_ids]
+
+        mask_batches = [list(seen_sigs)] if (mask_mode != "NONE" and seen_sigs) else [[]]
+        if len(seen_sigs) > 1 and (len(target_ids) >= 2 or excl_list or extra_target_ids):
+            latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
+            mask_batches.append([latest_sig])
+        if len(seen_sigs) >= 1 and mask_mode == "ALLOW_UNMASKED":
+            mask_batches.append([])
+
+        for sig_batch in mask_batches:
+            mask_events = _parse_signature_masks(sig_batch) if sig_batch else []
+            prof_try = candidate_profile.model_copy(deep=True)
+            if pacing_override:
+                prof_try = prof_try.model_copy(update={"pacing_style": pacing_override}, deep=True)
+            prof_try.fixed_events = list(prof_try.fixed_events) + mask_events
+            try:
+                out, _, _ = ScheduleController.solve_adaptive(
+                    profile=prof_try,
+                    tasks=tasks_try,
+                    algorithm=solver_override or algorithm,
+                    pinned_blocks=pins_try,
+                )
+                clean_out = out.model_copy(deep=True)
+                enriched = _enrich_schedule_for_option(
+                    candidate_profile,
+                    clean_out,
+                    enrich_fn=enrich_fn,
+                    raw_tasks=tasks_try,
+                    pinned_blocks=pins_try,
+                )
+                if _try_register_option(
+                    enriched,
+                    tasks_try,
+                    s_title,
+                    s_badge,
+                    s_desc,
+                    diff_tag_vi=s_diff,
+                    extra_target_ids=extra_target_ids,
+                ):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    # Detect dominant placed window of PA 1 so ALTERNATE_1/2 genuinely shift to other times of day
+    def _infer_sched_window(sched_d: Optional[Dict[str, Any]]) -> str:
+        for blk in (sched_d or {}).get("blocks") or []:
+            if not target_ids or str(blk.get("task_id") or "") in target_ids:
+                st = str(blk.get("start_time") or "")
+                try:
+                    hm = st.split("T")[-1][:5]
+                    hh, mm = map(int, hm.split(":"))
+                    tot = hh * 60 + mm
+                    if tot < 12 * 60:
+                        return "MORNING"
+                    if tot < 17 * 60 + 30:
+                        return "AFTERNOON"
+                    return "EVENING"
+                except Exception:
+                    continue
+        return ""
+
+    primary_placed_win = _infer_sched_window(options[0]["schedule"] if options else primary_schedule_dict)
+
     # Build solver variants masking already-proposed target spans to guarantee distinct placements
-    strategy_templates = [
-        ("Khung giờ phù hợp nhất", "", "Xếp vào khung giờ phù hợp và có khoảng nghỉ.", "REGULAR", "Xếp vào khung giờ phù hợp nhất"),
-        ("Đổi sang buổi trống khác", "", "Dời sang buổi trống hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần"),
-        ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn"),
-        (alt2_title, "", alt2_desc, "ALTERNATE_2", alt2_diff),
-    ]
+    single_target_tm = next(
+        (tm for tm in cand_task_models if len(target_id_list) == 1 and tm.task_id == target_id_list[0]),
+        None,
+    )
+    has_long_unlocked_single = bool(
+        single_target_tm is not None
+        and not _is_task_atomic_locked(single_target_tm)
+        and int(single_target_tm.duration_min or 0) >= 120
+    )
+    multi_task_unlocked = bool(
+        single_target_tm is not None
+        and not _is_task_atomic_locked(single_target_tm)
+        and int(single_target_tm.duration_min or 0) >= 150
+    )
+
+    strategy_templates: List[Tuple[str, str, str, str, str]] = []
+    if not options:
+        strategy_templates.append(
+            ("Khung giờ phù hợp nhất", "", "Xếp vào khung giờ phù hợp và có khoảng nghỉ.", "REGULAR", "Xếp vào khung giờ phù hợp nhất")
+        )
+    strategy_templates.append(
+        ("Đổi sang buổi trống khác", "", "Dời sang buổi trống hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần")
+    )
+    if multi_task_unlocked:
+        # Offer multi-session task decomposition among the top 3 options for very long tasks (>= 2.5h)
+        strategy_templates.append(
+            ("Tách thành nhiều buổi riêng", "✂️ Tách nhiều buổi", "Chia việc dài thành nhiều buổi nối tiếp để dễ theo dõi.", "MULTI_TASK_SESSIONS", "Tách nhỏ thành nhiều buổi riêng")
+        )
+    strategy_templates.extend(
+        [
+            ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn"),
+            (alt2_title, "", alt2_desc, "ALTERNATE_2", alt2_diff),
+        ]
+    )
 
     for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
         if len(options) >= max_options:
             break
 
+        if s_kind == "MULTI_TASK_SESSIONS" and single_target_tm is not None:
+            for chained_try in (True, False):
+                parts = _build_multi_session_subtasks(single_target_tm, chained=chained_try)
+                if len(parts) < 2:
+                    continue
+                tasks_multi: List[Task] = []
+                for tm in cand_task_models:
+                    if tm.task_id == single_target_tm.task_id:
+                        tasks_multi.extend(parts)
+                    else:
+                        tasks_multi.append(tm.model_copy(deep=True))
+                part_ids = [p.task_id for p in parts]
+                if _attempt_variant_solve(
+                    tasks_multi,
+                    s_title=s_title,
+                    s_badge=s_badge,
+                    s_desc=s_desc,
+                    s_diff=s_diff,
+                    pacing_override="EVEN_SPREAD",
+                    mask_mode="NONE",
+                    extra_target_ids=part_ids,
+                ):
+                    break
+            continue
+
         tasks_try: List[Task] = []
         mutated_for_split = False
         for tm in cand_task_models:
-            if s_kind == "SPLIT_PACED" and tm.task_id in target_ids and tm.duration_min >= 60:
-                half_chunk = _snap_15(max(30, tm.duration_min // 2))
-                if half_chunk < tm.duration_min:
+            if s_kind == "SPLIT_PACED" and tm.task_id in target_ids and tm.duration_min >= 60 and not _is_task_atomic_locked(tm):
+                if tm.duration_min >= 180:
+                    lo_c, hi_c = 45, 60
+                elif tm.duration_min >= 120:
+                    lo_c, hi_c = 45, 60
+                else:
+                    lo_c, hi_c = 30, _snap_15(max(30, tm.duration_min // 2))
+                if hi_c < tm.duration_min:
                     t_sp = tm.model_copy(
                         update={
                             "is_splittable": True,
-                            "min_chunk_min": 30,
-                            "max_chunk_min": half_chunk,
+                            "min_chunk_min": lo_c,
+                            "max_chunk_min": hi_c,
                             "work_rhythm": "BALANCED",
+                            "target_chunk_count": None,
                         },
                         deep=True,
                     )
@@ -456,8 +724,9 @@ def generate_schedule_proposal_options(
             if s_kind in ("ALTERNATE_1", "ALTERNATE_2") and tm.task_id in target_ids:
                 avoid_set = {str(w).upper() for w in (getattr(tm, "avoid_windows", None) or [])}
                 cur_pw = str(tm.preferred_window or "").upper()
+                skip_wins = {w for w in (cur_pw, primary_placed_win) if w}
                 allowed_wins = [w for w in ("MORNING", "AFTERNOON", "EVENING") if w not in avoid_set]
-                other_wins = [w for w in allowed_wins if w != cur_pw]
+                other_wins = [w for w in allowed_wins if w not in skip_wins]
                 if other_wins:
                     alt_win = other_wins[0] if (s_kind == "ALTERNATE_1" or len(other_wins) == 1) else other_wins[-1]
                 elif allowed_wins:
@@ -472,42 +741,85 @@ def generate_schedule_proposal_options(
         if s_kind == "SPLIT_PACED" and not mutated_for_split:
             continue
 
-        # Use only baseline pins on alternate tries so an explicit clock pin doesn't block all alternatives
-        pins_try = cand_pin_models if (len(options) == 0 and not excl_list) else base_pin_models
-        if rearrange_mode:
-            pins_try = [pb for pb in base_pin_models if pb.task_id not in target_ids]
+        pacing_use = "EVEN_SPREAD" if s_kind == "ALTERNATE_2" and not has_tight_span else None
+        mask_use = "ALLOW_UNMASKED" if s_kind in ("ALTERNATE_1", "SPLIT_PACED", "ALTERNATE_2") else "FULL"
+        _attempt_variant_solve(
+            tasks_try,
+            s_title=s_title,
+            s_badge=s_badge,
+            s_desc=s_desc,
+            s_diff=s_diff,
+            pacing_override=pacing_use,
+            mask_mode=mask_use,
+        )
 
-        # Try full seen_sigs mask first; if a multi-task schedule over-constrains the week, fall back to masking only the most recent signature
-        mask_batches = [list(seen_sigs)]
-        if len(seen_sigs) > 1 and (len(target_ids) >= 2 or excl_list):
-            latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
-            mask_batches.append([latest_sig])
-        if len(seen_sigs) >= 1 and s_kind in ("ALTERNATE_1", "SPLIT_PACED", "ALTERNATE_2"):
-            mask_batches.append([])
+    # Guarantee 3 genuinely distinct options whenever feasible in the horizon
+    if len(options) < max_options:
+        fallback_attempts: List[Tuple[Optional[str], Optional[str], Optional[str], str, Optional[Tuple[int, int]]]] = [
+            ("ANYTIME", "EVEN_SPREAD", None, "Khung giờ rảnh xen kẽ", None),
+            ("MORNING", None, None, "Ưu tiên buổi sáng", None),
+            ("AFTERNOON", None, None, "Ưu tiên buổi chiều", None),
+            ("EVENING", None, None, "Ưu tiên buổi tối", None),
+            ("ANYTIME", "DEADLINE_DRIVEN", None, "Xếp gọn về nửa sau", None),
+            ("ANYTIME", "EARLY_FINISH", "EDF", "Ưu tiên hoàn thành sớm", None),
+            ("ANYTIME", "EVEN_SPREAD", "LST", "Phương án dự phòng linh hoạt", (30, 60)),
+            ("ANYTIME", None, "WSPT", "Khung giờ trống tiếp theo", (45, 75)),
+        ]
+        for win_fb, pace_fb, algo_fb, lbl_fb, split_bounds in fallback_attempts:
+            if len(options) >= max_options:
+                break
+            tasks_fb: List[Task] = []
+            for tm in cand_task_models:
+                if tm.task_id in target_ids:
+                    avoid_set = {str(w).upper() for w in (getattr(tm, "avoid_windows", None) or [])}
+                    eff_win = win_fb if (win_fb and win_fb not in avoid_set) else "ANYTIME"
+                    upd_fb: Dict[str, Any] = {"preferred_window": eff_win}
+                    if split_bounds and tm.duration_min >= 60 and not _is_task_atomic_locked(tm):
+                        lo_b, hi_b = split_bounds
+                        if hi_b < tm.duration_min:
+                            upd_fb.update(
+                                {
+                                    "is_splittable": True,
+                                    "min_chunk_min": lo_b,
+                                    "max_chunk_min": hi_b,
+                                    "work_rhythm": "BALANCED",
+                                    "target_chunk_count": None,
+                                }
+                            )
+                    t_fb = tm.model_copy(update=upd_fb, deep=True)
+                    t_fb.model_fields_set.update(upd_fb.keys())
+                    tasks_fb.append(t_fb)
+                else:
+                    tasks_fb.append(tm.model_copy(deep=True))
+            _attempt_variant_solve(
+                tasks_fb,
+                s_title=lbl_fb,
+                s_desc=lbl_fb,
+                s_diff=lbl_fb,
+                pacing_override=pace_fb,
+                solver_override=algo_fb,
+                mask_mode="FULL",
+            )
 
-        for sig_batch in mask_batches:
-            mask_events = _parse_signature_masks(sig_batch) if sig_batch else []
-            prof_try = candidate_profile.model_copy(deep=True)
-            prof_try.fixed_events = list(prof_try.fixed_events) + mask_events
-            try:
-                out, _, _ = ScheduleController.solve_adaptive(
-                    profile=prof_try,
-                    tasks=tasks_try,
-                    algorithm=algorithm,
-                    pinned_blocks=pins_try,
+        # Last-resort multi-session task split for medium-long tasks (120-135m) if still < 3 options
+        if len(options) < max_options and has_long_unlocked_single and single_target_tm is not None:
+            parts = _build_multi_session_subtasks(single_target_tm, chained=False)
+            if len(parts) >= 2:
+                tasks_m_fb = []
+                for tm in cand_task_models:
+                    if tm.task_id == single_target_tm.task_id:
+                        tasks_m_fb.extend(parts)
+                    else:
+                        tasks_m_fb.append(tm.model_copy(deep=True))
+                _attempt_variant_solve(
+                    tasks_m_fb,
+                    s_title="Tách thành nhiều buổi riêng",
+                    s_badge="✂️ Tách nhiều buổi",
+                    s_desc="Chia việc dài thành các buổi ngắn độc lập.",
+                    s_diff="Tách nhỏ thành nhiều buổi riêng",
+                    mask_mode="ALLOW_UNMASKED",
+                    extra_target_ids=[p.task_id for p in parts],
                 )
-                clean_out = out.model_copy(deep=True)
-                enriched = _enrich_schedule_for_option(
-                    candidate_profile,
-                    clean_out,
-                    enrich_fn=enrich_fn,
-                    raw_tasks=tasks_try,
-                    pinned_blocks=pins_try,
-                )
-                if _try_register_option(enriched, tasks_try, s_title, s_badge, s_desc, diff_tag_vi=s_diff):
-                    break
-            except Exception:
-                continue
 
     return options
 
@@ -818,16 +1130,18 @@ def intercept_chat_turn_for_options(
         "algorithm": algo,
     }
 
+    has_forced_clock = _has_forced_clock_slot(res, cand_tasks, cand_profile, explicit_tids)
     force_propose = (
         bool(payload.get("attachments"))
-        or len(explicit_tids) >= 2
-        or added_task_count >= 2
+        or (len(explicit_tids) >= 2 and not has_forced_clock)
+        or (added_task_count >= 2 and not has_forced_clock)
         or intent == "REARRANGE_TASKS"
         or hydrated_from_pending
     )
 
     if smart_triage and not force_propose:
-        can_auto, gate_metrics = compute_proposal_perturbation_gate(options, baseline_blocks)
+        _, gate_metrics = compute_proposal_perturbation_gate(options, baseline_blocks)
+        can_auto = bool(has_forced_clock) and int(gate_metrics.get("unplaced_count", 0)) == 0
         if can_auto:
             top_opt = options[0]
             chosen_sched = top_opt.get("schedule") if isinstance(top_opt.get("schedule"), dict) else res.get("schedule")

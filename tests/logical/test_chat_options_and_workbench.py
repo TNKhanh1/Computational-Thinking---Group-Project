@@ -415,3 +415,208 @@ def test_q5_q6_ui_dom_and_asset_contracts():
     assert "renderDailyProgressBar" in js_res.text
     assert "openOptionPreviewModal" in js_res.text
     assert "openManualWorkbenchModal" in js_res.text
+
+
+def test_smart_mode_always_proposes_3_options_and_splits_long_tasks_unless_forced_clock():
+    comm = _sample_commitments()
+
+    # 1) Flexible long task (4h) -> MUST return 3 options including multi-session split
+    long_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Làm đồ án cuối kỳ 4 tiếng trước Chủ nhật",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    )
+    assert long_res.status_code == 200
+    long_body = long_res.json()
+    assert long_body["status"] == "PROPOSED_OPTIONS"
+    long_opts = long_body["proposal_bundle"]["options"]
+    assert len(long_opts) == 3
+    assert len({o["slot_signature"] for o in long_opts}) == 3
+    assert any(len(o["tasks"]) >= 3 for o in long_opts), f"Expected at least 1 multi-task session split option: {long_opts}"
+
+    # 2) Session preference ("sáng mai") without exact clock range -> still 3 options!
+    sess_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Học Hóa 90 phút sáng mai",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    )
+    assert sess_res.status_code == 200
+    assert sess_res.json()["status"] == "PROPOSED_OPTIONS"
+    assert len(sess_res.json()["proposal_bundle"]["options"]) == 3
+
+    # 3) Explicit forced clock range ("14:00 đến 16:00 thứ 6") -> auto-applies immediately!
+    forced_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Học Toán từ 14:00 đến 16:00 thứ 6",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    )
+    assert forced_res.status_code == 200
+    forced_body = forced_res.json()
+    assert forced_body["status"] == "AUTO_APPLIED"
+    blks = forced_body["schedule"]["blocks"]
+    assert any(b.get("day") == "Friday" and "14:00" in str(b.get("start_time")) for b in blks)
+
+    # 4) Explicit forced start clock + duration ("lúc 19h tối thứ 4 trong 90 phút") -> auto-applies immediately!
+    anchor_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Làm bài tập Toán lúc 19h tối thứ 4 trong 90 phút",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    )
+    assert anchor_res.status_code == 200
+    anchor_body = anchor_res.json()
+    assert anchor_body["status"] == "AUTO_APPLIED"
+    blks_a = anchor_body["schedule"]["blocks"]
+    assert any(b.get("day") == "Wednesday" and "19:00" in str(b.get("start_time")) for b in blks_a)
+
+
+def test_option_preview_highlights_only_target_task_blocks_not_existing_or_habits():
+    from fastapi.testclient import TestClient
+    from smartschedule.api.app import app
+
+    local_client = TestClient(app)
+    habits = [
+        {
+            "habit_id": "HAB1",
+            "name": "Chạy bộ",
+            "preferred_window": "MORNING",
+            "frequency_per_week": 3,
+            "duration_min": 30,
+        }
+    ]
+    comm = {
+        "student_id": "STUDENT_TEST",
+        "planning_week_start": "2026-11-02T00:00:00+07:00",
+        "sleep_schedule": {"daily_start_time": "23:30", "daily_end_time": "06:30"},
+        "fixed_events": [
+            {
+                "event_id": "C_CLS",
+                "title": "Học trên lớp",
+                "day_of_week": "Monday",
+                "start_time": "08:00",
+                "end_time": "10:00",
+                "category": "ACADEMIC_CLASS",
+            }
+        ],
+        "personal_habits": habits,
+    }
+    existing_task = {
+        "task_id": "T_OLD",
+        "title": "Đọc tài liệu cũ",
+        "duration_min": 60,
+        "deadline_day": "Friday",
+        "priority": 2,
+    }
+    # Include a stale block_id for T_OLD and no habit blocks in current_schedule to mimic state drift
+    current_schedule = {
+        "blocks": [
+            {
+                "block_id": "T_OLD_STALE",
+                "task_id": "T_OLD",
+                "title": "Đọc tài liệu cũ",
+                "day": "Tuesday",
+                "start_time": "14:00",
+                "end_time": "15:00",
+                "start_slot": 152,
+                "end_slot": 156,
+                "category": "DEADLINE",
+            }
+        ]
+    }
+
+    res = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Học Toán 90 phút trước Thứ 6",
+            "commitments": comm,
+            "tasks": [existing_task],
+            "current_schedule": current_schedule,
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "PROPOSED_OPTIONS"
+    bundle = body["proposal_bundle"]
+    options = bundle.get("options") or []
+    assert len(options) >= 2
+
+    bundle_targets = set(bundle.get("target_task_ids") or [])
+    assert bundle_targets
+    assert "T_OLD" not in bundle_targets
+    assert all(not tid.startswith("HAB1") for tid in bundle_targets)
+
+    for opt in options:
+        opt_targets = set(opt.get("target_task_ids") or [])
+        assert opt_targets == bundle_targets
+        hi_ids = set(opt.get("highlight_block_ids") or [])
+        assert hi_ids, f"Option {opt.get('option_id')} should highlight the added task"
+        blks = (opt.get("schedule") or {}).get("blocks") or []
+        # Ensure existing task and expanded habit actually appear in the option schedule
+        assert any(str(b.get("task_id") or "") == "T_OLD" for b in blks)
+        assert any(str(b.get("task_id") or "").startswith("HAB1") for b in blks)
+        blk_by_id = {b.get("block_id"): b for b in blks}
+        for bid in hi_ids:
+            blk = blk_by_id.get(bid)
+            assert blk is not None
+            tid = str(blk.get("task_id") or "")
+            assert tid in opt_targets, f"Unexpected highlighted non-target block {bid} (task_id={tid})"
+        for bid, blk in blk_by_id.items():
+            if str(blk.get("task_id") or "") in opt_targets:
+                assert bid in hi_ids
+
+    regen_res = local_client.post(
+        "/api/chat/regenerate-options",
+        json={
+            "candidate_commitments": bundle["candidate_commitments"],
+            "baseline_tasks": bundle["baseline_tasks"],
+            "candidate_tasks": bundle["candidate_tasks"],
+            "baseline_pinned_blocks": bundle["baseline_pinned_blocks"],
+            "candidate_pinned_blocks": bundle["candidate_pinned_blocks"],
+            "baseline_blocks": bundle["baseline_blocks"],
+            "mutated_task_id": bundle.get("mutated_task_id"),
+            "excluded_signatures": bundle.get("shown_signatures") or [],
+            "target_task_ids": list(bundle_targets),
+        },
+    )
+    assert regen_res.status_code == 200, regen_res.text
+    regen_body = regen_res.json()
+    regen_opts = regen_body.get("options") or []
+    assert regen_opts
+    for opt in regen_opts:
+        hi_ids = set(opt.get("highlight_block_ids") or [])
+        assert hi_ids
+        blks = (opt.get("schedule") or {}).get("blocks") or []
+        assert any(str(b.get("task_id") or "") == "T_OLD" for b in blks)
+        assert any(str(b.get("task_id") or "").startswith("HAB1") for b in blks)
+        blk_by_id = {b.get("block_id"): b for b in blks}
+        for bid in hi_ids:
+            blk = blk_by_id.get(bid)
+            assert blk is not None
+            assert str(blk.get("task_id") or "") in bundle_targets
+

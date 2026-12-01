@@ -2697,6 +2697,7 @@ function openQuickAddTaskModal() {
   if (!modal) return;
   renderQuickAddTaskModal(modal, {
     onAddTask: (newTask) => handleQuickAddTask(newTask),
+    onAddTasks: (taskList) => handleQuickAddTasksBatch(taskList),
     onCommitAttachmentSubtasks: (pl) => handleCommitAttachmentSubtasks(pl),
     onMutateCommitments: (fn, label, msg) => handleMutateCommitments(fn, label, msg),
     onOpenCommitmentsEditor: () => {
@@ -2847,12 +2848,13 @@ async function handleCommitAttachmentSubtasks({
   }
 }
 
-async function handleQuickAddTask(newTask) {
-  if (!newTask) return;
-  pushUndoSnapshot(state, `thêm việc "${newTask.title}"`);
+async function _commitQuickAddedTasks(taskList, undoLabel) {
+  const validTasks = (Array.isArray(taskList) ? taskList : []).filter(Boolean);
+  if (!validTasks.length) return;
+  pushUndoSnapshot(state, undoLabel);
   const prevBlocks = state.currentSchedule?.blocks || [];
-  state.tasks.push(newTask);
-  state.lastMutatedTaskId = newTask.task_id;
+  state.tasks.push(...validTasks);
+  state.lastMutatedTaskId = validTasks[validTasks.length - 1].task_id;
   closeModal("quickAddTaskModal");
   invalidateSolverCaches();
 
@@ -2863,28 +2865,45 @@ async function handleQuickAddTask(newTask) {
 
   const nextBlocks = state.currentSchedule?.blocks || [];
   const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+  const leadTitle = validTasks.length > 1 ? `${validTasks.length} buổi` : `"${validTasks[0].title}"`;
   state.lastScheduleDiff = {
     ...diff,
     finalizedAt: Date.now(),
-    finalizedMessage: `✅ Đã thêm "${newTask.title}" vào lịch!`,
+    finalizedMessage: `✅ Đã thêm ${leadTitle} vào lịch!`,
   };
   await persistWorkspace(true);
   renderAll();
 
-  const isUnplaced = (state.currentSchedule?.unplaced_tasks || []).some(
-    (u) => u.task_id === newTask.task_id
-  );
-  if (isUnplaced) {
+  const addedIds = new Set(validTasks.map((t) => t.task_id));
+  const unplacedAdded = (state.currentSchedule?.unplaced_tasks || []).filter((u) => addedIds.has(u.task_id));
+  if (unplacedAdded.length) {
     showToast(
-      `⚠️ Đã thêm "${newTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
+      `⚠️ Đã thêm ${leadTitle}, nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
       "warn",
       { onUndo: handleUndo }
     );
+  } else if (validTasks.length > 1) {
+    const totalP = validTasks.reduce((acc, t) => acc + Number(t.duration_min || 0), 0);
+    showToast(`✅ Đã tách thành ${validTasks.length} buổi (${totalP}p) và xếp vào lịch!`, "ok", {
+      onUndo: handleUndo,
+    });
   } else {
-    showToast(`✅ Đã thêm "${newTask.title}" (${newTask.duration_min}p) vào lịch!`, "ok", {
+    showToast(`✅ Đã thêm "${validTasks[0].title}" (${validTasks[0].duration_min}p) vào lịch!`, "ok", {
       onUndo: handleUndo,
     });
   }
+}
+
+async function handleQuickAddTask(newTask) {
+  if (!newTask) return;
+  await _commitQuickAddedTasks([newTask], `thêm việc "${newTask.title}"`);
+}
+
+async function handleQuickAddTasksBatch(taskList) {
+  const valid = (Array.isArray(taskList) ? taskList : []).filter(Boolean);
+  if (!valid.length) return;
+  if (valid.length === 1) return handleQuickAddTask(valid[0]);
+  await _commitQuickAddedTasks(valid, `thêm ${valid.length} buổi công việc`);
 }
 
 function openBlockModal(blockId, focusSection = null) {
@@ -3400,8 +3419,8 @@ function wireStaticListeners() {
     localStorage.setItem("smartschedule_smart_triage", state.smartTriageMode ? "1" : "0");
     showToast(
       state.smartTriageMode
-        ? "⚡ Đã bật Tự áp dụng thay đổi nhỏ (kèm hoàn tác 1 chạm)."
-        : "📋 Luôn hiện 1–3 phương án để bạn tự chọn trước khi lưu.",
+        ? "⚡ Chỉ tự xếp liền khi bạn ép giờ làm cụ thể; còn lại luôn đưa 3 phương án."
+        : "📋 Luôn hiện 3 phương án cho mọi yêu cầu để bạn tự chọn trước khi lưu.",
       "ok"
     );
   });

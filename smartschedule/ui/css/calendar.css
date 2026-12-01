@@ -303,24 +303,28 @@
 }
 
 .cal-event.sleep {
+  cursor: default;
   background: var(--p-surface);
   border-color: var(--p-line);
   color: var(--p-muted);
   z-index: 3;
 }
 .cal-event.fixed-class {
+  cursor: default;
   background: var(--st-info-bg);
   border-color: var(--st-info-border);
   color: var(--st-info);
   z-index: 5;
 }
 .cal-event.fixed-meal {
+  cursor: default;
   background: var(--st-teal-bg);
   border-color: var(--st-teal-border);
   color: var(--st-teal);
   z-index: 5;
 }
 .cal-event.fixed-other {
+  cursor: default;
   background: var(--p-surface);
   border-color: var(--p-line-strong);
   color: var(--p-ink-soft);

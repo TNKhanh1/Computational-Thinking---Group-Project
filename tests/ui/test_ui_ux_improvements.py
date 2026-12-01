@@ -49,6 +49,9 @@ def test_ui_modules_and_preserved_frozen_contracts():
 
     # Frozen legacy contracts must stay intact
     assert "secFocusTimer" not in modals_js
+    assert "btnStartLiveFocusSession" not in modals_js
+    assert "onEditFixedEvent" not in cal_js
+    assert "Nhấn để chỉnh sửa" not in cal_js
     assert "data-list-timer" not in list_js
     assert "Nền năng lượng sinh học" not in index_html
     assert "Chuyển nhanh tuần" not in index_html
@@ -59,7 +62,6 @@ def test_ui_modules_and_preserved_frozen_contracts():
     disruption_btn = re.search(r'<button[^>]*id="btnOpenDisruption"[^>]*>', index_html)
     assert disruption_btn and "sr-only" not in disruption_btn.group(0)
 
-    assert "btnStartLiveFocusSession" in modals_js
     assert "btnModalEditTask" in modals_js
     assert "data-accept-opt-id" in chat_js
     assert "data-list-edit-task" in list_js
@@ -115,7 +117,7 @@ console.log(JSON.stringify({{ ok: true }}));
     assert json.loads(proc.stdout.strip())["ok"] is True
 
 
-def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_options():
+def test_backend_smart_triage_proposes_3_options_and_only_auto_applies_forced_clock_time():
     commitments = {
         "student_id": "UI_UX_TRIAGE_TEST",
         "planning_week_start": "2026-11-02T00:00:00+07:00",
@@ -126,12 +128,34 @@ def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_opti
         "estimate_habit": "RARELY",
     }
 
+    # 1. Flexible prompt under SMART mode MUST return 3 options instead of auto-applying
+    ws_flex = "test_ui_ux_smart_flex_options"
+    client.delete(f"/api/state?workspace_id={ws_flex}")
+    flex_res = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Đọc tài liệu CTDL 1 tiếng trước 22h thứ 6",
+            "mode_hint": "ADD_TASK",
+            "commitments": commitments,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_flex,
+            "auto_save": True,
+            "propose_options": "SMART",
+        },
+    )
+    assert flex_res.status_code == 200
+    flex_body = flex_res.json()
+    assert flex_body["status"] == "PROPOSED_OPTIONS"
+    assert len(flex_body["proposal_bundle"]["options"]) == 3
+
+    # 2. Forced specific clock window under SMART mode auto-applies immediately ("xếp liền")
     ws_smart = "test_ui_ux_smart_triage"
     client.delete(f"/api/state?workspace_id={ws_smart}")
     smart_res = client.post(
         "/api/chat/turn",
         json={
-            "prompt": "Đọc tài liệu CTDL 1 tiếng trước 22h thứ 6",
+            "prompt": "Đọc tài liệu CTDL từ 14:00 đến 15:00 thứ 6",
             "mode_hint": "ADD_TASK",
             "commitments": commitments,
             "tasks": [],
@@ -147,6 +171,7 @@ def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_opti
     assert smart_body.get("baseline_snapshot") is not None
     assert len(smart_body.get("updated_tasks") or []) == 1
 
+    # 3. Strict propose_options=True ALWAYS shows PROPOSED_OPTIONS first
     ws_strict = "test_ui_ux_strict_propose"
     client.delete(f"/api/state?workspace_id={ws_strict}")
     strict_res = client.post(
@@ -163,7 +188,9 @@ def test_backend_smart_triage_auto_applies_while_strict_true_keeps_proposed_opti
         },
     )
     assert strict_res.status_code == 200
-    assert strict_res.json()["status"] == "PROPOSED_OPTIONS"
+    strict_body = strict_res.json()
+    assert strict_body["status"] == "PROPOSED_OPTIONS"
+    assert len(strict_body["proposal_bundle"]["options"]) == 3
 
 
 

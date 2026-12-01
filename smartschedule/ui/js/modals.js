@@ -365,10 +365,17 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     : Array.isArray(block?.attachments)
       ? block.attachments
       : [];
+  const normalizedBlockTitle = String(block.title || "").replace(/\s*\(#\d+\)\s*$/, "").trim();
   const srcHabit = !srcTask
-    ? (state.commitments?.personal_habits || []).find(
-        (h) => h.habit_id === block.task_id || (String(block.category || "").toUpperCase() === "HABIT" && h.name === block.title)
-      )
+    ? (state.commitments?.personal_habits || []).find((h) => {
+        const hid = String(h?.habit_id || "");
+        const bTid = String(block.task_id || "");
+        const matchId =
+          Boolean(hid) &&
+          (bTid === hid || (bTid.startsWith(`${hid}_`) && /^\d+$/.test(bTid.slice(hid.length + 1))));
+        const matchTitle = String(block.category || "").toUpperCase() === "HABIT" && h.name === normalizedBlockTitle;
+        return matchId || matchTitle;
+      })
     : null;
   const currentTaskDur = Math.max(15, Number(srcTask?.duration_min || block.duration_min || 60));
   const load = Number(block.cognitive_load || 2);
@@ -471,7 +478,6 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     <!-- Các nút hành động chính -->
     <div class="block-primary-actions">
       <button type="button" class="btn btn-primary" id="btnQuickCompleteBlock">✅ Đã hoàn thành</button>
-      <button type="button" class="btn btn-tonal" id="btnStartLiveFocusSession">⏱️ Bắt đầu tập trung</button>
       <button type="button" class="btn" id="btnToggleIncompletePanel" aria-expanded="false">⏳ Chưa hoàn thành</button>
       <button type="button" class="btn" id="btnModalTogglePin">${isPinned ? "Bỏ ghim" : isDev ? "📌 Ghim (PINNED)" : "📌 Ghim"}</button>
       ${srcTask ? `<button type="button" class="btn" id="btnModalEditTask">✏️ Sửa task</button>` : ""}
@@ -687,10 +693,6 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
     });
   });
 
-  body.querySelector("#btnStartLiveFocusSession")?.addEventListener("click", () => {
-    callbacks.onStartLiveFocus?.(block);
-    callbacks.onClose?.();
-  });
   body.querySelector("#btnModalTogglePin").addEventListener("click", () => callbacks.onTogglePin(block.block_id));
   body.querySelector("#btnModalEditTask")?.addEventListener("click", () => {
     callbacks.onClose?.();

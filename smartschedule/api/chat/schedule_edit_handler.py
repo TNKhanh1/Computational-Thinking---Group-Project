@@ -178,6 +178,12 @@ def is_schedule_modification_prompt(
         return False
     norm = _strip_accents(raw).lower()
 
+    if re.search(
+        r"\b(?:gio\s*(?:ngu|di\s*ngu|thuc\s*day|day)|di\s*ngu|thuc\s*day|giac\s*ngu|sleep\s*(?:schedule|time)|nhip\s*sinh\s*hoc|cu\s*dem|day\s*som)\b",
+        norm,
+    ):
+        return False
+
     if _EXPLICIT_NEW_TASK_RE.match(norm) and not _EDIT_VERB_RE.search(norm) and not _CRITIQUE_RE.search(norm):
         return False
 
@@ -456,6 +462,7 @@ def apply_conversational_schedule_edit(
     work_profile = profile
     work_tasks = [copy.deepcopy(t) for t in tasks_raw]
     changes_summary: List[str] = []
+    has_forced_clock_edit = False
 
     for idx, t in enumerate(work_tasks):
         if str(t.get("task_id") or "") not in target_set:
@@ -584,6 +591,7 @@ def apply_conversational_schedule_edit(
                 upd["deadline_time"] = e_t
                 upd["due"] = None
                 changes_summary.append(f"khung {s_t}–{e_t}")
+                has_forced_clock_edit = True
 
         if past_time_checker is not None and (explicit_dl_day or explicit_dl_time or reloc_dst_day or (explicit_clock_range[0] and explicit_clock_range[1])):
             has_ew = bool(explicit_clock_range[0] and explicit_clock_range[1])
@@ -660,5 +668,8 @@ def apply_conversational_schedule_edit(
         avoided_windows=list(lead_task.get("avoid_windows") or []) or None,
         parser_engine_used=parser_engine_used,
         parse_ms=parse_ms,
-        extra_fields={"target_task_ids": target_ids},
+        extra_fields={
+            "target_task_ids": target_ids,
+            **({"forced_clock_slot": True} if has_forced_clock_edit else {}),
+        },
     )

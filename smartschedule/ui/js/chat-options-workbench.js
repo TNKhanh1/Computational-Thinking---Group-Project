@@ -316,13 +316,33 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
     titleEl.textContent = `Xem trước lịch nháp — ${opt.title_vi}`;
   }
 
-  const hiSet = new Set(opt.highlight_block_ids || []);
+  const targetTidList =
+    Array.isArray(opt.target_task_ids) && opt.target_task_ids.length
+      ? opt.target_task_ids
+      : Array.isArray(bundle.target_task_ids)
+        ? bundle.target_task_ids
+        : [];
+  const targetTidSet = new Set(targetTidList.map((x) => String(x || "")).filter(Boolean));
+  const rawHiSet = new Set(opt.highlight_block_ids || []);
+  const blocks = opt.schedule?.blocks || [];
+  const hiSet =
+    targetTidSet.size > 0
+      ? new Set(
+          blocks
+            .filter((b) => targetTidSet.has(String(b?.task_id || "")))
+            .map((b) => b.block_id)
+        )
+      : rawHiSet;
+  const firstHiBlk = blocks.find((b) => hiSet.has(b.block_id)) || null;
+  const firstHiDay = firstHiBlk ? slotToDayIndex(firstHiBlk.start_slot) : 0;
+  const previewWindowStart = firstHiDay >= 7 ? 7 : 0;
   const gridHtml = _buildCompactGridHtml({
     commitments: opt.commitments || state.commitments,
-    blocks: opt.schedule?.blocks || [],
+    blocks,
     highlightSet: hiSet,
     interactive: false,
     showSleep: false,
+    windowStartDay: previewWindowStart,
   });
 
   body.innerHTML = `
@@ -381,6 +401,7 @@ export async function regenerateProposalOptions(msgId, callbacks) {
       candidate_pinned_blocks: bundle.candidate_pinned_blocks,
       baseline_blocks: bundle.baseline_blocks,
       mutated_task_id: bundle.mutated_task_id,
+      target_task_ids: bundle.target_task_ids || [],
       excluded_signatures: bundle.shown_signatures || [],
       algorithm: bundle.algorithm || state.activeSolver || "SCORED_GREEDY",
       max_options: 3,
@@ -395,6 +416,7 @@ export async function regenerateProposalOptions(msgId, callbacks) {
         candidate_pinned_blocks: bundle.candidate_pinned_blocks,
         baseline_blocks: bundle.baseline_blocks,
         mutated_task_id: bundle.mutated_task_id,
+        target_task_ids: bundle.target_task_ids || [],
         excluded_signatures: [],
         algorithm: bundle.algorithm || state.activeSolver || "SCORED_GREEDY",
         max_options: 3,
@@ -473,10 +495,17 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
   const baseBlocks = JSON.parse(
     JSON.stringify(bundle?.baseline_blocks || state.currentSchedule?.blocks || [])
   );
-  const initPinnedIds = new Set([
-    ...(bundle?.baseline_pinned_blocks || state.pinnedBlocks || []).map((p) => String(p.block_id)),
-    ...baseBlocks.filter((b) => b && b.state === "PINNED" && b.block_id).map((b) => String(b.block_id)),
-  ]);
+  baseBlocks.forEach((b, idx) => {
+    if (b && !b.block_id) {
+      b.block_id = String(
+        b.id || (b.task_id ? `${b.task_id}_P${b.chunk_index || idx + 1}` : `WB_BASE_${idx + 1}`)
+      );
+    }
+  });
+  // By default, all tasks shown on the left calendar tab start highlighted (locked).
+  const initHighlightedIds = new Set(
+    baseBlocks.filter((b) => b && b.block_id).map((b) => String(b.block_id))
+  );
   const rawTray = JSON.parse(JSON.stringify(bundle?.workbench_tray_cells || []));
   if (!bundle && !extraTrayCell) {
     const placedTids = new Set(baseBlocks.map((b) => String(b?.task_id || "")));
@@ -517,7 +546,7 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
     commitments: baseComm,
     windowStartDay: initWindowStart,
     scheduledBlocks: baseBlocks,
-    highlightedIds: initPinnedIds, // Default unhighlighted unless previously user-pinned!
+    highlightedIds: initHighlightedIds,
     trayCells: seedTray,
     selectedTrayIds: new Set(),
     showSleep: false,
@@ -1399,11 +1428,22 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     }
     normalizedBlocks.sort((a, b) => Number(a.start_slot || 0) - Number(b.start_slot || 0));
 
+    const profileHabits = Array.isArray(wbState.commitments?.personal_habits)
+      ? wbState.commitments.personal_habits
+      : [];
+    const isProfileHabitTid = (tid, category) =>
+      String(category || "").toUpperCase() === "HABIT" &&
+      profileHabits.some((h) => {
+        const hid = String(h?.habit_id || "");
+        return Boolean(hid) && (tid === hid || (tid.startsWith(`${hid}_`) && /^\d+$/.test(tid.slice(hid.length + 1))));
+      });
+
     for (const blk of normalizedBlocks) {
       const tid = String(blk.task_id || blk.block_id);
       const dur = snap15(blk.duration_min || (blk.end_slot - blk.start_slot) * 15);
+      const orig = origTaskMap.get(tid) || null;
+      if (!orig && isProfileHabitTid(tid, blk.category)) continue;
       if (!tasksByTid.has(tid)) {
-        const orig = origTaskMap.get(tid) || null;
         tasksByTid.set(tid, {
           ...(orig || {}),
           task_id: tid,
@@ -1438,6 +1478,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       const tid = String(tc.task_id || tc.cell_id);
       const dur = snap15(tc.duration_min || 60);
       const orig = origTaskMap.get(tid) || null;
+      if (!orig && isProfileHabitTid(tid, tc.category)) continue;
       if (!tasksByTid.has(tid)) {
         tasksByTid.set(tid, {
           ...(orig || {}),

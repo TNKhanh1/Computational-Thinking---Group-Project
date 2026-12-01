@@ -382,10 +382,10 @@ export function renderCalendarView(container, callbacks) {
         const evEndSlot = d * 96 + Math.floor(e / 15);
         const pastRoutineCls = inPlan(d) && evEndSlot <= nowSlot ? "past-routine-dim" : "";
         eventsLayer.push(`
-          <div class="cal-event ${evCls} ${pastRoutineCls}" data-cal-fixed-day="${d}" data-cal-fixed-id="${esc(ev.event_id)}" style="top:${top}px;height:${height}px;cursor:pointer;${laneStyleFor(laneId)}" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Nhấn để chỉnh sửa">
+          <div class="cal-event ${evCls} ${pastRoutineCls}" data-cal-fixed-day="${d}" data-cal-fixed-id="${esc(ev.event_id)}" style="top:${top}px;height:${height}px;${laneStyleFor(laneId)}" title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
             <div class="cal-ev-top">
               <span class="cal-ev-title">${esc(ev.title)}</span>
-              ${visibleCount <= 5 ? `<span class="mono" style="font-size:10px;opacity:.75;">${esc(CATEGORY_LABELS[cat] || cat)} ✏️</span>` : `<span style="font-size:10px;opacity:.75;">✏️</span>`}
+              ${visibleCount <= 5 ? `<span class="mono" style="font-size:10px;opacity:.75;">${esc(CATEGORY_LABELS[cat] || cat)}</span>` : ""}
             </div>
             ${height >= 36 ? `<div class="cal-ev-meta mono">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
           </div>`);
@@ -663,21 +663,8 @@ export function renderCalendarView(container, callbacks) {
     container.querySelectorAll(".cal-snap-ghost").forEach((g) => g.remove());
   };
 
-  container.querySelectorAll("[data-cal-fixed-id]").forEach((el) => {
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const evId = el.getAttribute("data-cal-fixed-id");
-      if (evId) callbacks.onEditFixedEvent?.(evId);
-    });
-  });
-
   container.querySelectorAll("[data-cal-sleep-day]").forEach((el) => {
-    el.style.cursor = "pointer";
-    el.title = "Nhấn để chỉnh khung giờ ngủ cố định";
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      callbacks.onOpenInputModal?.("commitments");
-    });
+    el.title = "Khung giờ ngủ cố định";
   });
 
   container.querySelectorAll("[data-cal-pin-btn]").forEach((btn) => {

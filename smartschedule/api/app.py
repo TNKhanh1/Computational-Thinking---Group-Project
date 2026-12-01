@@ -2324,6 +2324,9 @@ def api_regenerate_chat_options(payload: Dict[str, Any] = Body(...)):
             candidate_pinned_raw=list(payload.get("candidate_pinned_blocks") or []),
             baseline_blocks_raw=list(payload.get("baseline_blocks") or []),
             mutated_task_id=payload.get("mutated_task_id"),
+            explicit_target_ids=(
+                [str(x) for x in (payload.get("target_task_ids") or []) if x] or None
+            ),
             primary_schedule_dict=None,
             excluded_signatures=list(payload.get("excluded_signatures") or []),
             algorithm=str(payload.get("algorithm") or "SCORED_GREEDY"),

@@ -1941,6 +1941,8 @@ def _execute_brain_plan_inner(
             updated = enrich_task_trace_metadata(updated)
             work_tasks[target_idx] = updated
             work_pins = [p for p in work_pins if p.get("task_id") != tid]
+            if has_win and raw_ns and raw_ne and not upd.clear_time_lock and len(ordered_actions) == 1:
+                extra_fields["forced_clock_slot"] = True
             mutated_tid = tid
             affected_items.append({"kind": "task", "id": tid, "title": str(updated.get("title") or tid)})
             traced_task = {"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")}
@@ -2299,6 +2301,7 @@ def _execute_brain_plan_inner(
             base_ts = int(time.time() * 1000) % 100000
             start_work_idx = len(work_tasks)
             newly_added_tasks: List[Dict[str, Any]] = []
+            spec_forced_clock_flags: List[bool] = []
             q_dur_exec = extract_quantified_duration_spec(
                 raw_prompt or "",
                 attachment_count=len(raw_payload_atts or []),
@@ -2411,6 +2414,25 @@ def _execute_brain_plan_inner(
                     _normalize_hhmm(spec.end_time),
                     pending_draft,
                 )
+                if (
+                    s_time
+                    and not e_time
+                    and spec.duration_min
+                    and not rel_span_prompt
+                    and _prompt_has_explicit_clock_token(raw_prompt)
+                ):
+                    norm_clk_chk = _strip_accents(raw_prompt or "").lower()
+                    sh_c, sm_c = map(int, s_time.split(":"))
+                    has_dl_before_s = bool(
+                        re.search(
+                            rf"\b(?:han|deadline|truoc|before|by|nop)\b[^,;\n]{{0,40}}\b(?:{sh_c}|0?{sh_c})\s*(?::|h|gio)",
+                            norm_clk_chk,
+                        )
+                    )
+                    if not has_dl_before_s:
+                        e_min_c = sh_c * 60 + sm_c + round_up_to_15(int(spec.duration_min))
+                        if sh_c * 60 + sm_c < e_min_c <= 23 * 60 + 59:
+                            e_time = f"{e_min_c // 60:02d}:{e_min_c % 60:02d}"
                 has_explicit_window = bool(s_time and e_time and _hhmm_to_min(e_time) > _hhmm_to_min(s_time))
                 dl_time = e_time if has_explicit_window else (_normalize_hhmm(spec.deadline_time, "23:59") or "23:59")
 
@@ -2667,13 +2689,21 @@ def _execute_brain_plan_inner(
                     if deps:
                         has_any_dag = True
 
+                explicit_atomic_exec = bool(
+                    has_explicit_window
+                    or (q_dur_exec.get("is_per_item") and dur_min <= 180)
+                    or spec.is_splittable is False
+                )
                 new_tid = f"T_CHAT_{base_ts}_{len(work_tasks) + 1}_{idx_s + 1}"
                 if not is_split:
-                    task_kwargs: Dict[str, Any] = {
-                        "work_rhythm": "FLOW",
-                        "min_chunk_min": dur_min,
-                        "max_chunk_min": max(180, dur_min),
-                    }
+                    if explicit_atomic_exec:
+                        task_kwargs: Dict[str, Any] = {
+                            "work_rhythm": "FLOW",
+                            "min_chunk_min": dur_min,
+                            "max_chunk_min": max(180, dur_min),
+                        }
+                    else:
+                        task_kwargs = {}
                 elif target_chunks_val and target_chunks_val >= 2:
                     per_c = max(15, round_up_to_15(dur_min // target_chunks_val))
                     min_c = max(15, min(per_c, 45))
@@ -2718,6 +2748,7 @@ def _execute_brain_plan_inner(
 
                 work_tasks.append(enriched)
                 newly_added_tasks.append(enriched)
+                spec_forced_clock_flags.append(bool(has_explicit_window))
                 created_ids.append(new_tid)
                 affected_items.append({"kind": "task", "id": new_tid, "title": str(enriched.get("title") or title)})
                 mutated_tid = new_tid
@@ -2802,6 +2833,12 @@ def _execute_brain_plan_inner(
                 return None
             if len(created_ids) > 1:
                 extra_fields["created_task_ids"] = created_ids
+            if (
+                spec_forced_clock_flags
+                and all(spec_forced_clock_flags)
+                and not (newly_added_tasks and raw_payload_atts)
+            ):
+                extra_fields["forced_clock_slot"] = True
             if has_any_dag and P10_RULE not in pattern_rules:
                 pattern_rules.append(P10_RULE)
             notes_vi.append(f"[Gemini {model_used}] Thêm {len(created_ids)} công việc mới vào lịch.")

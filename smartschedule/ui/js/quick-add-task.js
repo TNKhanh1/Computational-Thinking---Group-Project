@@ -520,7 +520,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
             id="inpQuickTaskDuration"
             class="input mono"
             min="15"
-            max="360"
+            max="720"
             step="15"
             value="${esc(initDur)}"
             placeholder="Để trống để AI gợi ý"
@@ -878,7 +878,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     const rawDurNum = Number(durEl.value);
     const durMin =
       rawDurNum > 0
-        ? Math.max(15, Math.min(360, Math.ceil(rawDurNum / 15) * 15))
+        ? Math.max(15, Math.min(720, Math.ceil(rawDurNum / 15) * 15))
         : forceDefaults
           ? 60
           : null;
@@ -930,6 +930,48 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
       selectedMeta && typeof selectedMeta.is_splittable === "boolean"
         ? selectedMeta.is_splittable
         : durMin >= 90;
+
+    const sessionParts =
+      Array.isArray(selectedMeta?.session_parts) &&
+      selectedMeta.session_parts.length >= 2 &&
+      Number(selectedMeta?.duration_min || 0) === durMin
+        ? selectedMeta.session_parts
+        : null;
+
+    if (sessionParts && typeof callbacks.onAddTasks === "function") {
+      const baseTs = Date.now().toString().slice(-5);
+      const batchTasks = [];
+      let prevTid = null;
+      sessionParts.forEach((part, idx) => {
+        const tid = `T${baseTs}_${idx + 1}`;
+        const pDur = Math.max(15, Math.min(240, Math.ceil(Number(part.duration_min || 60) / 15) * 15));
+        const pDlDate = explicitNoDeadline ? "" : part.deadline_date || dueDate;
+        const pDlTime = explicitNoDeadline ? "" : part.deadline_time || dueTime || "23:59";
+        batchTasks.push({
+          task_id: tid,
+          title: String(part.title || `${title} (Buổi ${idx + 1}/${sessionParts.length})`).trim(),
+          duration_min: pDur,
+          deadline_day: pDlDate ? dateAndTimeToDeadlineDay(pDlDate, state.commitments?.planning_week_start) : null,
+          deadline_time: pDlDate ? pDlTime : null,
+          due: pDlDate ? `${pDlDate}T${pDlTime}:00+07:00` : null,
+          priority: Number(selectedMeta?.priority) || 3,
+          category: selectedMeta?.category || "ASSIGNMENT",
+          cognitive_load: Number(selectedMeta?.cognitive_load) || 2,
+          preferred_window: part.preferred_window || selectedMeta?.preferred_window || "ANYTIME",
+          is_splittable: false,
+          work_rhythm: null,
+          min_chunk_min: pDur,
+          max_chunk_min: Math.max(180, pDur),
+          start_after: null,
+          depends_on: prevTid ? [prevTid] : [],
+          buffer_mode: state.commitments?.buffer_mode || "HABIT",
+          attachments: idx === 0 ? currentTaskAttachments : [],
+        });
+        prevTid = tid;
+      });
+      callbacks.onAddTasks(batchTasks);
+      return;
+    }
 
     const newTask = {
       task_id: `T${Date.now().toString().slice(-5)}`,
@@ -999,6 +1041,13 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
               <div class="quick-add-option-meta">
                 <span>📅 ${esc(formatOptionTime(opt))}</span>
                 <span class="mono">⏱️ ${Number(opt.duration_min || 60)}p</span>
+                ${
+                  Array.isArray(opt.session_parts) && opt.session_parts.length >= 2
+                    ? `<span class="badge badge-info">✂️ Tách ${opt.session_parts.length} buổi (${opt.session_parts
+                        .map((p) => `${Number(p.duration_min || 60)}p`)
+                        .join(" + ")})</span>`
+                    : ""
+                }
               </div>
             </div>`
           )

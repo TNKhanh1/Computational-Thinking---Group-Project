@@ -50,13 +50,23 @@ _WINDOW_LABEL_VI = {
 }
 
 
+class TaskSessionPart(BaseModel):
+    """Single session sub-task when a long task is split across multiple sessions."""
+
+    title: str
+    duration_min: int = Field(default=60, ge=15, le=240)
+    deadline_date: Optional[str] = Field(default=None, description="YYYY-MM-DD or null")
+    deadline_time: Optional[str] = Field(default=None, description="HH:MM (24h) or null")
+    preferred_window: Literal["MORNING", "AFTERNOON", "EVENING", "ANYTIME"] = "ANYTIME"
+
+
 class TaskOptionSuggestion(BaseModel):
     """Single AI-generated preset option for Quick Add Task."""
 
     id: str = Field(default="opt_1")
     label: str = Field(description="Short Vietnamese badge/title for this option")
     title: str = Field(description="Clean task title in Vietnamese")
-    duration_min: int = Field(default=60, ge=15, le=360)
+    duration_min: int = Field(default=60, ge=15, le=720)
     deadline_date: Optional[str] = Field(default=None, description="YYYY-MM-DD or null for flexible")
     deadline_time: Optional[str] = Field(default=None, description="HH:MM (24h) or null")
     deadline_label_vi: str = Field(default="Linh hoạt (không hạn cứng)")
@@ -65,6 +75,10 @@ class TaskOptionSuggestion(BaseModel):
     cognitive_load: int = Field(default=2, ge=1, le=3)
     is_splittable: bool = True
     preferred_window: Literal["MORNING", "AFTERNOON", "EVENING", "ANYTIME"] = "ANYTIME"
+    session_parts: List[TaskSessionPart] = Field(
+        default_factory=list,
+        description="Optional multi-session decomposition when duration_min >= 150 (sums to duration_min).",
+    )
     reason_vi: str = Field(default="", description="1 concise Vietnamese sentence explaining the recommendation")
 
 
@@ -85,8 +99,74 @@ def _clamp_duration_15(minutes: Optional[int], default: int = 60) -> int:
         val = int(minutes) if minutes is not None else default
     except (TypeError, ValueError):
         val = default
-    val = max(15, min(360, val))
+    val = max(15, min(720, val))
     return max(15, round_up_to_15(val))
+
+
+def _build_session_parts(
+    title: str,
+    total_dur: int,
+    days: List[Dict[str, Any]],
+    deadline_date: Optional[str],
+    deadline_time: Optional[str],
+    preferred_window: str = "ANYTIME",
+) -> List[TaskSessionPart]:
+    """Decompose long tasks (`>= 150m`) into balanced 45-90m multi-session tasks across free days."""
+    dur = _clamp_duration_15(total_dur)
+    total_q = max(2, dur // 15)
+    if dur < 150 or total_q < 4:
+        return []
+    k = min(6, max(2, round(total_q / 4.0)))
+    if dur >= 180 and k < 3:
+        k = min(total_q // 2, 3)
+    k = max(2, min(k, total_q // 2))
+    base_s, rem_s = divmod(total_q, k)
+    part_mins = [(base_s + (1 if idx < rem_s else 0)) * 15 for idx in range(k)]
+
+    eligible_days = [
+        d for d in (days or [])
+        if (not deadline_date or str(d.get("date_iso") or "") <= str(deadline_date))
+        and int(d.get("free_min") or 0) >= 30
+    ]
+    if not eligible_days:
+        eligible_days = [
+            d for d in (days or [])
+            if not deadline_date or str(d.get("date_iso") or "") <= str(deadline_date)
+        ] or list(days or [])
+
+    clean_t = str(title or "Công việc").strip()[:72]
+    parts: List[TaskSessionPart] = []
+    for idx, p_min in enumerate(part_mins):
+        if eligible_days:
+            day_idx = min(len(eligible_days) - 1, (idx * len(eligible_days)) // k)
+            day_obj = eligible_days[day_idx]
+            d_iso = day_obj["date_iso"] if (deadline_date or eligible_days) else deadline_date
+            t_hhmm = (
+                (deadline_time or "23:59")
+                if (deadline_date and d_iso == deadline_date)
+                else str(day_obj.get("suggested_time") or "23:59")
+            )
+            win = (
+                str(day_obj.get("best_window") or preferred_window or "ANYTIME")
+                if preferred_window == "ANYTIME"
+                else preferred_window
+            )
+        else:
+            d_iso = deadline_date
+            t_hhmm = deadline_time
+            win = preferred_window
+        if win not in _VALID_WINDOWS:
+            win = "ANYTIME"
+        parts.append(
+            TaskSessionPart(
+                title=f"{clean_t} (Buổi {idx + 1}/{k})",
+                duration_min=p_min,
+                deadline_date=d_iso if deadline_date is not None else None,
+                deadline_time=t_hhmm if deadline_date is not None else None,
+                preferred_window=win,  # type: ignore[arg-type]
+            )
+        )
+    return parts
 
 
 def _format_deadline_label_vi(date_iso: Optional[str], time_hhmm: Optional[str]) -> str:
@@ -449,6 +529,18 @@ def _build_heuristic_options(
                 cognitive_load=base_load,
                 is_splittable=fixed_dur >= 90,
                 preferred_window=roomiest_day["best_window"],  # type: ignore[arg-type]
+                session_parts=(
+                    _build_session_parts(
+                        clean_title,
+                        fixed_dur,
+                        days,
+                        roomiest_day["date_iso"],
+                        roomiest_day["suggested_time"],
+                        roomiest_day["best_window"],
+                    )
+                    if fixed_dur >= 150
+                    else []
+                ),
                 reason_vi=(
                     f"Đặt hạn vào {roomiest_day['weekday_full_vi']} ({roomiest_day['ddmm']}) "
                     f"với quỹ trống {roomiest_day['free_min'] / 60:.1f}h để xếp vào giờ tỉnh táo."
@@ -467,6 +559,11 @@ def _build_heuristic_options(
                 cognitive_load=base_load,
                 is_splittable=fixed_dur >= 90,
                 preferred_window="ANYTIME",
+                session_parts=(
+                    _build_session_parts(clean_title, fixed_dur, days, None, None, "ANYTIME")
+                    if fixed_dur >= 150
+                    else []
+                ),
                 reason_vi=f"Không ép hạn cứng, để bộ xếp lịch tự chen {fixed_dur}p vào các khe rảnh nhất.",
             ),
         ]
@@ -494,6 +591,11 @@ def _build_heuristic_options(
                 cognitive_load=load,
                 is_splittable=dur >= 90,
                 preferred_window=matched_day["best_window"],  # type: ignore[arg-type]
+                session_parts=(
+                    _build_session_parts(clean_title, dur, days, deadline_date, dl_time_user, matched_day["best_window"])
+                    if dur >= 150
+                    else []
+                ),
                 reason_vi=f"{reason} (ưu tiên {_WINDOW_LABEL_VI[matched_day['best_window']]}).",
             )
             for idx, (lbl, dur, load, reason) in enumerate(presets, start=1)
@@ -533,6 +635,18 @@ def _build_heuristic_options(
                 cognitive_load=base_load,
                 is_splittable=durs[1] >= 90,
                 preferred_window=roomiest_day["best_window"],  # type: ignore[arg-type]
+                session_parts=(
+                    _build_session_parts(
+                        clean_title,
+                        durs[1],
+                        days,
+                        roomiest_day["date_iso"],
+                        roomiest_day["suggested_time"],
+                        roomiest_day["best_window"],
+                    )
+                    if durs[1] >= 150
+                    else []
+                ),
                 reason_vi=(
                     f"Khối lượng vừa tay {durs[1]}p, hợp với {info['desc']} vào {roomiest_day['weekday_full_vi']}."
                 ),
@@ -550,16 +664,22 @@ def _build_heuristic_options(
                 cognitive_load=3,
                 is_splittable=True,
                 preferred_window="ANYTIME",
+                session_parts=(
+                    _build_session_parts(clean_title, durs[2], days, None, None, "ANYTIME")
+                    if durs[2] >= 150
+                    else []
+                ),
                 reason_vi=f"Đầu tư sâu {durs[2]}p và chia nhỏ thành các phiên dễ thở khi lịch còn trống.",
             ),
         ]
 
-    # Case 5: All 3 fields present -> suggest 3 execution/pacing variants
+    # Case 5: All 3 fields present -> suggest 3 execution/pacing variants (including multi-session split when long)
     fixed_dur = _clamp_duration_15(duration_min)
     matched_day = next((d for d in days if d["date_iso"] == deadline_date), early_day)
     earlier_day = next((d for d in days if d["date_iso"] < str(deadline_date)), None)
     buffer_dur = _clamp_duration_15(fixed_dur + 30)
     compact_dur = _clamp_duration_15(max(30, fixed_dur - 15))
+    long_parts = _build_session_parts(clean_title, fixed_dur, days, deadline_date, dl_time_user, "ANYTIME")
     return [
         TaskOptionSuggestion(
             id="opt_1",
@@ -578,9 +698,9 @@ def _build_heuristic_options(
         ),
         TaskOptionSuggestion(
             id="opt_2",
-            label="Dư thời gian + Chia phiên",
+            label=(f"Tách {len(long_parts)} buổi nối tiếp" if len(long_parts) >= 2 else "Dư thời gian + Chia phiên"),
             title=clean_title,
-            duration_min=buffer_dur,
+            duration_min=(fixed_dur if len(long_parts) >= 2 else buffer_dur),
             deadline_date=deadline_date,
             deadline_time=dl_time_user,
             deadline_label_vi=_format_deadline_label_vi(deadline_date, dl_time_user),
@@ -589,7 +709,12 @@ def _build_heuristic_options(
             cognitive_load=base_load,
             is_splittable=True,
             preferred_window="ANYTIME",
-            reason_vi=f"Tăng nhẹ lên {buffer_dur}p và cho phép chia nhỏ để tránh bị lố giờ sát hạn.",
+            session_parts=long_parts,
+            reason_vi=(
+                f"Tách {fixed_dur}p thành {len(long_parts)} buổi riêng ({long_parts[0].duration_min}p/buổi) rải đều theo lịch trống."
+                if len(long_parts) >= 2
+                else f"Tăng nhẹ lên {buffer_dur}p và cho phép chia nhỏ để tránh bị lố giờ sát hạn."
+            ),
         ),
         TaskOptionSuggestion(
             id="opt_3",
@@ -607,6 +732,18 @@ def _build_heuristic_options(
             cognitive_load=base_load,
             is_splittable=compact_dur >= 90,
             preferred_window=early_day["best_window"],  # type: ignore[arg-type]
+            session_parts=(
+                _build_session_parts(
+                    clean_title,
+                    compact_dur,
+                    days,
+                    earlier_day["date_iso"] if earlier_day else deadline_date,
+                    earlier_day["suggested_time"] if earlier_day else dl_time_user,
+                    early_day["best_window"],
+                )
+                if compact_dur >= 180
+                else []
+            ),
             reason_vi=(
                 f"Đẩy xong trước hạn 1 nhịp ({earlier_day['weekday_full_vi']} {earlier_day['ddmm']}) để giữ khoảng đệm an toàn."
                 if earlier_day
@@ -693,6 +830,30 @@ def _sanitize_gemini_options(
         final_label = str(item.label or "").strip()[:36] or fb.label
         final_reason = str(item.reason_vi or "").strip() or fb.reason_vi
 
+        final_session_parts: List[TaskSessionPart] = []
+        raw_parts = getattr(item, "session_parts", None) or []
+        if final_dur >= 150 and len(raw_parts) >= 2:
+            raw_sum = sum(max(15, round_up_to_15(int(p.duration_min or 45))) for p in raw_parts)
+            if raw_sum == final_dur:
+                for p_idx, p in enumerate(raw_parts[:6], start=1):
+                    p_dl = str(p.deadline_date or "").strip() or final_dl_date
+                    if final_dl_date and p_dl and p_dl > final_dl_date:
+                        p_dl = final_dl_date
+                    p_win = p.preferred_window if p.preferred_window in _VALID_WINDOWS else final_win
+                    final_session_parts.append(
+                        TaskSessionPart(
+                            title=str(p.title or f"{final_title} (Buổi {p_idx}/{len(raw_parts)})").strip()[:80],
+                            duration_min=max(15, round_up_to_15(int(p.duration_min or 45))),
+                            deadline_date=p_dl,
+                            deadline_time=(str(p.deadline_time or "").strip() or final_dl_time) if p_dl else None,
+                            preferred_window=p_win,  # type: ignore[arg-type]
+                        )
+                    )
+        if not final_session_parts and final_dur >= 150 and idx >= 1:
+            final_session_parts = _build_session_parts(
+                final_title, final_dur, days, final_dl_date, final_dl_time, final_win
+            )
+
         sanitized.append(
             TaskOptionSuggestion(
                 id=f"opt_{idx + 1}",
@@ -707,6 +868,7 @@ def _sanitize_gemini_options(
                 cognitive_load=final_load,
                 is_splittable=bool(item.is_splittable) if final_dur >= 60 else False,
                 preferred_window=final_win,  # type: ignore[arg-type]
+                session_parts=final_session_parts,
                 reason_vi=final_reason,
             )
         )
@@ -790,10 +952,11 @@ def _try_gemini_options(
         f"- Quỹ thời gian trống thực tế sắp tới:\n{free_table}\n\n"
         "QUY TẮC BẮT BUỘC:\n"
         "1. Bất kỳ trường nào người dùng ĐÃ NHẬP (title, duration_min, deadline_date) thì giữ nguyên giá trị đó ở cả 3 phương án.\n"
-        "2. duration_min phải là bội số của 15 trong khoảng 15..360.\n"
+        "2. duration_min phải là bội số của 15 trong khoảng 15..720.\n"
         "3. Nếu gợi ý deadline_date, chỉ chọn ngày trong danh sách lịch trống phía trên và sau thời gian hiện tại; "
         "nếu muốn phương án linh hoạt không hạn cứng thì đặt deadline_date=null, deadline_time=null.\n"
-        "4. Mỗi option có label ngắn gọn (2-4 từ), reason_vi 1 câu ngắn nêu rõ lý do theo tính chất việc & lịch trống."
+        "4. Nếu duration_min >= 150 phút, hãy điền `session_parts` (2-6 buổi, mỗi buổi 45-90 phút, tổng duration_min bằng đúng duration_min của phương án) ở ít nhất 1-2 phương án để tách nhỏ thành nhiều buổi/task dễ làm hơn.\n"
+        "5. Mỗi option có label ngắn gọn (2-4 từ), reason_vi 1 câu ngắn nêu rõ lý do theo tính chất việc & lịch trống."
     )
 
     try:

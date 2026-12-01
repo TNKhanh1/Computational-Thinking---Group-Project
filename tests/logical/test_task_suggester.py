@@ -138,3 +138,23 @@ def test_api_suggest_options_and_index_ui():
         assert opt["title"] == "Ôn tập giữa kỳ"
         assert opt["duration_min"] % 15 == 0
         assert opt["reason_vi"]
+
+
+def test_suggest_options_long_task_includes_multi_session_parts():
+    commitments = _sample_commitments()
+    res = suggest_task_options(
+        {
+            "title": "Làm đồ án môn học",
+            "duration_min": 240,
+            "deadline_date": "2026-12-06",
+            "deadline_time": "23:59",
+            "commitments": commitments,
+        }
+    )
+    assert len(res["options"]) == 3
+    multi_opts = [o for o in res["options"] if len(o.get("session_parts") or []) >= 3]
+    assert len(multi_opts) >= 1, f"Expected multi-session decomposition for 240m task, got {res['options']}"
+    for opt in multi_opts:
+        parts = opt["session_parts"]
+        assert sum(int(p["duration_min"]) for p in parts) == opt["duration_min"]
+        assert all(int(p["duration_min"]) % 15 == 0 and int(p["duration_min"]) >= 30 for p in parts)

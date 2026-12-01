@@ -1868,7 +1868,32 @@ def _process_chat_turn_impl(
             draft["target_chunk_count"] = int(quota_off["target_chunk_count"])
         if (draft.get("target_chunk_count") or 0) >= 2 or (eff_span_off or 0) >= 2:
             draft["is_splittable"] = True
-    dl_time, time_inferred, _, _ = _OFFLINE_NL.extract_clock_time(parse_norm)
+    dl_time, time_inferred, dl_is_explicit_dl, clk_is_anchor = _OFFLINE_NL.extract_clock_time(parse_norm)
+    has_deadline_cue_before_clk = bool(
+        re.search(r"\b(?:han|deadline|truoc|before|by|nop)\b[^,;\n]{0,40}\b(?:luc|vao|at)\b", parse_norm)
+    )
+    if (
+        not cross_win
+        and not (s_time and e_time)
+        and not time_inferred
+        and dl_time
+        and clk_is_anchor
+        and not dl_is_explicit_dl
+        and not has_deadline_cue_before_clk
+        and not dur_inferred
+        and dur_min is not None
+        and int(dur_min) >= 15
+    ):
+        try:
+            sh_a, sm_a = map(int, str(dl_time).split(":"))
+            anchor_s_min = sh_a * 60 + sm_a
+            anchor_e_min = anchor_s_min + round_up_to_15(int(dur_min))
+            if anchor_e_min <= 23 * 60 + 59 and anchor_e_min > anchor_s_min:
+                s_time = f"{sh_a:02d}:{sm_a:02d}"
+                e_time = f"{anchor_e_min // 60:02d}:{anchor_e_min % 60:02d}"
+                dl_time = e_time
+        except Exception:
+            pass
     title_parsed = _clean_conversational_title(parse_prompt) if parse_prompt else ""
     if title_parsed:
         title_parsed = strip_temporal_span_and_quota_clauses(title_parsed) or title_parsed
@@ -2201,6 +2226,14 @@ def _process_chat_turn_impl(
             overlap_add["updated_tasks"] = tasks_raw
             return overlap_add
 
+    explicit_atomic_lock = bool(
+        has_explicit_window
+        or (q_dur.get("is_per_item") and final_dur <= 180)
+        or hidden["updates"].get("is_splittable") is False
+        or hidden["updates"].get("work_rhythm") == "FLOW"
+        or (online_ctx and online_ctx.get("is_splittable") is False)
+        or (draft.get("is_splittable") is False and draft.get("work_rhythm") == "FLOW")
+    )
     explicit_split_req = "is_splittable" in hidden["updates"] or "is_splittable" in draft
     tc_off = draft.get("target_chunk_count")
     span_off_final = draft.get("max_days_span")
@@ -2217,9 +2250,10 @@ def _process_chat_turn_impl(
 
     off_kwargs: Dict[str, Any] = {}
     if not is_split:
-        off_kwargs["work_rhythm"] = "FLOW"
-        off_kwargs["min_chunk_min"] = int(draft.get("min_chunk_min") or final_dur)
-        off_kwargs["max_chunk_min"] = int(draft.get("max_chunk_min") or max(180, final_dur))
+        if explicit_atomic_lock:
+            off_kwargs["work_rhythm"] = "FLOW"
+            off_kwargs["min_chunk_min"] = int(draft.get("min_chunk_min") or final_dur)
+            off_kwargs["max_chunk_min"] = int(draft.get("max_chunk_min") or max(180, final_dur))
     elif tc_off and int(tc_off) >= 2:
         per_c_off = max(15, round_up_to_15(final_dur // int(tc_off)))
         min_c_off = int(draft.get("min_chunk_min") or max(15, min(per_c_off, 45)))
@@ -2377,7 +2411,13 @@ def _process_chat_turn_impl(
         pattern_rules=rules_used or None,
         has_dag=bool(task_obj.depends_on),
         avoided_windows=list(draft.get("avoid_windows") or []) or None,
-        extra_fields=({"created_task_ids": created_ids_att} if created_ids_att else None),
+        extra_fields=(
+            {
+                **({"created_task_ids": created_ids_att} if created_ids_att else {}),
+                **({"forced_clock_slot": True} if (has_explicit_window and not expanded_from_multi) else {}),
+            }
+            or None
+        ),
         parser_engine_used=online_ctx.get("parser_engine_used") if online_ctx else None,
         parse_ms=online_ctx.get("parse_ms") if online_ctx else None,
     )
