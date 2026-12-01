@@ -3209,11 +3209,6 @@ function wireStaticListeners() {
 
   // Top bar & Settings buttons
   document.getElementById("btnOpenQuickAddTask")?.addEventListener("click", () => openQuickAddTaskModal());
-  document.getElementById("btnOpenFixedHabitsEditor")?.addEventListener("click", () => {
-    state.editingFixedEventId = null;
-    state.editingHabitId = null;
-    openInputModal("commitments");
-  });
   document.getElementById("btnTopWeights")?.addEventListener("click", () => {
     closeAllPopovers();
     fetchSolverWeights(true);
