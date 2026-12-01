@@ -325,8 +325,8 @@ function _humanizeBlockReason(reasonObj, block) {
   }
   if (code === "CRUNCH_RELAXED") {
     return {
-      tag: "Lịch dày",
-      text: "Tuần này nhiều việc sát hạn nên app rút bớt khoảng nghỉ đệm để bạn vẫn làm kịp.",
+      tag: "Nhịp gấp",
+      text: "Thời gian đệm giữa các phiên được rút gọn để kịp tiến độ.",
     };
   }
   if (code === "OVERRUN_EXTENSION" || code === "MOVED_BY_REPAIR") {
@@ -388,8 +388,11 @@ export function renderBlockInspectorModal(modalEl, block, focusSection, callback
         : "Giờ năng lượng thấp"
     : "Khung giờ trong ngày";
 
-  const reasonsHtml = (block.reasons || []).length
+  const visibleReasons = isDev
     ? (block.reasons || [])
+    : (block.reasons || []).filter((r) => (typeof r === "string" ? true : String(r?.code || "") !== "CRUNCH_RELAXED"));
+  const reasonsHtml = visibleReasons.length
+    ? visibleReasons
         .map((r) => {
           if (isDev) {
             const code = typeof r === "string" ? "REASON" : r.code || "INFO";

@@ -10,9 +10,9 @@ from smartschedule.core.calibration import compute_ewma_calibration
 from smartschedule.core.estimate_buffer import multiplier_for_habit, multiplier_for_load
 from smartschedule.core.models import CommitmentsProfile, ScheduleOutput, Task
 from smartschedule.core.storage import list_completion_logs
-from smartschedule.core.utils import SLOTS_PER_DAY, iso_to_slot, minutes_to_slots, round_up_to_15
-from smartschedule.nlp.clause_condenser import _WEEKDAY_VI_MAP, _extract_flexible_duration_min
-from smartschedule.nlp.parser_controller import WEEKDAYS, _strip_accents
+from smartschedule.core.utils import iso_to_slot, minutes_to_slots, round_up_to_15
+from smartschedule.nlp.clause_condenser import _extract_flexible_duration_min
+from smartschedule.nlp.parser_controller import _strip_accents
 
 
 def _is_unplaced_past_time(
@@ -49,7 +49,6 @@ def analyze_schedule_edge_cases(
     Detect:
       - PAST_TIME: unplaced tasks whose deadline/window has already passed.
       - DEADLOCK: genuine unplaced tasks due to overlapping deadlines or capacity shortage.
-      - DENSE_WARNING: feasible (0 unplaced) but intense daily load (>= 420m) or crunch/high fatigue.
     """
     ws_iso = getattr(profile, "planning_week_start", "2026-11-02T00:00:00+07:00")
     now_slot = iso_to_slot(profile.now, week_start_iso=ws_iso) if getattr(profile, "now", None) else None
@@ -119,69 +118,6 @@ def analyze_schedule_edge_cases(
             "suggestions": [
                 {"action": "PROMPT", "label": f"📅 Dời '{first_title}' sang ngày mai", "prompt": f"Dời hạn {first_title} sang 23:59 ngày mai"},
                 {"action": "PROMPT", "label": f"🗑️ Xóa '{first_title}'", "prompt": f"Xóa công việc {first_title}"},
-            ],
-        }
-
-    horizon_days = max(7, min(14, int(getattr(profile, "horizon_days", 7) or 7)))
-    day_load: Dict[int, int] = {d: 0 for d in range(horizon_days)}
-    for ev in profile.fixed_events or []:
-        raw_days = ev.day_of_week
-        days_list = WEEKDAYS if str(raw_days).upper() == "ALL" else (raw_days if isinstance(raw_days, list) else [raw_days])
-        try:
-            sh, sm = map(int, ev.start_time.split(":"))
-            eh, em = map(int, ev.end_time.split(":"))
-            dur = max(0, (eh * 60 + em) - (sh * 60 + sm))
-        except Exception:
-            dur = 0
-        if str(ev.category or "").upper() == "MEAL":
-            continue
-        for wd_name in days_list:
-            if wd_name in WEEKDAYS:
-                idx = WEEKDAYS.index(wd_name)
-                if idx < horizon_days:
-                    day_load[idx] = day_load.get(idx, 0) + dur
-
-    for blk in out.blocks or []:
-        d_idx = int(blk.start_slot) // SLOTS_PER_DAY
-        if 0 <= d_idx < horizon_days:
-            day_load[d_idx] = day_load.get(d_idx, 0) + int(blk.duration_min or 0)
-
-    dense_days = [
-        {
-            "day_index": d,
-            "day_vi": _WEEKDAY_VI_MAP.get(WEEKDAYS[d % 7], WEEKDAYS[d % 7]),
-            "minutes": mins,
-        }
-        for d, mins in sorted(day_load.items())
-        if mins >= 420
-    ]
-    max_day_min = max(day_load.values(), default=0)
-    is_dense = bool(dense_days) or out.summary.crunch_tier_used > 0 or out.summary.experience_rating >= 2.2
-
-    if is_dense:
-        day_txt = ", ".join(f"{d['day_vi']} (~{round(d['minutes'] / 60, 1)} tiếng)" for d in dense_days[:3])
-        if not day_txt:
-            day_txt = f"một số ngày trong tuần (~{round(max_day_min / 60, 1)} tiếng/ngày)"
-        return {
-            "type": "DENSE_WARNING",
-            "severity": "warn",
-            "dense_days": dense_days,
-            "max_daily_min": max_day_min,
-            "message_vi": (
-                f"Lịch khá dày ở {day_txt}. Bạn có thể chia nhỏ việc dài hoặc dời bớt sang ngày khác:"
-            ),
-            "suggestions": [
-                {
-                    "action": "PROMPT",
-                    "label": "🌬️ Chia nhỏ các việc nặng để giãn bớt",
-                    "prompt": "Chia nhỏ các công việc nặng ra nhiều buổi ngắn hơn để lịch đỡ dày",
-                },
-                {
-                    "action": "PROMPT",
-                    "label": "📅 Dời bớt 1 việc nhẹ sang cuối tuần",
-                    "prompt": "Dời hạn công việc ưu tiên thấp sang Chủ nhật cho thoáng lịch",
-                },
-                {"action": "DISMISS", "label": "👍 Giữ nguyên lịch này"},
             ],
         }
 

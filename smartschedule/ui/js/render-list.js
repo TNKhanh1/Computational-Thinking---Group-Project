@@ -362,7 +362,7 @@ export function renderListView(container, callbacks) {
       }
     }
 
-    const fixedEvs = expandFixedEventsForDay(state.commitments.fixed_events, d % 7);
+    const fixedEvs = expandFixedEventsForDay(state.commitments.fixed_events, d);
     const classMin = fixedEvs
       .filter((e) => String(e.category || "").toUpperCase() === "ACADEMIC_CLASS")
       .reduce((acc, e) => acc + e.durationMin, 0);
@@ -479,16 +479,12 @@ export function renderListView(container, callbacks) {
                 <span class="badge badge-neutral">${esc(CATEGORY_LABELS[it.category] || it.category)}</span>
                 ${attCount > 0 ? `<span class="badge badge-info">📎 ${attCount} tệp</span>` : ""}
                 ${state.developerMode ? `<span class="badge ${loadCls}">L${it.load}</span><span class="badge ${it.energy === 3 ? "badge-info" : "badge-neutral"}">${it.energy === 3 ? "Peak E3" : `E${it.energy}`}</span>` : ""}
-                ${it.isPinned ? `<span class="badge badge-dark">Khóa Highlight</span>` : ""}
                 ${it.doneInfo ? `<span class="badge badge-ok">Xong ${it.doneInfo.actual_min}p</span>` : ""}
                 ${it.hasWarning ? `<span class="badge badge-warn">Cần chú ý</span>` : ""}
               </div>
               ${state.developerMode && it.reasonSummary ? `<div style="font-size:12px;color:var(--p-muted);">${esc(it.reasonSummary)}</div>` : ""}
             </div>
             <div class="chrono-item-actions">
-              <button type="button" class="btn btn-sm" data-list-pin="${esc(b.block_id)}">${it.isPinned ? "Tắt khóa" : "Khóa"}</button>
-              <button type="button" class="btn btn-sm btn-tonal" data-list-inspect="${esc(b.block_id)}">Chi tiết</button>
-              <button type="button" class="btn btn-sm" data-list-edit-task="${esc(b.task_id)}" title="Sửa công việc này">✏️</button>
               <button type="button" class="btn btn-sm btn-danger" data-list-del-task="${esc(b.task_id)}" title="Xóa công việc này">🗑️</button>
             </div>
           </div>`;
@@ -668,12 +664,6 @@ export function renderListView(container, callbacks) {
       if (e.target.closest("button, a, input, select, textarea")) return;
       callbacks.onInspectBlock(row.getAttribute("data-list-row-inspect"));
     })
-  );
-  container.querySelectorAll("[data-list-inspect]").forEach((btn) =>
-    btn.addEventListener("click", () => callbacks.onInspectBlock(btn.getAttribute("data-list-inspect")))
-  );
-  container.querySelectorAll("[data-list-pin]").forEach((btn) =>
-    btn.addEventListener("click", () => callbacks.onTogglePin(btn.getAttribute("data-list-pin")))
   );
   container.querySelectorAll("[data-list-edit-task]").forEach((btn) =>
     btn.addEventListener("click", () => callbacks.onEditTask?.(btn.getAttribute("data-list-edit-task")))

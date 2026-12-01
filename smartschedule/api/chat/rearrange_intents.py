@@ -172,7 +172,10 @@ def apply_task_ordering_transform(
     matched_indices = [
         i for i, t in enumerate(work_tasks) if str(t.get("task_id") or "") in hint_set
     ]
-    if len(matched_indices) < 2 and len(work_tasks) >= 2:
+    if mode == "ALTERNATIVE_SLOTS":
+        if not matched_indices:
+            matched_indices = list(range(len(work_tasks)))
+    elif len(matched_indices) < 2 and len(work_tasks) >= 2:
         matched_indices = list(range(len(work_tasks)))
     elif not matched_indices:
         matched_indices = list(range(len(work_tasks)))

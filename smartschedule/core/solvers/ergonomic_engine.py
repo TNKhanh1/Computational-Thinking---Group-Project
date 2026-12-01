@@ -1129,7 +1129,7 @@ def score_candidate_unit(
                 ctx.tasks_by_id[u.task_id].title == task.title
                 or u.task_id.rsplit("_", 1)[0] == task_base_id
             ):
-                cost += 25.0  # Spread repeating habits across distinct days
+                cost += 120.0  # Spread repeating habits across distinct days (outweighs soft SJL/load costs)
                 break
 
     # 9. Anti-cramming (<10h before deadline) & Heavy onset delay (>35% of window guard)
@@ -1242,6 +1242,8 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
     missed_dl_priority = 0
     habit_total_slots = 0
     habit_placed_slots = 0
+    habit_day_seen: Set[Tuple[str, int]] = set()
+    habit_same_day_dups = 0
     pref_eligible = 0
     pref_matched_frac = 0.0
     total_placed_slots = 0
@@ -1255,6 +1257,13 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
             total_placed_slots += p_slots
             if ctx.task_is_habit[tid]:
                 habit_placed_slots += p_slots
+                hb_base = tid.rsplit("_", 1)[0] if "_" in tid and tid.rsplit("_", 1)[1].isdigit() else tid
+                for u_hb in t_units:
+                    hb_key = (hb_base, u_hb.start_slot // SLOTS_PER_DAY)
+                    if hb_key in habit_day_seen:
+                        habit_same_day_dups += 1
+                    else:
+                        habit_day_seen.add(hb_key)
             if t.preferred_window and t.preferred_window.strip().upper() not in ("", "ANYTIME", "NONE"):
                 pref_eligible += 1
                 f_sum = sum(_window_match_fraction(u.start_slot, u.duration_slots, t.preferred_window) for u in t_units)
@@ -1501,7 +1510,7 @@ def evaluate_state_lex_key(state: ScheduleState) -> Tuple[Any, ...]:
         adj_heavy_pairs,
         meal_l2_offenses,
         ctx_switches,
-        -int(habit_pct // 10) * 10,
+        -int(habit_pct // 10) * 10 + min(9, habit_same_day_dups),
         -int(pref_pct // 10) * 10,
         int(sjl_eff // 30) * 30,
         int(tstd_min // 30) * 30,
@@ -2036,7 +2045,8 @@ def build_constructive_solution(
         _overload_priority_swap(state, deadline_ts=dl_ts)
 
     # Pass C: Habits / non-deadline tasks in remaining ergonomic capacity
-    for tid in habit_ids:
+    # Process tighter-horizon (later start_after) habit occurrences first so earlier ones don't steal their days.
+    for tid in sorted(habit_ids, key=lambda htid: (-ctx.eff_earliest.get(htid, 0), htid)):
         if state.is_task_fully_placed(tid):
             continue
         t = ctx.tasks_by_id[tid]

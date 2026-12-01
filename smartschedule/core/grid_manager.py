@@ -133,7 +133,11 @@ class TimeGridManager:
                 f"Invalid fixed event '{event.event_id}': end_time ({event.end_time}) must differ from start_time ({event.start_time})."
             )
 
-        day_indices = self._resolve_event_days(event.day_of_week)
+        is_one_off_disruption = str(event.category or "").upper() in ("DISRUPTION", "DISRUPTION_EVENT")
+        day_indices = self._resolve_event_days(
+            event.day_of_week,
+            allow_week2_repeat=not is_one_off_disruption,
+        )
         state_tag = f"{self.STATE_OCCUPIED}:{event.event_id}"
         label = f"{event.title} ({event.start_time}–{event.end_time})"
 
@@ -157,7 +161,7 @@ class TimeGridManager:
                         self._locked_mask[idx] = state_tag
                         self.labels[idx] = label
 
-    def _resolve_event_days(self, day_spec: Union[str, List[str]]) -> List[int]:
+    def _resolve_event_days(self, day_spec: Union[str, List[str]], allow_week2_repeat: bool = True) -> List[int]:
         """Resolve 'ALL', single weekday name, or list of weekday names into day indices."""
         num_days = self.total_slots // SLOTS_PER_DAY
         if isinstance(day_spec, list):
@@ -167,7 +171,7 @@ class TimeGridManager:
                     return list(range(num_days))
                 base_d = parse_day_to_index(str(d))
                 indices.append(base_d)
-                if num_days > DAYS_PER_WEEK and base_d < DAYS_PER_WEEK:
+                if allow_week2_repeat and num_days > DAYS_PER_WEEK and base_d < DAYS_PER_WEEK:
                     indices.append(base_d + DAYS_PER_WEEK)
             return sorted(set(indices))
 
@@ -176,11 +180,11 @@ class TimeGridManager:
             return list(range(num_days))
         if "," in cleaned:
             parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-            return self._resolve_event_days(parts)
+            return self._resolve_event_days(parts, allow_week2_repeat=allow_week2_repeat)
 
         base_d = parse_day_to_index(cleaned)
         indices = [base_d]
-        if num_days > DAYS_PER_WEEK and base_d < DAYS_PER_WEEK:
+        if allow_week2_repeat and num_days > DAYS_PER_WEEK and base_d < DAYS_PER_WEEK:
             indices.append(base_d + DAYS_PER_WEEK)
         return indices
 

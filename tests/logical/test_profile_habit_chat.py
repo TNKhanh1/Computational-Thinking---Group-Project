@@ -82,3 +82,39 @@ def test_sleep_chronotype_and_personal_habit_mutations_via_chat_router():
     assert habits[0]["frequency_per_week"] == 3
     assert habits[0]["duration_min"] == 45
     assert habits[0]["preferred_window"] == "AFTERNOON"
+
+
+def test_daily_habit_spreads_across_all_distinct_days_without_double_stacking():
+    from smartschedule.core.controller import ScheduleController
+    from smartschedule.core.models import FixedEvent, PersonalHabit, Task
+
+    prof = CommitmentsProfile(
+        student_id="HABIT_SPREAD_TEST",
+        planning_week_start="2026-11-30T00:00:00+07:00",
+        now="2026-11-30T08:00:00+07:00",
+        sleep_schedule=SleepSchedule(daily_start_time="23:30", daily_end_time="06:30"),
+        fixed_events=[
+            FixedEvent(
+                event_id="EV0",
+                title="Học Toán",
+                day_of_week="Monday",
+                start_time="08:00",
+                end_time="10:00",
+                category="ACADEMIC_CLASS",
+            )
+        ],
+        personal_habits=[
+            PersonalHabit(
+                habit_id="HABIT_READ",
+                name="Đọc sách",
+                preferred_window="EVENING",
+                frequency_per_week=7,
+                duration_min=30,
+            )
+        ],
+    )
+    t1 = Task(task_id="T1", title="Làm bài tập Lý", duration_min=60, deadline_day="Friday", priority=3)
+    out, _, _ = ScheduleController.solve_adaptive(prof, [t1], algorithm="SCORED_GREEDY")
+    habit_days = [b.day for b in out.blocks if b.task_id.startswith("HABIT_READ")]
+    assert len(habit_days) == 7
+    assert len(set(habit_days)) == 7, f"Daily habit stacked onto duplicate days: {habit_days}"

@@ -18,6 +18,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from smartschedule.api.chat.thinking_stage import build_post_actions
 from smartschedule.core.models import CommitmentsProfile
 from smartschedule.core.task_tracer import (
+    _ANAPHORA_RE,
+    _PRONOUN_NO_FOLDED_RE,
+    _PRONOUN_NO_RAW_RE,
+    canonicalize_keywords,
     enrich_task_trace_metadata,
     extract_hidden_criteria_updates,
     resolve_target_task_from_prompt,
@@ -60,6 +64,45 @@ _EDIT_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RELOCATE_NAMED_TASK_RE = re.compile(
+    r"\b(?:chuyen|doi|lui|day)\s+(?!(?:no|it|that|this|(?:viec|task|cai)\s*(?:nay|do|vua\s*(?:tao|xep)))\s+(?:sang|qua|ve|len|xuong|thanh|vao|luc)\b)[^\n.;]{1,60}?\b(?:sang|qua|ve|len|xuong|thanh|vao|luc)\b",
+    re.IGNORECASE,
+)
+
+_EXISTING_TASK_PLACE_RE = re.compile(
+    r"\b(?:xep|dat|dua|bo\s*tri)\s+(?!(?:them|mot|1)\b)[^\n.;]{1,60}?\b(?:sang|qua|ve|vao|luc)\b",
+    re.IGNORECASE,
+)
+
+
+def is_existing_task_placement_edit(
+    prompt: str,
+    tasks_raw: Optional[List[Dict[str, Any]]],
+    *,
+    last_task_id: Optional[str] = None,
+) -> bool:
+    """
+    Detect prompts such as 'Xếp Làm Lab vào 09:00-11:00 Thứ Ba' when 'Làm Lab' already exists
+    in `tasks_raw`, avoiding duplicate task creation.
+    """
+    if not tasks_raw:
+        return False
+    raw = str(prompt or "").strip()
+    norm = _strip_accents(raw).lower()
+    if not norm or re.match(r"^\s*(?:them|tao|add|create)\b", norm):
+        return False
+    if not _EXISTING_TASK_PLACE_RE.search(norm):
+        return False
+    try:
+        from smartschedule.api.chat.disruption_chat import is_disruption_intent
+
+        if is_disruption_intent(raw):
+            return False
+    except Exception:
+        pass
+    trace = resolve_target_task_from_prompt(raw, tasks_raw, last_task_id=last_task_id)
+    return bool(trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.70)
+
 _CRITIQUE_RE = re.compile(
     r"\b(?:minh\s+(?:noi|bao|muon)(?:\s+la)?|y\s+minh\s+la|sao\s+lai\s+(?:xep|chia|keo)|"
     r"khong\s+phai(?:\s+vay|\s+the)?|chi\s+(?:lam|hoc|xep|chia)\s+trong|chi\s+trong\s+\d+|"
@@ -69,8 +112,16 @@ _CRITIQUE_RE = re.compile(
 )
 
 _NEG_DAY_EXCLUSION_RE = re.compile(
-    rf"\b(?:dung|khong|ko|tranh|ne|bo|tru|don'?t|avoid|skip|not)\b[^.;\n]{{0,25}}?\b{_DAY_TOKEN_EXPR}\b",
+    rf"\b(?:dung|khong|ko|tranh|ne|bo|tru|don'?t|avoid|skip|not)\b[^.,;\n]{{0,20}}?\b{_DAY_TOKEN_EXPR}\b",
     re.IGNORECASE,
+)
+
+_NON_SUBJECT_FILLER_KW: frozenset[str] = frozenset(
+    {
+        "moi", "noi", "thoi", "nua", "lai", "khac", "cap", "giao",
+        "dieu", "truoc", "sau", "het", "xong", "chi", "duoc", "roi",
+        "vay", "the",
+    }
 )
 
 _RELOCATION_RE = re.compile(
@@ -162,10 +213,106 @@ def _extract_session_window(norm_text: str) -> Optional[str]:
     return None
 
 
+def _is_distinct_new_task_prompt(
+    raw: str,
+    norm: str,
+    tasks_raw: Optional[List[Dict[str, Any]]] = None,
+    *,
+    last_task_id: Optional[str] = None,
+) -> bool:
+    """True when `prompt` clearly introduces a brand-new/different task rather than modifying existing ones."""
+    if (
+        _ANAPHORA_RE.search(norm)
+        or _PRONOUN_NO_RAW_RE.search(raw)
+        or _PRONOUN_NO_FOLDED_RE.search(norm)
+        or _ALL_SCOPE_RE.search(norm)
+        or _CRITIQUE_RE.search(norm)
+    ):
+        return False
+
+    has_ref = bool(
+        re.search(
+            r"\b(?:no|viec\s*(?:do|nay|vua)|task\s*(?:do|nay|vua)|lich\s*(?:nay|do|vua)|phuong\s*an|buoi\s+thu)\b",
+            norm,
+        )
+    )
+    if has_ref:
+        return False
+
+    if tasks_raw:
+        trace = resolve_target_task_from_prompt(raw, tasks_raw, last_task_id=last_task_id)
+        if trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.45:
+            return False
+
+    starts_add = bool(
+        re.match(
+            r"^\s*(?:them|tao|xep\s+them|dat\s+them|len\s+lich\s+them|bo\s+sung|"
+            r"hay\s+de\s+nghi(?:\s+phuong\s+an)?\s+cho|add|create|schedule\s+(?:a|an|new|another))\b",
+            norm,
+        )
+    )
+    if starts_add and not _RELOCATION_RE.search(norm):
+        return True
+
+    if not tasks_raw:
+        return False
+
+    existing_kw = {
+        w
+        for t in tasks_raw
+        if isinstance(t, dict)
+        for w in canonicalize_keywords(str(t.get("title") or ""))
+    }
+    prompt_kw = canonicalize_keywords(raw)
+    unmatched_kw = [
+        w
+        for w in prompt_kw
+        if w not in existing_kw and w not in _NON_SUBJECT_FILLER_KW
+    ]
+
+    dur_v, dur_inf = _extract_flexible_duration_min(norm)
+    has_dur_or_range = (not dur_inf and dur_v is not None) or (_extract_time_range(norm) != (None, None))
+    switch_m = re.search(
+        r"\b(?:doi\s+(?:sang|qua)|chuyen\s+(?:sang|qua)|sang|qua)\s+"
+        r"(?:hoc|on(?:\s+thi)?|lam|viet|doc|code|tap|luyen|xep)\s+([a-z0-9 ]{2,40})",
+        norm,
+    )
+    has_switch_activity = False
+    if switch_m:
+        # Exclude pure schedule-parameter fillers (e.g. "làm buổi tối", "học mỗi ngày 1 tiếng")
+        tail_tokens = [
+            tok
+            for tok in re.findall(r"[a-z0-9]+", switch_m.group(1))
+            if not tok.isdigit()
+            and tok
+            not in {
+                "buoi", "sang", "trua", "chieu", "toi", "dem", "khuya", "som", "muon",
+                "nay", "mai", "mot", "kia", "thu", "chu", "nhat", "ngay", "tuan",
+                "lien", "tach", "nho", "moi", "phut", "tieng", "gio", "trong", "vao",
+                "luc", "tu", "den", "toi", "truoc", "sau", "han", "cho", "minh", "no",
+            }
+        ]
+        existing_raw_words = {
+            w
+            for t in tasks_raw
+            if isinstance(t, dict)
+            for w in re.findall(r"[a-z0-9]+", _strip_accents(str(t.get("title") or "")).lower())
+        }
+        if any(tok not in existing_raw_words for tok in tail_tokens):
+            has_switch_activity = True
+
+    if not unmatched_kw and not has_switch_activity:
+        return False
+
+    return bool(has_dur_or_range or has_switch_activity)
+
+
 def is_schedule_modification_prompt(
     prompt: str,
     *,
     has_tasks_or_proposal: bool,
+    tasks_raw: Optional[List[Dict[str, Any]]] = None,
+    last_task_id: Optional[str] = None,
 ) -> bool:
     """
     Detect whether `prompt` is editing/refining an existing schedule or pending proposal (`DEF-6`),
@@ -184,11 +331,22 @@ def is_schedule_modification_prompt(
     ):
         return False
 
+    try:
+        from smartschedule.api.chat.disruption_chat import is_disruption_intent
+
+        if is_disruption_intent(raw):
+            return False
+    except Exception:
+        pass
+
     if _EXPLICIT_NEW_TASK_RE.match(norm) and not _EDIT_VERB_RE.search(norm) and not _CRITIQUE_RE.search(norm):
         return False
 
-    # Pure add-prefixed prompts without any edit/critique/relocation/anaphora cue remain ADD_TASK
-    starts_add = bool(re.match(r"^\s*(?:them|tao|add|create)\b", norm))
+    # Pure add-prefixed prompts or clear new-subject task prompts remain ADD_TASK
+    if _is_distinct_new_task_prompt(raw, norm, tasks_raw, last_task_id=last_task_id):
+        return False
+
+    starts_add = bool(re.match(r"^\s*(?:them|tao|xep\s+them|dat\s+them|bo\s+sung|add|create)\b", norm))
     has_anaphora_or_ref = bool(
         re.search(r"\b(?:no|viec\s*(?:do|nay|vua)|task\s*(?:do|nay|vua)|lich\s*(?:nay|do|vua)|phuong\s*an|buoi\s+thu)\b", norm)
     )
@@ -202,6 +360,15 @@ def is_schedule_modification_prompt(
     if _NEG_DAY_EXCLUSION_RE.search(norm) and not starts_add:
         return True
     if _EDIT_VERB_RE.search(norm):
+        return True
+    if (
+        _RELOCATE_NAMED_TASK_RE.search(norm)
+        and not starts_add
+        and not re.search(
+            r"\b(?:deadline|han\s*(?:chot|nop)|con\s*lai|lam\s*tiep|moi\s*lam\s*(?:duoc|xong)|uoc\s*luong)\b",
+            norm,
+        )
+    ):
         return True
     # Short follow-up refinement when modifying proposal/task without repeating title
     if re.search(
@@ -297,6 +464,15 @@ def resolve_modification_targets(
                 "candidates": [],
             }
 
+    # Guard against hijacking a brand-new task prompt onto an old pending or last_task_id target
+    if _is_distinct_new_task_prompt(prompt, norm, tasks_raw, last_task_id=last_task_id):
+        cands = trace.get("candidates") or [
+            {"task_id": t.get("task_id"), "title": t.get("title"), "trace_hash": t.get("trace_hash")}
+            for t in tasks_raw[:5]
+            if isinstance(t, dict)
+        ]
+        return {"matched": False, "ambiguous": True, "new_task_suspected": True, "target_ids": [], "candidates": cands}
+
     # Tier 3: Pending proposal target_task_ids
     if is_pending_proposal_edit and pending_target_ids:
         pend_valid = [str(tid) for tid in pending_target_ids if str(tid) in valid_ids]
@@ -388,6 +564,7 @@ def apply_conversational_schedule_edit(
         return {
             "status": "NEEDS_CLARIFICATION",
             "intent": "MODIFY_SCHEDULE",
+            "new_task_suspected": bool(res.get("new_task_suspected")),
             "reply_vi": "Bạn muốn áp dụng thay đổi lịch này cho công việc nào?",
             "pending_draft": {"intent": "MODIFY_SCHEDULE", "original_prompt": prompt},
             "missing_fields": ["target_task"],
@@ -440,6 +617,7 @@ def apply_conversational_schedule_edit(
     # Explicit deadline update when prompt has no relative span, no relocation-only source, and no exclusion-only day
     explicit_dl_day: Optional[str] = None
     explicit_dl_time: Optional[str] = None
+    single_start_anchor_hhmm: Optional[str] = None
     if rel_span is None and not m_reloc:
         # Strip negative-day clauses so "đừng xếp thứ 7" never sets deadline_day=Saturday
         pos_norm = re.sub(
@@ -450,8 +628,24 @@ def apply_conversational_schedule_edit(
         d_cand, d_inf = _OFFLINE_NL.extract_deadline_day(pos_norm, now_day)
         if not d_inf and d_cand:
             explicit_dl_day = d_cand
-        t_cand, t_inf, _, _ = _OFFLINE_NL.extract_clock_time(pos_norm)
-        if not t_inf and t_cand:
+        t_cand, t_inf, dl_is_explicit_dl, clk_is_anchor = _OFFLINE_NL.extract_clock_time(pos_norm)
+        has_single_start_cue = bool(
+            not t_inf
+            and t_cand
+            and not _extract_time_range(pos_norm)[0]
+            and not dl_is_explicit_dl
+            and not re.search(
+                r"\b(?:deadline|han(?:\s*chot|\s*nop)?|truoc|before|by|nop)\b[^.;,\n]{0,35}\b(?:luc|vao|tu|\d)",
+                pos_norm,
+            )
+            and (
+                clk_is_anchor
+                or re.search(r"\b(?:sang|qua|vao|luc|ve|tu)\b", pos_norm)
+            )
+        )
+        if has_single_start_cue:
+            single_start_anchor_hhmm = t_cand
+        elif not t_inf and t_cand:
             explicit_dl_time = t_cand
 
     explicit_clock_range = reloc_clock_range if (reloc_clock_range[0] and reloc_clock_range[1]) else _extract_time_range(norm)
@@ -463,6 +657,7 @@ def apply_conversational_schedule_edit(
     work_tasks = [copy.deepcopy(t) for t in tasks_raw]
     changes_summary: List[str] = []
     has_forced_clock_edit = False
+    forced_tids: List[str] = []
 
     for idx, t in enumerate(work_tasks):
         if str(t.get("task_id") or "") not in target_set:
@@ -581,27 +776,64 @@ def apply_conversational_schedule_edit(
             upd["is_splittable"] = True
             upd["target_chunk_count"] = int(quota["target_chunk_count"])
 
-        if explicit_clock_range[0] and explicit_clock_range[1] and (reloc_dst_day or explicit_dl_day or len(target_ids) == 1):
-            s_t, e_t = explicit_clock_range
+        eff_s_t, eff_e_t = explicit_clock_range
+        if not (eff_s_t and eff_e_t) and single_start_anchor_hhmm:
+            sh_a, sm_a = map(int, single_start_anchor_hhmm.split(":"))
+            dur_anchor = max(15, round_up_to_15(int(upd.get("duration_min") or 60)))
+            end_min_a = sh_a * 60 + sm_a + dur_anchor
+            if end_min_a <= 23 * 60 + 59 and end_min_a > (sh_a * 60 + sm_a):
+                eff_s_t = single_start_anchor_hhmm
+                eff_e_t = f"{end_min_a // 60:02d}:{end_min_a % 60:02d}"
+
+        if eff_s_t and eff_e_t and (reloc_dst_day or explicit_dl_day or len(target_ids) == 1 or single_start_anchor_hhmm):
+            s_t, e_t = eff_s_t, eff_e_t
             anchor_day = reloc_dst_day or explicit_dl_day or str(upd.get("deadline_day") or now_day)
             day_iso = _date_iso_for_weekday(work_profile, anchor_day)
             if not upd.get("is_splittable", True) or not rel_span:
+                from smartschedule.api.chat.brain_executor import validate_fixed_interval_against_definition
+
+                sh_e, sm_e = map(int, s_t.split(":"))
+                eh_e, em_e = map(int, e_t.split(":"))
+                dur_e = max(15, round_up_to_15((eh_e * 60 + em_e) - (sh_e * 60 + sm_e)))
+                overlap_edit = validate_fixed_interval_against_definition(
+                    title=str(upd.get("title") or "công việc"),
+                    days_to_check=[anchor_day],
+                    start_time=s_t,
+                    end_time=e_t,
+                    duration_min=dur_e,
+                    profile=work_profile,
+                    pinned_raw=pinned_raw,
+                    now_day=now_day,
+                    intent="MODIFY_SCHEDULE",
+                    t0=t0,
+                    meta=None,
+                    exclude_task_id=str(upd.get("task_id") or ""),
+                    prompt_prefix=f"Chuyển {upd.get('title') or 'công việc'} sang ",
+                )
+                if overlap_edit is not None:
+                    overlap_edit["updated_tasks"] = tasks_raw
+                    return overlap_edit
                 upd["start_after"] = f"{day_iso}T{s_t}:00+07:00"
                 upd["deadline_day"] = anchor_day
                 upd["deadline_time"] = e_t
+                upd["duration_min"] = dur_e
+                upd["buffer_mode"] = "NONE"
+                upd["is_splittable"] = False
                 upd["due"] = None
                 changes_summary.append(f"khung {s_t}–{e_t}")
                 has_forced_clock_edit = True
+                if upd.get("task_id") and str(upd["task_id"]) not in forced_tids:
+                    forced_tids.append(str(upd["task_id"]))
 
-        if past_time_checker is not None and (explicit_dl_day or explicit_dl_time or reloc_dst_day or (explicit_clock_range[0] and explicit_clock_range[1])):
-            has_ew = bool(explicit_clock_range[0] and explicit_clock_range[1])
+        if past_time_checker is not None and (explicit_dl_day or explicit_dl_time or reloc_dst_day or (eff_s_t and eff_e_t)):
+            has_ew = bool(eff_s_t and eff_e_t)
             past_resp = past_time_checker(
                 intent="ADJUST_DEADLINE",
                 title=str(upd.get("title") or "công việc"),
                 target_day=str(upd.get("deadline_day") or now_day),
                 deadline_time=str(upd.get("deadline_time") or "23:59"),
-                start_time=explicit_clock_range[0] if has_ew else None,
-                end_time=explicit_clock_range[1] if has_ew else None,
+                start_time=eff_s_t if has_ew else None,
+                end_time=eff_e_t if has_ew else None,
                 has_explicit_window=has_ew,
                 profile=work_profile,
                 now_day=now_day,
@@ -670,6 +902,10 @@ def apply_conversational_schedule_edit(
         parse_ms=parse_ms,
         extra_fields={
             "target_task_ids": target_ids,
-            **({"forced_clock_slot": True} if has_forced_clock_edit else {}),
+            **(
+                {"forced_clock_slot": True, "forced_task_ids": forced_tids}
+                if has_forced_clock_edit
+                else {}
+            ),
         },
     )

@@ -64,6 +64,7 @@ _IMMEDIATE_EXEC_INTENTS = frozenset(
         "ADAPT_NEXT_WEEK",
         "ADD_RECURRING",
         "UPDATE_PROFILE_HABIT",
+        "DISRUPTION_REPAIR",
     }
 )
 
@@ -132,10 +133,13 @@ def _identify_target_task_ids(
         elif ct != base_by_id[tid]:
             changed_ids.append(tid)
 
+    mut_str = str(mutated_task_id or "").strip()
+    if mut_str and mut_str in cand_id_set:
+        if mut_str in added_ids and len(added_ids) > 1:
+            return added_ids
+        return [mut_str]
     if added_ids:
         return added_ids
-    if mutated_task_id and any(str(t.get("task_id")) == str(mutated_task_id) for t in candidate_tasks):
-        return [str(mutated_task_id)]
     if changed_ids:
         return changed_ids
     return [str(candidate_tasks[-1]["task_id"])] if candidate_tasks else []
@@ -829,9 +833,17 @@ def build_workbench_seed_tray_cells(
     candidate_tasks_raw: List[Dict[str, Any]],
     mutated_task_id: Optional[str] = None,
     candidate_profile: Optional[CommitmentsProfile] = None,
+    explicit_target_ids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Build initial pending task cells for the Right 1/3 Tray when opening Manual Workbench (`Q6` rolling ISO `due`)."""
-    target_ids = set(_identify_target_task_ids(baseline_tasks_raw, candidate_tasks_raw, mutated_task_id))
+    target_ids = set(
+        _identify_target_task_ids(
+            baseline_tasks_raw,
+            candidate_tasks_raw,
+            mutated_task_id,
+            explicit_target_ids=explicit_target_ids,
+        )
+    )
     default_rolling_due: Optional[str] = None
     if candidate_profile is not None:
         now_sl = 0
@@ -966,7 +978,17 @@ def intercept_chat_turn_for_options(
 
     pend_bundle = payload.get("pending_proposal_bundle") if isinstance(payload.get("pending_proposal_bundle"), dict) else None
     hydrated_from_pending = False
+    abandoned_pending = False
     pend_excl_sigs: List[str] = []
+    live_baseline_comm = copy.deepcopy(baseline_comm)
+    live_baseline_tasks = copy.deepcopy(baseline_tasks)
+    live_baseline_pinned = copy.deepcopy(baseline_pinned)
+    live_baseline_blocks = copy.deepcopy(baseline_blocks)
+    live_inner_payload = dict(payload)
+    live_inner_payload["auto_save"] = False
+    pend_tids_set: Set[str] = set()
+    pend_cand_id_set: Set[str] = set()
+    pend_only_id_set: Set[str] = set()
 
     inner_payload = dict(payload)
     inner_payload["auto_save"] = False
@@ -976,6 +998,18 @@ def intercept_chat_turn_for_options(
         and pend_bundle.get("candidate_tasks")
         and not payload.get("attachments")
     ):
+        pre_pend_base_ids = {
+            str(t.get("task_id") or "")
+            for t in (pend_bundle.get("baseline_tasks") or baseline_tasks or [])
+            if isinstance(t, dict) and t.get("task_id")
+        }
+        pend_cand_id_set = {
+            str(t.get("task_id") or "")
+            for t in pend_bundle["candidate_tasks"]
+            if isinstance(t, dict) and t.get("task_id")
+        }
+        pend_only_id_set = pend_cand_id_set - pre_pend_base_ids
+
         hydrated_from_pending = True
         inner_payload["is_pending_proposal_edit"] = True
         inner_payload["tasks"] = copy.deepcopy(pend_bundle["candidate_tasks"])
@@ -984,6 +1018,7 @@ def intercept_chat_turn_for_options(
         if isinstance(pend_bundle.get("candidate_pinned_blocks"), list):
             inner_payload["pinned_blocks"] = copy.deepcopy(pend_bundle["candidate_pinned_blocks"])
         pend_tids = [str(x) for x in (pend_bundle.get("target_task_ids") or []) if x]
+        pend_tids_set = set(pend_tids)
         if pend_tids:
             inner_payload["target_task_ids_hint"] = list(pend_tids)
             inner_payload["pending_target_task_ids"] = list(pend_tids)
@@ -1013,6 +1048,56 @@ def intercept_chat_turn_for_options(
             baseline_blocks = copy.deepcopy(pend_bundle["baseline_blocks"])
 
     res = run_inner_turn(inner_payload)
+
+    # Isolate unrelated turns from stale unaccepted `pending_proposal_bundle` so abandoned
+    # pending tasks never leak into a new task's options or Manual Workbench tray.
+    if hydrated_from_pending and str(res.get("status") or "") == "APPLIED":
+        res_intent_chk = str(res.get("intent") or "")
+        res_tasks_chk = res.get("updated_tasks") if isinstance(res.get("updated_tasks"), list) else []
+        res_task_ids_chk = {
+            str(t.get("task_id") or "")
+            for t in res_tasks_chk
+            if isinstance(t, dict) and t.get("task_id")
+        }
+        newly_created_vs_pend = res_task_ids_chk - pend_cand_id_set
+        res_target_chk = {
+            str(x)
+            for x in (res.get("target_task_ids") or res.get("created_task_ids") or [])
+            if x
+        }
+        if res.get("mutated_task_id"):
+            res_target_chk.add(str(res["mutated_task_id"]))
+        switched_to_new_task = bool(newly_created_vs_pend) and res_intent_chk != "REARRANGE_TASKS"
+        switched_to_other_existing = bool(
+            res_target_chk
+            and not (res_target_chk & pend_tids_set)
+            and not (res_target_chk & pend_only_id_set)
+        )
+        if switched_to_new_task or switched_to_other_existing:
+            abandoned_pending = True
+            hydrated_from_pending = False
+            pend_excl_sigs = []
+            baseline_comm = copy.deepcopy(live_baseline_comm)
+            baseline_tasks = copy.deepcopy(live_baseline_tasks)
+            baseline_pinned = copy.deepcopy(live_baseline_pinned)
+            baseline_blocks = copy.deepcopy(live_baseline_blocks)
+            clean_payload = dict(live_inner_payload)
+            clean_payload.pop("pending_proposal_bundle", None)
+            clean_payload["is_pending_proposal_edit"] = False
+            clean_payload.pop("target_task_ids_hint", None)
+            clean_payload.pop("pending_target_task_ids", None)
+            clean_payload["commitments"] = copy.deepcopy(live_baseline_comm)
+            clean_payload["tasks"] = copy.deepcopy(live_baseline_tasks)
+            clean_payload["pinned_blocks"] = copy.deepcopy(live_baseline_pinned)
+            clean_payload["current_schedule"] = copy.deepcopy(baseline_sched)
+            live_tid_set = {
+                str(t.get("task_id") or "")
+                for t in live_baseline_tasks
+                if isinstance(t, dict) and t.get("task_id")
+            }
+            if clean_payload.get("last_task_id") not in live_tid_set:
+                clean_payload["last_task_id"] = None
+            res = run_inner_turn(clean_payload)
 
     status = str(res.get("status") or "")
     intent = str(res.get("intent") or "")
@@ -1093,6 +1178,7 @@ def intercept_chat_turn_for_options(
         cand_tasks,
         mutated_task_id=res.get("mutated_task_id"),
         candidate_profile=cand_profile,
+        explicit_target_ids=options[0].get("target_task_ids") or explicit_tids or None,
     )
     opt_count = len(options)
     if hydrated_from_pending and intent in ("MODIFY_SCHEDULE", "MODIFY_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE", "REARRANGE_TASKS"):
@@ -1166,7 +1252,7 @@ def intercept_chat_turn_for_options(
                     "triage_metrics": gate_metrics,
                     "alt_proposal_bundle": proposal_bundle if len(options) > 1 else None,
                     "hydrated_from_pending_proposal": hydrated_from_pending,
-                    "supersedes_pending_proposal": hydrated_from_pending,
+                    "supersedes_pending_proposal": hydrated_from_pending or abandoned_pending,
                     "baseline_snapshot": {
                         "commitments": baseline_comm,
                         "tasks": baseline_tasks,
@@ -1191,7 +1277,7 @@ def intercept_chat_turn_for_options(
             "original_ai_reply_vi": res.get("reply_vi") or "",
             "proposal_bundle": proposal_bundle,
             "hydrated_from_pending_proposal": hydrated_from_pending,
-            "supersedes_pending_proposal": hydrated_from_pending,
+            "supersedes_pending_proposal": hydrated_from_pending or abandoned_pending,
             # Keep live workspace untouched until user clicks Accept!
             "updated_commitments": baseline_comm,
             "updated_tasks": baseline_tasks,
@@ -1409,9 +1495,9 @@ def _repack_workbench_calendar(
                 category=str(blk.get("category") or "ASSIGNMENT"),
                 priority=int(blk.get("priority") or 3),
                 cognitive_load=int(blk.get("cognitive_load") or 2),
-                deadline_day=None if is_hi else eff_d_day,
-                deadline_time=eff_d_time or "23:59",
-                due=None if is_hi else eff_due,
+                deadline_day=None if should_pin else eff_d_day,
+                deadline_time="23:59" if should_pin else (eff_d_time or "23:59"),
+                due=None if should_pin else eff_due,
                 is_splittable=False,
                 buffer_mode="NONE",
                 buffer_multiplier=1.0,
@@ -1461,10 +1547,124 @@ def _repack_workbench_calendar(
         pinned_blocks=pinned_models,
     )
 
+    accumulated_blocks: List[ScheduleBlock] = list(out.blocks)
+    placed_synth_ids: Set[str] = {b.task_id for b in accumulated_blocks}
+
+    # Ensure highlighted blocks are locked before running rescue passes on unhighlighted blocks
+    for synth_tid, hi_entry in forced_hi_entries.items():
+        if synth_tid not in placed_synth_ids:
+            placed_synth_ids.add(synth_tid)
+            accumulated_blocks.append(ScheduleBlock.model_validate({**hi_entry, "task_id": synth_tid}))
+
+    def _run_unhi_rescue_pass(missing_tids: List[str], *, allow_next_week: bool, allow_split: bool) -> None:
+        if not missing_tids:
+            return
+        missing_set = set(missing_tids)
+        pass_tasks: List[Task] = []
+        pass_pins: List[ScheduleBlock] = []
+        seen_locked_tids: Set[str] = set()
+        for b_idx, pb_blk in enumerate(accumulated_blocks):
+            b_tid = pb_blk.task_id
+            b_dur = max(15, (pb_blk.end_slot - pb_blk.start_slot) * MINUTES_PER_SLOT)
+            if b_tid not in seen_locked_tids:
+                seen_locked_tids.add(b_tid)
+                t_meta = meta_by_synth_tid.get(b_tid, {})
+                pass_tasks.append(
+                    Task(
+                        task_id=b_tid,
+                        title=str(pb_blk.title or t_meta.get("title") or b_tid),
+                        duration_min=_snap_15(t_meta.get("duration_min") or b_dur),
+                        category=str(pb_blk.category or "ASSIGNMENT"),
+                        priority=int(pb_blk.priority or 3),
+                        cognitive_load=int(pb_blk.cognitive_load or 2),
+                        deadline_day=None,
+                        deadline_time="23:59",
+                        due=None,
+                        is_splittable=False,
+                        buffer_mode="NONE",
+                        buffer_multiplier=1.0,
+                    )
+                )
+            pb_locked = pb_blk.model_copy(
+                update={
+                    "block_id": f"{b_tid}_LCK_{b_idx + 1}",
+                    "chunk_index": 1,
+                    "total_chunks": 1,
+                    "state": "PINNED",
+                },
+                deep=True,
+            )
+            pass_pins.append(pb_locked)
+
+        # Ensure locked Task duration covers sum of locked chunks for prepare_pinned_blocks
+        dur_by_locked_tid: Dict[str, int] = {}
+        for pb_l in pass_pins:
+            dur_by_locked_tid[pb_l.task_id] = dur_by_locked_tid.get(pb_l.task_id, 0) + (
+                pb_l.end_slot - pb_l.start_slot
+            ) * MINUTES_PER_SLOT
+        for t_l in pass_tasks:
+            if dur_by_locked_tid.get(t_l.task_id, 0) > t_l.duration_min:
+                t_l.duration_min = dur_by_locked_tid[t_l.task_id]
+
+        for sid in missing_tids:
+            m_meta = meta_by_synth_tid[sid]
+            m_dur = _snap_15(m_meta.get("duration_min") or 60)
+            orig_s_slot = int(m_meta.get("start_slot") or 0)
+            dl_day_rescue = (
+                None
+                if allow_next_week
+                else ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday")
+            )
+            can_split_here = bool(allow_split and m_dur >= 30)
+            pass_tasks.append(
+                Task(
+                    task_id=sid,
+                    title=str(m_meta.get("title") or sid),
+                    duration_min=m_dur,
+                    category=str(m_meta.get("category") or "ASSIGNMENT"),
+                    priority=int(m_meta.get("priority") or 3),
+                    cognitive_load=int(m_meta.get("cognitive_load") or 2),
+                    deadline_day=dl_day_rescue,
+                    deadline_time="23:59",
+                    due=None,
+                    is_splittable=can_split_here,
+                    min_chunk_min=15 if can_split_here else m_dur,
+                    max_chunk_min=max(30, m_dur // 2) if can_split_here else max(180, m_dur),
+                    buffer_mode="NONE",
+                    buffer_multiplier=1.0,
+                )
+            )
+
+        rescue_out, _, _ = ScheduleController.solve_adaptive(
+            profile=clean_prof,
+            tasks=pass_tasks,
+            algorithm=algorithm,
+            pinned_blocks=pass_pins,
+        )
+        for rb in rescue_out.blocks:
+            if rb.task_id in missing_set:
+                accumulated_blocks.append(rb)
+                placed_synth_ids.add(rb.task_id)
+
+    missing_unhi = [
+        sid
+        for sid, orig_meta in meta_by_synth_tid.items()
+        if sid not in placed_synth_ids and str(orig_meta.get("block_id") or "") not in highlighted_ids
+    ]
+    if missing_unhi:
+        _run_unhi_rescue_pass(missing_unhi, allow_next_week=False, allow_split=False)
+        still_missing_unhi = [sid for sid in missing_unhi if sid not in placed_synth_ids]
+        if still_missing_unhi:
+            _run_unhi_rescue_pass(still_missing_unhi, allow_next_week=True, allow_split=False)
+        still_missing_split = [sid for sid in missing_unhi if sid not in placed_synth_ids]
+        if still_missing_split:
+            _run_unhi_rescue_pass(still_missing_split, allow_next_week=True, allow_split=True)
+
     new_blocks: List[Dict[str, Any]] = []
-    placed_synth_ids: Set[str] = set()
+    reserved_bids = {str(orig_meta.get("block_id") or "") for orig_meta in meta_by_synth_tid.values()}
     seen_out_bids: Set[str] = set()
-    for b in out.blocks:
+    placed_synth_ids = set()
+    for b in accumulated_blocks:
         placed_synth_ids.add(b.task_id)
         orig_meta = meta_by_synth_tid.get(b.task_id, {})
         orig_bid = str(orig_meta.get("block_id") or b.block_id)
@@ -1472,7 +1672,7 @@ def _repack_workbench_calendar(
         is_hi = orig_bid in highlighted_ids
         if orig_bid in seen_out_bids:
             suf = 2
-            while f"{orig_tid}_P{suf}" in seen_out_bids:
+            while f"{orig_tid}_P{suf}" in seen_out_bids or f"{orig_tid}_P{suf}" in reserved_bids:
                 suf += 1
             orig_bid = f"{orig_tid}_P{suf}"
         seen_out_bids.add(orig_bid)

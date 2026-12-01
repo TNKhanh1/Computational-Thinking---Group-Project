@@ -1,7 +1,7 @@
 """
 Verification tests for Chat-First UI/UX Rebuild, Left Taskbar, Developer Mode,
 SHA-256 Task Traceability, Multi-Turn Clarification, Remaining-Time + Habit Buffer,
-and Deadlock / Dense-Schedule Edge Cases.
+and Deadlock / Past-Time Edge Cases.
 """
 
 from __future__ import annotations
@@ -309,10 +309,10 @@ def test_chat_turn_modify_hidden_via_sha256_and_deadline_remaining_buffer(tmp_pa
 
 
 def test_chat_turn_deadlock_and_dense_warning_edge_cases(tmp_path, monkeypatch) -> None:
-    """Requirement 2 Edge Cases: Deadlock error vs. Yellow high-density feasible warning."""
+    """Requirement 2 Edge Cases: Dense feasible days must NOT emit DENSE_WARNING; Deadlock still triggers."""
     monkeypatch.setenv("SMARTSCHEDULE_DB_PATH", str(tmp_path / "chat_edges.db"))
     comm = _base_commitments()
-    # Edge Case A: Dense feasible day (>= 420m on Monday) -> Yellow Warning
+    # Edge Case A: Dense feasible day (>= 420m on Monday) -> no DENSE_WARNING banner/card
     dense_tasks = [
         {
             "task_id": "T_D1",
@@ -346,9 +346,7 @@ def test_chat_turn_deadlock_and_dense_warning_edge_cases(tmp_path, monkeypatch) 
     d_dense = r_dense.json()
     assert d_dense["status"] == "APPLIED"
     assert d_dense["finalized"] is True
-    assert d_dense["edge_case"] is not None
-    assert d_dense["edge_case"]["type"] == "DENSE_WARNING"
-    assert d_dense["edge_case"]["severity"] == "warn"
+    assert d_dense["edge_case"] is None
 
     # Edge Case B: Deadlocked overlapping deadlines (more work before Monday 12:00 than hours exist)
     r_dead = client.post(

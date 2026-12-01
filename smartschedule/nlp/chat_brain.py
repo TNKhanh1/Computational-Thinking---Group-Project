@@ -1119,9 +1119,9 @@ def build_chat_brain_system_instruction() -> str:
         "  * NEVER use `ADD_TASKS` to duplicate an existing `PersonalHabit` or `Task` when the user asks to avoid/skip a day!\n"
         "  * When user says `'Không <habit> vào <thứ X>'` / `'Đừng xếp <habit> vào <thứ X>'` / `'Né <thứ X> cho <habit>'` and `<habit>` already exists in `Personal habits` (e.g. `Tập gym`), emit `action='UPDATE_PROFILE'` with `profile_update: {\"add_habit_name\": \"<existing habit name>\", \"add_habit_avoid_days\": [\"Thursday\"]}` (keep freq/dur/window untouched if not restated).\n"
         "  * When user says `'Không làm <task> vào <thứ X>'` / `'Đừng xếp <task> vào <thứ X>'` for an existing task in `Tasks`, emit `action='UPDATE_TASK'` with `task_update: {\"target_task_id\": \"...\", \"new_avoid_days\": [\"Thursday\"]}`.\n"
-        "  * `REPORT_DISRUPTION`: sudden one-off interruption today/this week ('đột xuất', 'bị kẹt việc', 'phát sinh'). Leave `start_time`/`end_time` null if hours were not stated!\n"
+        "  * `REPORT_DISRUPTION`: ANY one-off busy/unavailable slot or interruption today, this week, or next week where user says they are busy or asks NOT to schedule tasks during those hours ('chiều mai 14h-16h mình bận', 'đừng xếp task nào vào 9h-11h thứ 4', 'không rảnh từ 19h-21h tối nay', 'đột xuất', 'bị kẹt việc', 'phát sinh'). It creates a fixed busy event blocking those hours cleanly! Leave `start_time`/`end_time` null if hours were not stated! (If user explicitly asks for WEEKLY RECURRING busy hours like 'mỗi thứ 4 14h-16h bận cố định', use `ADD_FIXED_EVENT` instead; NEVER use `ADD_TASKS` or `UPDATE_TASK.avoid_windows` for busy hours.)\n"
         "  * `UPDATE_TASK`: move deadline/start_after, change duration/load/splittability/windows, or unlock fixed hours (`clear_time_lock=true` for 'bỏ khóa giờ', 'để máy tự xếp'). "
-        "CRITICAL (`DEF-6` ANTI-ECHO): If `ACTIVE UNACCEPTED PROPOSAL` is present OR user asks to change/compress/move/avoid days on an existing task ('chỉ làm trong 3 ngày thôi', 'đừng xếp thứ 7', 'dời buổi thứ 7 sang thứ 5', 'gói gọn trong...'), ALWAYS emit `UPDATE_TASK` targeting `pending_target_task_ids` / `Last interacted task` — NEVER emit `ADD_TASKS` copying the user's modification sentence as a new task title!\n"
+        "CRITICAL (`DEF-6` ANTI-ECHO): If `ACTIVE UNACCEPTED PROPOSAL` is present OR user asks to adjust/compress/move/avoid days on an existing task WITHOUT naming a different new subject ('chỉ làm trong 3 ngày thôi', 'đừng xếp thứ 7', 'dời buổi thứ 7 sang thứ 5', 'gói gọn trong...'), emit `UPDATE_TASK` targeting `pending_target_task_ids` / `Last interacted task` — NEVER emit `ADD_TASKS` copying a modification sentence as a new task title. Conversely, if the user explicitly introduces a DIFFERENT new task title/subject (e.g. 'Đổi sang học Tiếng Anh 60 phút', 'Xếp thêm làm báo cáo 90p'), emit `ADD_TASKS` for THAT new task (do NOT overwrite or hijack an unrelated previous task)!\n"
         "  * `REARRANGE_TASKS`: when the user asks for other/different schedule arrangements ('other arrangements', 'cách xếp khác') OR asks to sort/arrange/order EXISTING or pending tasks by difficulty, priority, or duration ('can you arrange the task sorted by difficulty?', 'sắp xếp từ dễ đến khó', 'từ khó đến dễ'). NEVER use `ADD_TASKS` to create a fake task like 'arrange the task'!\n"
         "  * `COMPLETE_TASK`: mark task done (+ `actual_min` if mentioned). `DELETE_ITEM`: remove TASK, FIXED_EVENT, HABIT, or ALL_TASKS. When user asks to delete MULTIPLE matching tasks (e.g. 'xóa các task học lý thuyết'), put ALL matching task IDs in `delete_target.target_ids` AND set `target_title_hint` to the shared keyword (e.g. 'học lý thuyết').\n"
         "  * `LINK_DEPENDENCY`: connect two existing tasks ('làm B sau khi xong A' -> A is prerequisite, B is dependent). If adding a new task B after existing A, use `ADD_TASKS` with `depends_on_task_id`.\n"
@@ -1387,10 +1387,11 @@ def build_chat_brain_user_context(
         else ""
     )
     pending_proposal_section = (
-        "=== ACTIVE UNACCEPTED PROPOSAL (USER IS REFINING THIS SCHEDULE) ===\n"
+        "=== ACTIVE UNACCEPTED PROPOSAL (UNCONFIRMED DRAFT) ===\n"
         f"Pending target task IDs: {json.dumps(list(pending_target_task_ids or []), ensure_ascii=False)}\n"
-        "The user has NOT accepted the proposal yet. If they ask to adjust days, duration, time windows, or move a block, "
-        "emit `UPDATE_TASK` (or `REARRANGE_TASKS`) on these pending target tasks — NEVER create a duplicate task with `ADD_TASKS`.\n\n"
+        "The user has NOT accepted this proposal yet. If they are refining THIS proposal (adjust days, duration, time windows, or move its block without naming a new subject), "
+        "emit `UPDATE_TASK` (or `REARRANGE_TASKS`) on these pending target tasks instead of duplicating it. "
+        "If the user switches to asking for a DIFFERENT/NEW task title, emit `ADD_TASKS` for the new task!\n\n"
         if is_pending_proposal_edit
         else ""
     )

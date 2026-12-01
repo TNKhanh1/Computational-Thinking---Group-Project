@@ -553,6 +553,199 @@ def test_ui_interactions_runtime_audit_checks():
     if (savedPayload.blocks.length !== 2 || savedPayload.pinnedBlocks.length !== 2) {
       throw new Error('Expected both left-tab blocks to remain placed & pinned after default-highlighted save');
     }
+
+    // 4) Adding a fixed event inside Manual Workbench evicts colliding left-calendar blocks to Right Tray
+    let toastMsgs = [];
+    state.tasks = [{ task_id: 'T_OVERLAP', title: 'Làm bài tập', duration_min: 60, category: 'ASSIGNMENT' }];
+    state.currentSchedule = {
+      blocks: [
+        {
+          block_id: 'T_OVERLAP_P1',
+          task_id: 'T_OVERLAP',
+          title: 'Làm bài tập',
+          day: 'Tuesday',
+          start_time: '12:00',
+          end_time: '13:00',
+          start_slot: 96 + 48,
+          end_slot: 96 + 52,
+          duration_min: 60,
+          category: 'ASSIGNMENT',
+          state: 'ACCEPTED',
+        },
+      ],
+      unplaced_tasks: [],
+    };
+    wbRoot.querySelector = (sel) => {
+      if (!wbRoot._children) wbRoot._children = {};
+      if (!wbRoot._children[sel]) wbRoot._children[sel] = makeEl();
+      return wbRoot._children[sel];
+    };
+    wbRoot._children = {};
+    wbRoot.querySelectorAll = (sel) => {
+      if (sel === '[data-wb-fixed-day]:checked') {
+        return [{ getAttribute: () => 'Tuesday' }];
+      }
+      return [];
+    };
+    openManualWorkbenchModal({}, { onToast: (msg) => toastMsgs.push(msg) });
+    wbRoot.querySelector('#inpWbFixedTitle').value = 'Ăn trưa';
+    wbRoot.querySelector('#selWbFixedCat').value = 'MEAL';
+    wbRoot.querySelector('#inpWbFixedStart').value = '12:00';
+    wbRoot.querySelector('#inpWbFixedEnd').value = '12:45';
+    (wbRoot.querySelector('#btnWbConfirmAddFixed')._listeners.click || [])[0]?.();
+    if (!toastMsgs.some((m) => m.includes('bị trùng về khay phải'))) {
+      throw new Error('Expected eviction notice toast when fixed event overlaps left-tab block, got: ' + JSON.stringify(toastMsgs));
+    }
+    if (!wbRoot.innerHTML.includes('Khay Task Cell (1)') || !wbRoot.innerHTML.includes('Khóa Highlight: <strong class="mono">0</strong>')) {
+      throw new Error('Colliding block was not evicted to tray and unhighlighted cleanly');
+    }
+
+    // 5) Dense-schedule warning banner, day-header badge/dot, and chat card are completely removed
+    globalThis.window = { innerWidth: 1280 };
+    const calContainer = makeEl();
+    const origGetById = globalThis.document.getElementById;
+    globalThis.document.getElementById = (id) => (id === 'viewCalendar' ? calContainer : origGetById(id));
+    const { renderCalendarView } = await import('./smartschedule/ui/js/render-calendar.js');
+    const { renderChatWorkspaces } = await import('./smartschedule/ui/js/chat-assistant.js');
+    state.visibleDaysCount = 3;
+    state.developerMode = false;
+    state.edgeCaseBanner = { type: 'DENSE_WARNING', severity: 'warn', message_vi: 'Lịch khá dày ở Thứ 2' };
+    state.currentSchedule = {
+      blocks: [
+        { block_id: 'B_D1', task_id: 'T1', title: 'Buổi 1', day: 'Monday', start_time: '08:00', end_time: '12:00', start_slot: 32, end_slot: 48, duration_min: 240, category: 'ASSIGNMENT' },
+        { block_id: 'B_D2', task_id: 'T2', title: 'Buổi 2', day: 'Monday', start_time: '13:00', end_time: '17:00', start_slot: 52, end_slot: 68, duration_min: 240, category: 'ASSIGNMENT' },
+      ],
+      unplaced_tasks: [],
+    };
+    renderCalendarView(calContainer, {});
+    for (const forbidden of ['Cảnh báo lịch trình dày đặc', 'Khá dày', 'user-dense-dot', 'is-dense-day']) {
+      if (calContainer.innerHTML.includes(forbidden)) {
+        throw new Error('Forbidden dense warning marker still rendered in calendar: ' + forbidden);
+      }
+    }
+    state.edgeCaseBanner = { type: 'DEADLOCK', severity: 'danger', message_vi: 'Thiếu 60 phút' };
+    renderCalendarView(calContainer, {});
+    if (!calContainer.innerHTML.includes('Lịch bị kẹt / Trùng hạn chót:')) {
+      throw new Error('DEADLOCK banner stopped rendering when edgeCaseBanner.type === DEADLOCK');
+    }
+    const chatContainer = makeEl();
+    globalThis.document.getElementById = (id) => (id === 'viewChat' ? chatContainer : origGetById(id));
+    state.chatMessages = [
+      { id: 'M_DENSE', role: 'assistant', text: 'Ok', edgeCase: { type: 'DENSE_WARNING', severity: 'warn', message_vi: 'Lịch khá dày' } },
+      { id: 'M_DEAD', role: 'assistant', text: 'Err', edgeCase: { type: 'DEADLOCK', severity: 'danger', message_vi: 'Kẹt lịch' } },
+    ];
+    renderChatWorkspaces({});
+    if (chatContainer.innerHTML.includes('Cảnh báo lịch trình dày đặc') || chatContainer.innerHTML.includes('Lịch khá dày')) {
+      throw new Error('DENSE_WARNING card still rendered in chat workspace');
+    }
+
+    // 6) Busy fixed events (DISRUPTION) including Week-2 Next-<Day> render as non-editable cal-event with Vietnamese label
+    const { CATEGORY_LABELS, expandFixedEventsForDay } = await import('./smartschedule/ui/js/utils.js');
+    if (CATEGORY_LABELS.DISRUPTION !== 'Lịch bận cố định') {
+      throw new Error('Expected CATEGORY_LABELS.DISRUPTION to be Lịch bận cố định, got: ' + CATEGORY_LABELS.DISRUPTION);
+    }
+    const nextBusyEv = {
+      event_id: 'DISR_NEXT_1',
+      title: 'Bận đi khám',
+      day_of_week: 'Next Monday',
+      start_time: '14:00',
+      end_time: '16:00',
+      category: 'DISRUPTION',
+    };
+    if (expandFixedEventsForDay([nextBusyEv], 0).length !== 0) {
+      throw new Error('Next Monday busy event should NOT match Week 1 Monday (dayIdx=0)');
+    }
+    if (expandFixedEventsForDay([nextBusyEv], 7).length !== 1) {
+      throw new Error('Next Monday busy event MUST match Week 2 Monday (dayIdx=7)');
+    }
+    state.commitments.horizon_days = 14;
+    state.commitments.fixed_events = [nextBusyEv];
+    state.viewWeekOffset = 1;
+    state.visibleDaysCount = 3;
+    state.currentSchedule = { blocks: [], unplaced_tasks: [] };
+    renderCalendarView(calContainer, {});
+    if (!calContainer.innerHTML.includes('data-cal-fixed-id="DISR_NEXT_1"') || !calContainer.innerHTML.includes('Lịch bận cố định')) {
+      throw new Error('Week 2 Next Monday busy fixed event did not render cleanly as non-editable fixed event');
+    }
+    if (calContainer.innerHTML.includes('data-block-id="DISR_NEXT_1"')) {
+      throw new Error('Busy fixed event rendered as editable task block');
+    }
+
+    // Week-1 one-off DISRUPTION ('Wednesday') MUST NOT leak into Week 2 (dayIdx=9)
+    const w1Disr = {
+      event_id: 'DISR_W1_ONLY',
+      title: 'Lịch bận cố định',
+      day_of_week: 'Wednesday',
+      start_time: '14:00',
+      end_time: '16:00',
+      category: 'DISRUPTION',
+    };
+    if (expandFixedEventsForDay([w1Disr], 2).length !== 1 || expandFixedEventsForDay([w1Disr], 9).length !== 0) {
+      throw new Error('Week-1 DISRUPTION fixed event incorrectly repeated into Week 2');
+    }
+
+    // 7) Task list scheduled rows keep only Delete button (no Khóa Highlight badge, Tắt khóa, Chi tiết, or ✏️)
+    //    and Block Inspector hides dense-schedule "Lịch dày" tag in user mode.
+    const { renderListView } = await import('./smartschedule/ui/js/render-list.js');
+    state.developerMode = false;
+    state.listCategoryTab = 'tasks';
+    state.listFilter = 'all';
+    state.listSearch = '';
+    state.commitments.horizon_days = 7;
+    state.commitments.fixed_events = [];
+    state.pinnedBlocks = [{
+      block_id: 'B_PIN_LIST', task_id: 'T_LIST_1', title: 'Làm Lab List',
+      day: 'Monday', start_time: '09:00', end_time: '10:00',
+      start_slot: 36, end_slot: 40, duration_min: 60, state: 'PINNED',
+    }];
+    state.tasks = [{
+      task_id: 'T_LIST_1', title: 'Làm Lab List', duration_min: 60,
+      deadline_day: 'Monday', deadline_time: '23:59', priority: 4, category: 'LAB', cognitive_load: 3,
+    }];
+    state.currentSchedule = {
+      blocks: [{
+        block_id: 'B_PIN_LIST', task_id: 'T_LIST_1', title: 'Làm Lab List',
+        day: 'Monday', start_time: '09:00', end_time: '10:00',
+        start_slot: 36, end_slot: 40, duration_min: 60, priority: 4, category: 'LAB', cognitive_load: 3,
+        state: 'PINNED',
+        reasons: [{ code: 'CRUNCH_RELAXED', text: 'Sprint' }, { code: 'ENERGY_MATCH', energy_level: 3, focus_preference: 'MORNING' }],
+      }],
+      unplaced_tasks: [],
+    };
+    const listContainer = makeEl();
+    renderListView(listContainer, { onInspectBlock() {}, onTogglePin() {}, onEditTask() {}, onDeleteTask() {} });
+    const listHtml = listContainer.innerHTML;
+    if (listHtml.includes('Khóa Highlight') || listHtml.includes('data-list-pin=') || listHtml.includes('data-list-inspect=') || listHtml.includes('data-list-edit-task="T_LIST_1"')) {
+      throw new Error('Scheduled row in Danh sách việc still shows removed pin/detail/edit controls: ' + listHtml);
+    }
+    if (!listHtml.includes('data-list-del-task="T_LIST_1"')) {
+      throw new Error('Delete button missing from Danh sách việc scheduled row');
+    }
+
+    renderBlockInspectorModal(blockModal, state.currentSchedule.blocks[0], null, {});
+    const inspBodyHtml = blockModal.querySelector('#blockModalBody').innerHTML;
+    if (inspBodyHtml.includes('Lịch dày')) {
+      throw new Error('Block Inspector modal still displays Lịch dày badge in user mode');
+    }
+
+    // 7) Workbench drag fallback & early-morning visibility + stale pending proposal guard
+    const earlyComm = {
+      ...state.commitments,
+      sleep_schedule: { daily_start_time: '23:30', daily_end_time: '05:00', is_hard_lock: true },
+    };
+    state.commitments = earlyComm;
+    state.currentSchedule = {
+      blocks: [{
+        block_id: 'EARLY_1', task_id: 'T_EARLY', title: 'Chạy sáng sớm',
+        day: 'Monday', start_time: '05:00', end_time: '06:00',
+        start_slot: 20, end_slot: 24, duration_min: 60, state: 'ACCEPTED',
+      }],
+      unplaced_tasks: [],
+    };
+    openManualWorkbenchModal({}, {});
+    if (!wbRoot.innerHTML.includes('data-wb-cal-block="EARLY_1"')) {
+      throw new Error('Early-morning <06:00 block vanished in Workbench when showSleep=false');
+    }
     """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -562,3 +755,190 @@ def test_ui_interactions_runtime_audit_checks():
         check=False,
     )
     assert proc.returncode == 0, f"Node UI audit failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_app_ignores_stale_pending_proposal_bundle_after_revision_bump():
+    app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    wb_js = (UI_DIR / "js" / "chat-options-workbench.js").read_text(encoding="utf-8")
+    assert "b._baseRevision && b._baseRevision !== state.scheduleRevision" in app_js
+    assert "const dragSnapshot = activeWbDrag" in wb_js
+    assert "overflowedCells" in wb_js
+
+
+def test_clear_chat_dynamic_sleep_highlight_persistence_and_help_tooltip_contracts():
+    import subprocess
+
+    index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    chat_css = (UI_DIR / "css" / "chat.css").read_text(encoding="utf-8")
+    shell_css = (UI_DIR / "css" / "shell.css").read_text(encoding="utf-8")
+
+    # 1) Clear Chat button in Topbar + sticky/unclipped full chat header + disabled state styles
+    assert 'id="btnTopbarClearChat"' in index_html
+    assert ".chat-surface.is-full .chat-full-head" in shell_css
+    assert "152px" in chat_css
+
+    # 2) Dynamic Sleep Controls + Label in Settings Popover
+    assert 'id="lblSettingHideSleep"' in index_html
+    assert 'id="lblSettingSleepHint"' in index_html
+    assert 'id="inpSettingSleepStart"' in index_html
+    assert 'id="inpSettingSleepEnd"' in index_html
+    assert 'id="btnSaveSettingSleep"' in index_html
+    assert "function syncSleepScheduleSettingsDom(" in app_js
+
+    # 3) Second `?` help button for Cell Highlight Mechanism
+    assert 'id="btnScheduleRulesHelp"' in index_html
+    assert 'id="btnHighlightRulesHelp"' in index_html
+    assert "function buildHighlightMechanismHelpHtml()" in app_js
+
+    # 4) Weekly Calendar Highlight persists across tab switches & past-checkin cleans pinnedBlocks
+    set_view_section = app_js.split("function setActiveView(", 1)[1].split("function renderAll()", 1)[0]
+    assert "resetAllBlockHighlights()" not in set_view_section
+    assert "pastBlk.block_id" in app_js and "state.pinnedBlocks" in app_js
+
+    # 5) Functional Node DOM + Utility tests
+    node_script = r"""
+    const makeEl = () => ({
+      innerHTML: '',
+      hidden: false,
+      value: '',
+      checked: false,
+      disabled: false,
+      style: {},
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      setAttribute() {},
+      getAttribute() { return ''; },
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      scrollIntoView() {},
+    });
+    const chatFull = makeEl();
+    const copilotBox = makeEl();
+    const calBox = makeEl();
+    const wbModal = makeEl();
+    const wbRoot = makeEl();
+    wbModal.querySelector = () => makeEl();
+    globalThis.document = {
+      getElementById(id) {
+        if (id === 'viewChat') return chatFull;
+        if (id === 'calendarCopilotDrawer') return copilotBox;
+        if (id === 'manualWorkbenchModal') return wbModal;
+        if (id === 'manualWorkbenchBody') return wbRoot;
+        return null;
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {},
+      body: { classList: { toggle() {} }, setAttribute() {} },
+    };
+    globalThis.window = { innerWidth: 1280, addEventListener() {}, setTimeout() { return 1; } };
+    globalThis.localStorage = { getItem() { return ''; }, setItem() {} };
+
+    const { computeVisibleCalendarHourRange } = await import('./smartschedule/ui/js/utils.js');
+    const { renderCalendarView } = await import('./smartschedule/ui/js/render-calendar.js');
+    const { renderChatWorkspaces } = await import('./smartschedule/ui/js/chat-assistant.js');
+    const { openManualWorkbenchModal } = await import('./smartschedule/ui/js/chat-options-workbench.js');
+    const { state } = await import('./smartschedule/ui/js/state.js');
+
+    // A) Dynamic sleep hour range calculation
+    const rDefault = computeVisibleCalendarHourRange({ daily_start_time: '23:30', daily_end_time: '06:30' }, true);
+    if (rDefault.startHour !== 6 || rDefault.endHour !== 24) throw new Error('Expected 6..24, got ' + JSON.stringify(rDefault));
+
+    const rEarly = computeVisibleCalendarHourRange({ daily_start_time: '22:00', daily_end_time: '05:00' }, true);
+    if (rEarly.startHour !== 5 || rEarly.endHour !== 22) throw new Error('Expected 5..22 for 22:00-05:00, got ' + JSON.stringify(rEarly));
+
+    const rHalf = computeVisibleCalendarHourRange({ daily_start_time: '22:30', daily_end_time: '05:30' }, true);
+    if (rHalf.startHour !== 5 || rHalf.endHour !== 23) throw new Error('Expected 5..23 for 22:30-05:30, got ' + JSON.stringify(rHalf));
+
+    const rMid = computeVisibleCalendarHourRange({ daily_start_time: '00:00', daily_end_time: '07:00' }, true);
+    if (rMid.startHour !== 7 || rMid.endHour !== 24) throw new Error('Expected 7..24 for 00:00-07:00, got ' + JSON.stringify(rMid));
+
+    const rLate = computeVisibleCalendarHourRange({ daily_start_time: '01:00', daily_end_time: '08:00' }, true);
+    if (rLate.startHour !== 8 || rLate.endHour !== 24) throw new Error('Expected 8..24 for 01:00-08:00, got ' + JSON.stringify(rLate));
+
+    const rLateEv = computeVisibleCalendarHourRange({ daily_start_time: '01:00', daily_end_time: '08:00' }, true, [{ startMin: 15, endMin: 45 }]);
+    if (rLateEv.startHour !== 0 || rLateEv.endHour !== 24) throw new Error('Midnight event should prevent hiding 00:00-01:00, got ' + JSON.stringify(rLateEv));
+
+    const rShown = computeVisibleCalendarHourRange({ daily_start_time: '22:00', daily_end_time: '05:00' }, false);
+    if (rShown.startHour !== 0 || rShown.endHour !== 24) throw new Error('hideSleepHours=false must show 0..24');
+
+    // B) Calendar view omits 00..04 and 22..23 when sleep is 22:00-05:00, and leaves new tasks unpinned by default
+    state.commitments = {
+      planning_week_start: '2026-11-30T00:00:00+07:00',
+      now: '2026-11-30T08:00:00+07:00',
+      horizon_days: 7,
+      sleep_schedule: { daily_start_time: '22:00', daily_end_time: '05:00', is_hard_lock: true },
+      fixed_events: [],
+      personal_habits: [],
+    };
+    state.hideSleepHours = true;
+    state.visibleDaysCount = 1;
+    state.scrubberStartDay = 0;
+    state.viewWeekOffset = 0;
+    state.tasks = [
+      { task_id: 'T_PINNED', title: 'Ghim cố định', duration_min: 60 },
+      { task_id: 'T_FREE', title: 'Mới thêm', duration_min: 60 },
+    ];
+    state.pinnedBlocks = [{ block_id: 'B_PIN', task_id: 'T_PINNED', day: 'Monday', start_slot: 36, end_slot: 40, duration_min: 60 }];
+    state.currentSchedule = {
+      blocks: [
+        { block_id: 'B_PIN', task_id: 'T_PINNED', title: 'Ghim cố định', day: 'Monday', start_time: '09:00', end_time: '10:00', start_slot: 36, end_slot: 40, duration_min: 60 },
+        { block_id: 'B_FREE', task_id: 'T_FREE', title: 'Mới thêm', day: 'Monday', start_time: '14:00', end_time: '15:00', start_slot: 56, end_slot: 60, duration_min: 60 },
+      ],
+      unplaced_tasks: [],
+    };
+    renderCalendarView(calBox, {});
+    if (!calBox.innerHTML.includes('>05:00<') || !calBox.innerHTML.includes('>21:00<')) {
+      throw new Error('Calendar missing expected awake hours 05:00 / 21:00');
+    }
+    if (calBox.innerHTML.includes('>04:00<') || calBox.innerHTML.includes('>22:00<') || calBox.innerHTML.includes('>23:00<')) {
+      throw new Error('Calendar failed to hide sleep hours for 22:00-05:00');
+    }
+    // B_PIN should be pinned while B_FREE remains unpinned on Weekly Calendar
+    const pinBtnPinned = calBox.innerHTML.match(/<button[^>]*data-cal-pin-btn="B_PIN"[^>]*>/)?.[0] || '';
+    const pinBtnFree = calBox.innerHTML.match(/<button[^>]*data-cal-pin-btn="B_FREE"[^>]*>/)?.[0] || '';
+    if (!pinBtnPinned.includes('is-pinned') || pinBtnFree.includes('is-pinned')) {
+      throw new Error('Weekly calendar pin state mismatch: ' + pinBtnPinned + ' vs ' + pinBtnFree);
+    }
+
+    // C) Manual Workbench MUST still default ALL left-calendar blocks to highlighted (demo mode)
+    openManualWorkbenchModal({}, {});
+    const wbPinFreeBtn = wbRoot.innerHTML.match(/<button[^>]*data-wb-pin-btn="B_FREE"[^>]*>/)?.[0] || '';
+    if (
+      !wbRoot.innerHTML.includes('data-wb-cal-block="B_FREE"') ||
+      !wbRoot.innerHTML.includes('is-lock-highlighted') ||
+      !wbPinFreeBtn.includes('is-pinned')
+    ) {
+      throw new Error('Manual Workbench did not default calendar blocks to highlighted');
+    }
+
+    // D) Clear chat button rendered in both empty (disabled) and active (enabled) full chat & copilot views
+    state.chatMessages = [];
+    state.copilotMessages = [];
+    renderChatWorkspaces({});
+    if (!chatFull.innerHTML.includes('data-clear-chat-history') || !copilotBox.innerHTML.includes('data-clear-chat-history')) {
+      throw new Error('Clear chat button missing when chat has 0 messages');
+    }
+    if (!chatFull.innerHTML.includes('disabled') || !copilotBox.innerHTML.includes('disabled')) {
+      throw new Error('Empty chat Clear chat button should be visibly disabled');
+    }
+    state.chatMessages = [{ id: 'U1', role: 'user', text: 'Xin chào' }];
+    state.copilotMessages = [{ id: 'C1', role: 'user', text: 'Đổi giờ' }];
+    renderChatWorkspaces({});
+    const fullClearLine = chatFull.innerHTML.match(/<button[^>]*data-clear-chat-history[^>]*>/)[0];
+    const copilotClearLine = copilotBox.innerHTML.match(/<button[^>]*data-clear-chat-history[^>]*>/)[0];
+    if (fullClearLine.includes('disabled') || copilotClearLine.includes('disabled')) {
+      throw new Error('Clear chat button stayed disabled after messages were added');
+    }
+    """
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node UI contract test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+

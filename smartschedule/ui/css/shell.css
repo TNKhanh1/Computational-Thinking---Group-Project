@@ -362,6 +362,68 @@
   gap: 6px;
 }
 
+.settings-sleep-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--r-sm);
+  background: var(--p-card-subtle);
+  border: 1px solid var(--p-line);
+}
+.settings-sleep-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-ink);
+}
+.settings-sleep-header small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--p-accent);
+}
+.settings-sleep-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-sleep-inputs .input {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.settings-sleep-arrow {
+  color: var(--p-muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.btn-clear-chat {
+  border-color: color-mix(in srgb, var(--p-danger, #dc2626) 24%, var(--p-line-strong));
+  color: var(--p-danger, #b91c1c);
+  background: color-mix(in srgb, var(--p-danger, #dc2626) 6%, var(--p-card));
+}
+.btn-clear-chat:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--p-danger, #dc2626) 45%, var(--p-line-strong));
+  background: color-mix(in srgb, var(--p-danger, #dc2626) 11%, var(--p-card));
+}
+.btn-clear-chat:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.chat-surface.is-full .chat-full-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex-shrink: 0;
+  background: transparent;
+}
+
 .range-popover, .theme-popover {
   width: min(310px, 92vw);
   padding: 12px;

@@ -67,6 +67,11 @@
             <span class="weekly-review-badge mono" id="weeklyReviewBadge" hidden>0</span>
           </button>
 
+          <!-- Clear active Chat / Copilot history -->
+          <button type="button" class="btn btn-clear-chat chat-or-calendar-only" id="btnTopbarClearChat" title="Xóa lịch sử đoạn chat hiện tại (giữ nguyên công việc &amp; lịch đã xếp)">
+            <span>🧹 Xóa chat</span>
+          </button>
+
           <!-- Manual Workbench (Sửa thủ công) -->
           <button type="button" class="btn chat-or-calendar-only" id="btnOpenManualWorkbench" title="Mở bàn xếp lịch thủ công (kéo thả, tách/gộp ô &amp; trợ lý thao tác)">
             <span>🛠️ Sửa thủ công</span>
@@ -131,9 +136,21 @@
                   </div>
                 </div>
                 <label class="settings-toggle">
-                  <span>Ẩn khung giờ ngủ (00–06h)</span>
+                  <span id="lblSettingHideSleep">Ẩn khung giờ ngủ (00:00–06:00)</span>
                   <input type="checkbox" id="chkSettingHideSleep" checked />
                 </label>
+                <div class="settings-sleep-row">
+                  <div class="settings-sleep-header">
+                    <span>Giờ ngủ hiện tại</span>
+                    <small id="lblSettingSleepHint" class="mono">23:30 – 06:30</small>
+                  </div>
+                  <div class="settings-sleep-inputs">
+                    <input type="time" id="inpSettingSleepStart" class="input mono" aria-label="Giờ bắt đầu ngủ" />
+                    <span class="settings-sleep-arrow">→</span>
+                    <input type="time" id="inpSettingSleepEnd" class="input mono" aria-label="Giờ thức dậy" />
+                    <button type="button" class="btn btn-sm btn-primary" id="btnSaveSettingSleep">Lưu</button>
+                  </div>
+                </div>
                 <label class="settings-toggle" title="Tự động xếp liền ngay khi bạn chỉ định rõ giờ làm cụ thể; mọi yêu cầu linh hoạt vẫn luôn đưa 3 phương án">
                   <span>Tự xếp liền khi ép giờ làm cụ thể</span>
                   <input type="checkbox" id="chkSettingSmartTriage" checked />
@@ -211,7 +228,11 @@
         <div class="left-nav-footer">
           <div class="sidebar-rules-help-row">
             <span class="left-nav-label sidebar-rules-help-label">Quy tắc hiện tại</span>
-            <button type="button" class="rules-help-qbtn" id="btnScheduleRulesHelp" aria-label="Xem quy tắc xếp lịch hiện tại" aria-describedby="scheduleRulesFloatingCard">?</button>
+            <button type="button" class="rules-help-qbtn" id="btnScheduleRulesHelp" title="Xem quy tắc xếp lịch hiện tại" aria-label="Xem quy tắc xếp lịch hiện tại" aria-describedby="scheduleRulesFloatingCard">?</button>
+          </div>
+          <div class="sidebar-rules-help-row">
+            <span class="left-nav-label sidebar-rules-help-label">Cơ chế Highlight cell</span>
+            <button type="button" class="rules-help-qbtn" id="btnHighlightRulesHelp" title="Xem cơ chế highlight ô lịch" aria-label="Xem cơ chế highlight ô lịch" aria-describedby="scheduleRulesFloatingCard">?</button>
           </div>
 
           <label class="dev-mode-switch" for="chkDeveloperMode" hidden style="display:none;" title="Bật để kiểm tra thông số ẩn (nhịp sinh học, buffer, chia nhỏ, SHA-256)">

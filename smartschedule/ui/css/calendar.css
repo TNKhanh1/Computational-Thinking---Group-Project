@@ -494,14 +494,6 @@
   border-color: var(--st-danger-border);
   background: var(--st-danger-bg);
 }
-.cal-day-head.is-dense-day {
-  background: rgba(217, 143, 34, 0.08);
-}
-.user-dense-dot {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--bar-l2);
-}
 
 @keyframes calBlockEnterPulse {
   0% { transform: scale(0.92); opacity: 0.25; box-shadow: 0 0 0 4px rgba(53, 148, 100, 0.45); }

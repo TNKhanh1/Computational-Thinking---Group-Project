@@ -835,7 +835,7 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
       - Multi-turn slot filling for missing content or start/end time.
       - SHA-256 keyword task traceability & hidden criteria tuning.
       - Deadline adjustment + remaining-time & personal habit/EWMA buffer re-estimation.
-      - Fast re-solving + Deadlock / Overly Dense edge-case diagnostics.
+      - Fast re-solving + Deadlock / Past-Time edge-case diagnostics.
     """
     try:
         enriched_payload = dict(payload)

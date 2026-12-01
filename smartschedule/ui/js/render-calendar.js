@@ -1,7 +1,7 @@
 /**
  * View 1: Clean User-First Daily / Weekly Timeline Calendar (1 / 3 / 5 / 7 days),
  * Smooth Live Transitions when edited by the Right Copilot,
- * Yellow Dense-Schedule Warnings & Red Deadlock Alerts,
+ * Past-Time Warnings & Red Deadlock Alerts,
  * and Hidden Parameter Debug Badges when Developer Mode is active.
  */
 
@@ -19,6 +19,7 @@ import {
   WEEKDAYS_VI_SHORT,
   addDays,
   computeBufferPreview,
+  computeVisibleCalendarHourRange,
   esc,
   expandFixedEventsForDay,
   fmtDDMM,
@@ -74,8 +75,39 @@ export function renderCalendarView(container, callbacks) {
   const diffMovedSet = new Set(state.lastScheduleDiff?.moved || []);
   const diffFresh = state.lastScheduleDiff?.finalizedAt && Date.now() - state.lastScheduleDiff.finalizedAt < 8000;
 
-  const startHour = state.hideSleepHours ? 6 : 0;
-  const endHour = 24;
+  const visibleOccupiedRanges = [];
+  if (state.hideSleepHours) {
+    const scheduleBlocks = state.currentSchedule?.blocks || [];
+    const pastBlocks = state.unconfirmedPastBlocks || [];
+    for (let i = 0; i < visibleCount; i++) {
+      const d = startDay + i;
+      if (!inPlan(d)) continue;
+      for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d)) {
+        visibleOccupiedRanges.push({ startMin: fe.startMin, endMin: fe.endMin });
+      }
+      for (const blk of scheduleBlocks) {
+        if (blk.day === d) {
+          visibleOccupiedRanges.push({
+            startMin: slotToMinuteInDay(blk.start_slot),
+            endMin: slotToMinuteInDay(blk.end_slot) || 1440,
+          });
+        }
+      }
+      for (const pb of pastBlocks) {
+        if (pb.day === d) {
+          visibleOccupiedRanges.push({
+            startMin: slotToMinuteInDay(pb.start_slot),
+            endMin: slotToMinuteInDay(pb.end_slot) || 1440,
+          });
+        }
+      }
+    }
+  }
+  const { startHour, endHour } = computeVisibleCalendarHourRange(
+    state.commitments.sleep_schedule,
+    state.hideSleepHours,
+    visibleOccupiedRanges
+  );
   const hours = [];
   for (let h = startHour; h < endHour; h++) hours.push(h);
 
@@ -100,16 +132,13 @@ export function renderCalendarView(container, callbacks) {
       </div>`;
   }
 
-  // Edge Case Banner (Yellow Density / Past-Time Warning or Red Deadlock Banner)
+  // Edge Case Banner (Past-Time Warning or Red Deadlock Banner)
   let edgeBannerHtml = "";
-  if (state.edgeCaseBanner) {
+  if (state.edgeCaseBanner && ["DEADLOCK", "PAST_TIME"].includes(state.edgeCaseBanner.type)) {
     const isDeadlock = state.edgeCaseBanner.type === "DEADLOCK";
-    const isPastTime = state.edgeCaseBanner.type === "PAST_TIME";
     const bannerTitle = isDeadlock
       ? "🚨 Lịch bị kẹt / Trùng hạn chót:"
-      : isPastTime
-        ? "⏰ Thời gian đặt lịch đã qua:"
-        : "⚠️ Cảnh báo lịch trình dày đặc:";
+      : "⏰ Thời gian đặt lịch đã qua:";
     edgeBannerHtml = `
       <div class="alert-banner ${isDeadlock ? "danger" : "warn"}">
         <div>
@@ -250,14 +279,13 @@ export function renderCalendarView(container, callbacks) {
       const dt = addDays(wsDate, d);
       const isToday = d === todayDayIdx;
       const isPast = d < todayDayIdx;
-      const fixedEvs = expandFixedEventsForDay(state.commitments.fixed_events, wd(d));
+      const fixedEvs = expandFixedEventsForDay(state.commitments.fixed_events, d >= 0 ? d : wd(d));
       const classMin = fixedEvs
         .filter((e) => String(e.category || "").toUpperCase() === "ACADEMIC_CLASS")
         .reduce((acc, e) => acc + e.durationMin, 0);
       const dayBlocks = blocks.filter((b) => slotToDayIndex(b.start_slot) === d);
       const studyMin = dayBlocks.reduce((acc, b) => acc + Number(b.duration_min || 0), 0);
       const totalLoad = classMin + studyMin;
-      const isDayDense = totalLoad >= 420;
       const pct = Math.min(100, Math.round((totalLoad / 540) * 100));
       const barCls = totalLoad > 600 ? "danger" : totalLoad >= 420 ? "warn" : "";
 
@@ -268,9 +296,7 @@ export function renderCalendarView(container, callbacks) {
             ? `<span class="badge badge-info">Hôm nay</span>`
             : isPast
               ? `<span class="cal-day-sub">Đã qua</span>`
-              : isDayDense
-                ? `<span class="badge badge-warn">Khá dày</span>`
-                : "";
+              : "";
 
       const devLoadMeter = state.developerMode
         ? `<div class="load-meter" title="Tổng Lớp (${classMin}p) + Tự học (${studyMin}p) / 540p">
@@ -280,12 +306,10 @@ export function renderCalendarView(container, callbacks) {
              </div>
              <div class="load-bar"><div class="load-bar-fill ${barCls}" style="width:${pct}%"></div></div>
            </div>`
-        : isDayDense
-          ? `<div class="user-dense-dot" title="Ngày này có lịch khá dày (~${(totalLoad / 60).toFixed(1)} tiếng)"></div>`
-          : "";
+        : "";
 
       return `
-        <div class="cal-day-head ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""} ${inPlan(d) ? "" : "out-of-plan"} ${isDayDense ? "is-dense-day" : ""}">
+        <div class="cal-day-head ${isToday ? "is-today" : ""} ${isPast ? "is-past" : ""} ${inPlan(d) ? "" : "out-of-plan"}">
           <div class="cal-day-title-row">
             <div class="cal-day-identity">
               <span class="cal-date-circle mono">${String(dt.getDate()).padStart(2, "0")}</span>
@@ -338,7 +362,7 @@ export function renderCalendarView(container, callbacks) {
       }
 
       const visibleFixedEvents = [];
-      for (const ev of expandFixedEventsForDay(state.commitments.fixed_events, wd(d))) {
+      for (const ev of expandFixedEventsForDay(state.commitments.fixed_events, d >= 0 ? d : wd(d))) {
         const s = Math.max(startHour * 60, ev.startMin);
         const e = Math.min(endHour * 60, ev.endMin);
         if (e <= s) continue;
@@ -697,7 +721,7 @@ export function renderCalendarView(container, callbacks) {
       el.classList.add("is-dragging-cal-block");
       const expandedFixed = [];
       for (let d = 0; d < horizonDays; d++) {
-        for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d % 7)) {
+        for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d)) {
           expandedFixed.push({ day: d, startMin: fe.startMin, endMin: fe.endMin, title: fe.title });
         }
       }

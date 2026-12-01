@@ -873,3 +873,199 @@ def test_b4_one_off_disruption_is_not_carried_into_next_week(monday_profile: Com
     res_twice = adapt_preferences_for_next_week(profile, tasks, timeline_logs=logs_twice)
     assert "DISRUPTION" not in [fe.category for fe in res_twice["adapted_profile"].fixed_events]
     assert [z["action"] for z in res_twice["chronic_disruption_zones"]] == ["ADVISORY_BUFFER_ADDED"]
+
+
+def test_user_busy_blockout_prompts_create_fixed_event_immediately(isolated_db: Path):
+    from fastapi.testclient import TestClient
+    from smartschedule.api.app import app
+
+    local_client = TestClient(app)
+    comm = json.loads((PRESETS_DIR / "sample_week_commitments.json").read_text(encoding="utf-8"))
+    tasks = [
+        {
+            "task_id": "T_FLEX_B",
+            "title": "Ôn tập CSDL",
+            "duration_min": 60,
+            "deadline_day": "Friday",
+            "deadline_time": "23:59",
+            "priority": 3,
+        }
+    ]
+
+    # Busy & don't-schedule cues must trigger disruption intent while task day-avoidance stays False
+    assert is_disruption_intent("Chiều mai từ 14h đến 16h mình bận rồi, đừng xếp task nào vào giờ đó") is True
+    assert is_disruption_intent("Tối nay 19:00-21:00 mình bận, không xếp lịch") is True
+    assert is_disruption_intent("Thứ Tư 9h-11h đừng xếp task nào vào khung giờ này") is True
+    assert is_disruption_intent("Đừng xếp bài tập Toán vào thứ 5") is False
+    assert is_disruption_intent("Thêm việc Báo cáo 60p để bạn kiểm tra") is False
+
+    # Sending busy prompt through /api/chat/turn with propose_options="SMART" must immediately
+    # apply (NOT wrap into PROPOSED_OPTIONS) and create a fixed busy event in commitments.
+    res = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Chiều mai từ 14h đến 16h mình bận rồi, đừng xếp task nào vào giờ đó",
+            "commitments": comm,
+            "tasks": tasks,
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    ).json()
+    assert res["status"] == "APPLIED"
+    assert res["intent"] == "DISRUPTION_REPAIR"
+    assert res["updated_tasks"] == [res["updated_tasks"][0]]
+    assert len(res["updated_tasks"]) == 1
+    fixed_evs = res["updated_commitments"]["fixed_events"]
+    busy_ev = next((fe for fe in fixed_evs if fe.get("category") == "DISRUPTION"), None)
+    assert busy_ev is not None
+    assert (busy_ev["day_of_week"], busy_ev["start_time"], busy_ev["end_time"]) == ("Tuesday", "14:00", "16:00")
+
+    # Future tasks must NEVER be placed inside the new busy fixed window (Tue 14:00-16:00 = slots 152..160)
+    sched_blocks = res["schedule"]["blocks"]
+    for b in sched_blocks:
+        assert not (b["start_slot"] < 160 and b["end_slot"] > 152), f"Block placed inside busy slot: {b}"
+
+    # Additional natural phrasings & PM disambiguation edge cases
+    assert is_disruption_intent("Đừng xếp vào 14h-16h thứ 3 giúp mình") is True
+    assert is_disruption_intent("Giữ trống 9h-11h ngày mai") is True
+    assert is_disruption_intent("Chặn giúp mình 14h-16h thứ 5") is True
+    assert is_disruption_intent("ban 14h-16h thu 3") is True
+    prof_14 = CommitmentsProfile.model_validate({**comm, "horizon_days": 14})
+    f_next = extract_disruption_fields("Thứ 2 tuần sau từ 09:00 đến 11:00 mình bận, đừng xếp task nào", prof_14)
+    assert (f_next["title"], f_next["day_of_week"], f_next["start_time"], f_next["end_time"]) == (
+        "Lịch bận cố định", "Next Monday", "09:00", "11:00"
+    )
+    f_pm_clause = extract_disruption_fields("Sáng học Toán, chiều thứ 4 từ 2h đến 4h mình bận", prof_14)
+    assert (f_pm_clause["day_of_week"], f_pm_clause["start_time"], f_pm_clause["end_time"]) == (
+        "Wednesday", "14:00", "16:00"
+    )
+    # Week-1 DISRUPTION must lock Week 1 Wednesday ONLY (never block Week 2 Wednesday when horizon_days=14)
+    from smartschedule.core.grid_manager import TimeGridManager
+
+    gm14 = TimeGridManager(total_slots=14 * 96)
+    gm14.initialize_from_profile(
+        CommitmentsProfile.model_validate(
+            {
+                **comm,
+                "horizon_days": 14,
+                "fixed_events": [
+                    {
+                        "event_id": "D_W1",
+                        "title": "Lịch bận cố định",
+                        "day_of_week": "Wednesday",
+                        "start_time": "14:00",
+                        "end_time": "16:00",
+                        "category": "DISRUPTION",
+                    }
+                ],
+            }
+        )
+    )
+    assert gm14.grid[2 * 96 + 56].startswith("OCCUPIED:")
+    assert gm14.grid[9 * 96 + 56] == gm14.STATE_FREE
+
+    # 3) Future forced task cannot enter the newly blocked busy window
+    res_block_later = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Đọc tài liệu từ 14:00 đến 16:00 Thứ Ba",
+            "commitments": res["updated_commitments"],
+            "tasks": res["updated_tasks"],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    ).json()
+    assert res_block_later["status"] == "NEEDS_CLARIFICATION"
+    assert res_block_later.get("conflict") == "DEFINITION_OVERLAP"
+
+    # 4) If a pinned/highlighted block already sits inside that busy slot, reject silent deletion & offer resolution chips
+    pinned_hit_list = [
+        {
+            "block_id": "T_FLEX_B_P1",
+            "task_id": "T_FLEX_B",
+            "title": "Ôn tập CSDL",
+            "day": "Tuesday",
+            "start_time": "14:00",
+            "end_time": "16:00",
+            "start_slot": 152,
+            "end_slot": 160,
+            "duration_min": 60,
+            "state": "PINNED",
+        }
+    ]
+    res_pin_hit = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Thứ Ba 14h đến 16h mình bận họp nhóm",
+            "commitments": comm,
+            "tasks": tasks,
+            "pinned_blocks": pinned_hit_list,
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    ).json()
+    assert res_pin_hit["status"] == "NEEDS_CLARIFICATION"
+    assert res_pin_hit.get("conflict") == "DEFINITION_OVERLAP"
+    assert res_pin_hit["schedule"] is None
+    assert not any(fe.get("category") == "DISRUPTION" for fe in res_pin_hit["updated_commitments"]["fixed_events"])
+    assert "highlight" in res_pin_hit["reply_vi"].lower()
+    assert len(res_pin_hit["quick_chips"]) >= 2
+
+    # Confirming the unpin chip creates the busy FixedEvent and relocates Ôn tập CSDL safely
+    res_pin_confirm = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": res_pin_hit["quick_chips"][0]["prompt"],
+            "commitments": comm,
+            "tasks": tasks,
+            "pinned_blocks": pinned_hit_list,
+            "pending_draft": res_pin_hit["pending_draft"],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    ).json()
+    assert res_pin_confirm["status"] == "APPLIED"
+    assert any(fe.get("category") == "DISRUPTION" for fe in res_pin_confirm["updated_commitments"]["fixed_events"])
+    assert res_pin_confirm["schedule"]["unplaced_tasks"] == []
+    for b in res_pin_confirm["schedule"]["blocks"]:
+        assert not (b["start_slot"] < 160 and b["end_slot"] > 152)
+
+    # 5) Weekly busy blockout ("Mỗi thứ 3 từ 09:00 đến 11:00 mình bận, đừng xếp task nào") creates recurring FixedEvent
+    #    and relocates unhighlighted tight-clock task instead of misrouting into ADD_TASK
+    comm_no_tue_class = {
+        **comm,
+        "fixed_events": [
+            fe for fe in (comm.get("fixed_events") or []) if fe.get("category") == "MEAL"
+        ],
+    }
+    t_clock_tue = {
+        "task_id": "T_CLK_TUE",
+        "title": "Làm Lab",
+        "duration_min": 120,
+        "start_after": "2026-11-03T09:00:00+07:00",
+        "deadline_day": "Tuesday",
+        "deadline_time": "11:00",
+        "priority": 4,
+        "is_splittable": False,
+        "buffer_mode": "NONE",
+    }
+    res_weekly_busy = local_client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Mỗi thứ 3 từ 09:00 đến 11:00 mình bận, đừng xếp task nào",
+            "commitments": comm_no_tue_class,
+            "tasks": [t_clock_tue],
+            "pinned_blocks": [],
+            "propose_options": "SMART",
+            "auto_save": False,
+        },
+    ).json()
+    assert res_weekly_busy["status"] in ("APPLIED", "AUTO_APPLIED"), res_weekly_busy
+    assert res_weekly_busy["intent"] == "ADD_RECURRING"
+    assert len(res_weekly_busy["updated_tasks"]) == 1
+    assert any(
+        fe.get("category") == "DISRUPTION" and fe.get("day_of_week") == "Tuesday" and fe.get("start_time") == "09:00"
+        for fe in res_weekly_busy["updated_commitments"]["fixed_events"]
+    )
+    assert res_weekly_busy["schedule"]["unplaced_tasks"] == []
+

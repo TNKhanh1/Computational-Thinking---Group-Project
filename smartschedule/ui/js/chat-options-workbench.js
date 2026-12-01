@@ -23,6 +23,7 @@ import {
   fmtISODate,
   getSleepSegmentsForDay,
   minToHHMM,
+  parseHHMMToMin,
   parseWeekStartDate,
   resolveNowSlot,
   slotToDayIndex,
@@ -158,14 +159,24 @@ function _buildCompactGridHtml({
 }) {
   const wsDate = parseWeekStartDate(commitments?.planning_week_start);
   const nowSlot = resolveNowSlot(commitments);
-  const startHour = showSleep ? 0 : 6;
+  const dayList = Array.from({ length: 7 }, (_, i) => windowStartDay + i);
+  const visibleDaySet = new Set(dayList);
+  let earliestBlockHour = 6;
+  if (!showSleep) {
+    for (const b of blocks || []) {
+      const d = slotToDayIndex(b?.start_slot);
+      if (!visibleDaySet.has(d)) continue;
+      const bHour = Math.floor(slotToMinuteInDay(b.start_slot) / 60);
+      if (bHour < earliestBlockHour) earliestBlockHour = Math.max(0, bHour);
+    }
+  }
+  const startHour = showSleep ? 0 : earliestBlockHour;
   const endHour = 24;
   const totalMin = (endHour - startHour) * 60;
   const pxPerMin = WB_HOUR_HEIGHT / 60;
 
   const hours = [];
   for (let h = startHour; h < endHour; h++) hours.push(h);
-  const dayList = Array.from({ length: 7 }, (_, i) => windowStartDay + i);
 
   const headHtml = [
     `<div class="wb-grid-head mono" style="border-right:1px solid var(--p-border);">Giờ</div>`,
@@ -202,7 +213,7 @@ function _buildCompactGridHtml({
     }
 
     const dayFixed = [];
-    for (const ev of expandFixedEventsForDay(commitments?.fixed_events || [], d % 7)) {
+    for (const ev of expandFixedEventsForDay(commitments?.fixed_events || [], d >= 0 ? d : ((d % 7) + 7) % 7)) {
       const s = Math.max(startHour * 60, ev.startMin);
       const e = Math.min(endHour * 60, ev.endMin);
       if (e <= s) continue;
@@ -1029,6 +1040,43 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     _renderWorkbench(root, modal, callbacks);
   });
 
+  const _evictCollidingBlocksToTray = () => {
+    const movedBack = [];
+    const sleepSegs = getSleepSegmentsForDay(wbState.commitments?.sleep_schedule);
+    const kept = [];
+    for (const blk of wbState.scheduledBlocks || []) {
+      const dIdx = slotToDayIndex(blk.start_slot);
+      const bStartMin = slotToMinuteInDay(blk.start_slot);
+      const bDurMin = snap15(blk.duration_min || (blk.end_slot - blk.start_slot) * 15);
+      const bEndMin = bStartMin + bDurMin;
+      const fixedEvs = expandFixedEventsForDay(wbState.commitments?.fixed_events || [], dIdx >= 0 ? dIdx : ((dIdx % 7) + 7) % 7);
+      const hitsSleep = sleepSegs.some((seg) => bStartMin < seg.endMin && bEndMin > seg.startMin);
+      const hitsFixed = fixedEvs.some((ev) => bStartMin < ev.endMin && bEndMin > ev.startMin);
+      if (hitsSleep || hitsFixed) {
+        wbState.highlightedIds.delete(blk.block_id);
+        wbState.trayCells.push({
+          cell_id: `CELL_${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+          task_id: blk.task_id || blk.block_id,
+          title: blk.title || "Công việc",
+          duration_min: bDurMin,
+          category: blk.category || "ASSIGNMENT",
+          priority: Number(blk.priority || 3),
+          cognitive_load: Number(blk.cognitive_load || 2),
+          deadline_day: blk.deadline_day || null,
+          deadline_time: blk.deadline_time || "23:59",
+          due: blk.due || _defaultRollingDueIso(wbState.commitments, wbState.windowStartDay || 0),
+        });
+        movedBack.push(blk);
+      } else {
+        kept.push(blk);
+      }
+    }
+    if (movedBack.length > 0) {
+      wbState.scheduledBlocks = kept;
+    }
+    return movedBack.length;
+  };
+
   root.querySelector("#btnWbSaveSleep")?.addEventListener("click", () => {
     const s = root.querySelector("#inpWbSleepStart")?.value || "23:30";
     const e = root.querySelector("#inpWbSleepEnd")?.value || "06:30";
@@ -1040,8 +1088,14 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       return;
     }
     wbState.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+    const evicted = _evictCollidingBlocksToTray();
     wbState.inlineTool = null;
-    callbacks.onToast?.(`😴 Đã đặt giờ ngủ ${s} – ${e} trên bàn thủ công (bấm Lưu ở cuối để áp dụng).`, "ok");
+    callbacks.onToast?.(
+      evicted > 0
+        ? `😴 Đã đặt giờ ngủ ${s} – ${e} và đưa ${evicted} ô bị trùng về khay phải.`
+        : `😴 Đã đặt giờ ngủ ${s} – ${e} trên bàn thủ công (bấm Lưu ở cuối để áp dụng).`,
+      "ok"
+    );
     _renderWorkbench(root, modal, callbacks);
   });
 
@@ -1055,13 +1109,30 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       callbacks.onToast?.("Vui lòng nhập tên, chọn ít nhất 1 thứ và giờ kết thúc sau giờ bắt đầu.", "warn");
       return;
     }
+    const evStartMin = parseHHMMToMin(start_time);
+    const evEndMin = parseHHMMToMin(end_time);
+    const sleepCfg = wbState.commitments?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
+    const hitsSleep = getSleepSegmentsForDay(sleepCfg).some((seg) => evStartMin < seg.endMin && evEndMin > seg.startMin);
+    if (hitsSleep) {
+      callbacks.onToast?.(
+        `⏰ Khung giờ ${start_time}–${end_time} bị trùng với giờ ngủ cố định (${sleepCfg.daily_start_time || "23:30"}–${sleepCfg.daily_end_time || "06:30"}).`,
+        "danger"
+      );
+      return;
+    }
     const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
     wbState.commitments.fixed_events = [
       ...(wbState.commitments.fixed_events || []),
       { event_id: `FE_${Date.now().toString().slice(-5)}`, title, category, start_time, end_time, day_of_week },
     ];
+    const evicted = _evictCollidingBlocksToTray();
     wbState.inlineTool = null;
-    callbacks.onToast?.(`📌 Đã thêm "${title}" lên lịch bên trái!`, "ok");
+    callbacks.onToast?.(
+      evicted > 0
+        ? `📌 Đã thêm "${title}" và đưa ${evicted} ô bị trùng về khay phải để xếp lại.`
+        : `📌 Đã thêm "${title}" lên lịch bên trái!`,
+      "ok"
+    );
     _renderWorkbench(root, modal, callbacks);
   });
 
@@ -1237,13 +1308,18 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       ev.preventDefault();
       dayCol.classList.remove("is-drag-target");
       clearWbGhosts();
-      const draggedDurHint = Number(activeWbDrag?.durationMin || 0);
+      const dragSnapshot = activeWbDrag;
+      const draggedDurHint = Number(dragSnapshot?.durationMin || 0);
       activeWbDrag = null;
       let dragData = null;
       try {
-        dragData = JSON.parse(ev.dataTransfer.getData("application/json"));
+        const rawJson = ev.dataTransfer?.getData("application/json");
+        if (rawJson) dragData = JSON.parse(rawJson);
       } catch {
-        return;
+        dragData = null;
+      }
+      if (!dragData?.id && dragSnapshot?.id) {
+        dragData = { source: dragSnapshot.source, id: dragSnapshot.id };
       }
       if (!dragData?.id) return;
 
@@ -1296,6 +1372,16 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
         }
 
         const prevScroll = root.querySelector("#wbLeftCalScroll")?.scrollTop || 0;
+        const winStart = wbState.windowStartDay || 0;
+        const prevInWindowIds = new Set(
+          (wbState.scheduledBlocks || [])
+            .filter((b) => {
+              const d = slotToDayIndex(b.start_slot);
+              return d >= winStart && d < winStart + 7;
+            })
+            .map((b) => b.block_id)
+        );
+        const prevTrayIds = new Set((wbState.trayCells || []).map((c) => c.cell_id));
         wbState.scheduledBlocks = res.scheduled_blocks || [];
         wbState.trayCells = res.tray_cells || [];
         wbState.highlightedIds = new Set(res.highlighted_ids || []);
@@ -1303,6 +1389,31 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
         _renderWorkbench(root, modal, callbacks);
         const nextScroll = root.querySelector("#wbLeftCalScroll");
         if (nextScroll) nextScroll.scrollTop = prevScroll;
+
+        const overflowedCells = (wbState.trayCells || []).filter(
+          (c) => c.cell_id !== dragData.id && !prevTrayIds.has(c.cell_id)
+        );
+        if (overflowedCells.length > 0) {
+          const names = overflowedCells.slice(0, 2).map((c) => c.title).join(", ");
+          callbacks.onToast?.(
+            `⚠️ Hết giờ trống trên lịch nên "${names}" đã được chuyển sang Khay bên phải để không bị mất.`,
+            "warn"
+          );
+        } else {
+          const outOfWindowReloc = (wbState.scheduledBlocks || []).find((b) => {
+            if (!prevInWindowIds.has(b.block_id) || b.block_id === res.placed_block_id || wbState.highlightedIds.has(b.block_id)) return false;
+            const dIdx = slotToDayIndex(b.start_slot);
+            return dIdx < winStart || dIdx >= winStart + 7;
+          });
+          if (outOfWindowReloc) {
+            const dIdx = slotToDayIndex(outOfWindowReloc.start_slot);
+            const dt = addDays(parseWeekStartDate(wbState.commitments?.planning_week_start), dIdx);
+            callbacks.onToast?.(
+              `📅 Ô "${outOfWindowReloc.title}" đã dời sang ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} ${outOfWindowReloc.start_time || ""}. Dùng nút ◀/▶ để xem.`,
+              "ok"
+            );
+          }
+        }
       } catch (err) {
         callbacks.onToast?.(`Lỗi xếp ô vào lịch: ${err.message}`, "danger");
       }
@@ -1319,11 +1430,17 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
   trayZone?.addEventListener("drop", (ev) => {
     ev.preventDefault();
     trayZone.classList.remove("is-drop-hover");
+    const dragSnapshot = activeWbDrag;
+    activeWbDrag = null;
     let dragData = null;
     try {
-      dragData = JSON.parse(ev.dataTransfer.getData("application/json"));
+      const rawJson = ev.dataTransfer?.getData("application/json");
+      if (rawJson) dragData = JSON.parse(rawJson);
     } catch {
-      return;
+      dragData = null;
+    }
+    if (!dragData?.id && dragSnapshot?.id) {
+      dragData = { source: dragSnapshot.source, id: dragSnapshot.id };
     }
     if (dragData?.source !== "CALENDAR" || !dragData.id) return;
     const blk = wbState.scheduledBlocks.find((b) => b.block_id === dragData.id);

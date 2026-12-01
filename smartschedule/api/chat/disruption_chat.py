@@ -69,7 +69,19 @@ _STRONG_DISRUPTION_RE = re.compile(
 
 _BUSY_INSERTION_RE = re.compile(
     r"\b(?:ban\s+hop|ban\s+viec|ban\s+dot\s*xuat|co\s+lich\s+hop|hop\s+clb|hop\s+nhom\s+gap|"
-    r"hop\s+khan|viec\s+rieng\s+gap|viec\s+gia\s*dinh|ket\s+viec)\b"
+    r"hop\s+khan|viec\s+rieng\s+gap|viec\s+gia\s*dinh|ket\s+viec|ket\s+(?:lich|gio|roi)|"
+    r"(?:minh|toi|em|bi|dang|se)\s+ban|ban\s+(?:roi|ca\s*nhan|gia\s*dinh|di|khong|ko|(?:tu|luc|vao)?\s*\d{1,2}\s*(?::|h|gio))|"
+    r"khong\s+ranh|giu\s+trong|bo\s+trong|khoa\s+(?:khung\s*)?gio|"
+    r"chan\s+(?:giup|ho|dum|khung\s*gio|gio|\d))\b"
+)
+
+_ACCENTED_BUSY_RE = re.compile(
+    r"\bbận\b|\bkhông\s+rảnh\b|\b(?:chặn|giữ\s+trống|bỏ\s+trống)\b|\bkhóa\s+(?:khung\s+)?giờ\b|\bkẹt\s+(?:lịch|giờ|rồi|việc)\b"
+)
+
+_NO_TASK_WINDOW_RE = re.compile(
+    r"\b(?:dung|khong|ko|tranh|ne)\s+(?:co\s+)?(?:xep|sap\s*xep|dat|cho|chen|len|nhan)\s+"
+    r"(?:(?:bat\s*(?:cu|ky)\s+|them\s+)?(?:task|viec|cong\s*viec|buoi|gi|lich)\s*(?:nao)?\b|(?:vao|luc|trong|tu)\b)"
 )
 
 _STUDY_TASK_CUE_RE = re.compile(
@@ -87,7 +99,7 @@ def is_disruption_intent(
     pending_draft: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
-    Return True iff the user turn describes a one-off mid-week disruption / emergency event
+    Return True iff the user turn describes a one-off mid-week disruption / busy blockout
     (or continues an active `DISRUPTION_REPAIR` clarification draft), excluding weekly recurring classes.
     """
     if isinstance(pending_draft, dict) and str(pending_draft.get("intent") or "").upper() == "DISRUPTION_REPAIR":
@@ -99,6 +111,7 @@ def is_disruption_intent(
     if hint not in ("AUTO", ""):
         return False
 
+    raw_lower = (prompt or "").lower().strip()
     norm = _strip_accents(prompt or "").lower().strip()
     if not norm:
         return False
@@ -115,8 +128,15 @@ def is_disruption_intent(
 
     if has_strong_emergency:
         return True
-    if _BUSY_INSERTION_RE.search(norm):
+    if _ACCENTED_BUSY_RE.search(raw_lower) or _BUSY_INSERTION_RE.search(norm):
         return True
+    if _NO_TASK_WINDOW_RE.search(norm):
+        norm_mid = _normalize_midnight_end_bounds(norm)
+        s_rng, e_rng = _extract_time_range(norm_mid)
+        if s_rng and e_rng:
+            return True
+        if re.search(r"\b(?:luc|vao|tu)\s*\d{1,2}\s*(?::|h|gio)\b", norm):
+            return True
     return False
 
 
@@ -145,12 +165,19 @@ def _adjust_pm_from_context(
 ) -> Tuple[Optional[str], Optional[str]]:
     """
     Handle Vietnamese leading period-of-day cues such as `'Chiều thứ 4 từ 2h đến 4h'`
-    or `'Tối thứ 5 từ 8h đến 12h đêm'` where `'chiều/tối'` precedes the weekday.
+    or `'Sáng học Toán, chiều thứ 4 từ 2h đến 4h mình bận'` using the local clause containing the clock range.
     """
     if not s_time or not e_time:
         return s_time, e_time
-    has_pm_cue = bool(re.search(r"\b(?:chieu|toi|dem)\b", norm_text))
-    has_am_cue = bool(re.search(r"\b(?:sang|am)\b", norm_text))
+    clauses = [c.strip() for c in re.split(r"[,;\n]+", norm_text) if c.strip()]
+    target_clause = norm_text
+    for cl in reversed(clauses):
+        cl_s, cl_e = _extract_time_range(_normalize_midnight_end_bounds(cl))
+        if cl_s and cl_e:
+            target_clause = cl
+            break
+    has_pm_cue = bool(re.search(r"\b(?:chieu|toi|dem)\b", target_clause))
+    has_am_cue = bool(re.search(r"\b(?:sang|am)\b", target_clause))
     if not has_pm_cue or has_am_cue:
         return s_time, e_time
 
@@ -231,18 +258,34 @@ def _clean_disruption_title(raw_text: str) -> str:
     strip_patterns = (
         r"\b(?:buổi\s+|buoi\s+)?(?:sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)\s+nay\b|\btonight\b",
         r"\b(?:từ|tu|from)\s+\d{1,2}\s*(?::|h|giờ|gio)?\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:-|–|—|đến|den|tới|toi|to)\s*(?:\d{1,2}\s*(?::|h|giờ|gio)?\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?|nửa\s*đêm|nua\s*dem)\b",
-        r"\b\d{1,2}\s*(?::|h|giờ|gio)\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:-|–|—|đến|den|tới|toi|to)\s*\d{1,2}\s*(?::|h|giờ|gio)?\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\b",
+        r"\b\d{1,2}\s*(?::|h|giờ|gio)?\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:-|–|—|đến|den|tới|toi|to)\s*\d{1,2}\s*(?::|h|giờ|gio)?\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\b",
         r"\b(?:lúc|luc|vào|vao)\s*\d{1,2}\s*(?::|h|giờ|gio)\s*(?:\d{1,2}|rưỡi|ruoi)?\s*(?:am|pm|sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\b",
         r"\b(?:kéo\s*dài|keo\s*dai|trong(?:\s*vòng|\s*khoảng)?|khoảng|khoang|mất|mat|tầm|tam)?\s*\d+(?:[.,]\d+)?\s*(?:tiếng|tieng|giờ|gio|h|hours?|hrs?|phút|phut|p|mins?|minutes?)(?:\s*(?:rưỡi|ruoi))?\b",
-        r"\b(?:buổi\s+|buoi\s+)?(?:sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:ngày\s+|ngay\s+)?(?:thứ\s*(?:[2-7]|hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay)|t[2-7]|chủ\s*nhật|chu\s*nhat|cn|hôm\s*nay|hom\s*nay|ngày\s*mai|ngay\s*mai|mai|ngay\s*kia|ngày\s*kia|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow)\b",
+        r"\b(?:buổi\s+|buoi\s+)?(?:sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)?\s*(?:mỗi\s+|moi\s+|hằng\s+|hang\s+)?(?:ngày\s+|ngay\s+)?(?:(?:thứ|thu)\s*(?:[2-7]|hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay)|t[2-7]|chủ\s*nhật|chu\s*nhat|cn|hôm\s*nay|hom\s*nay|ngày\s*mai|ngay\s*mai|mai|ngày\s*kia|ngay\s*kia|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow)(?:\s+(?:tuần|tuan)\s+(?:này|nay|sau|tới|toi))?\b",
+        r"\b(?:mỗi|moi|hằng|hang)\b",
+        r"\b(?:tuần|tuan)\s+(?:này|nay|sau|tới|toi)\b|\b(?:this|next)\s+week\b",
+        r"\b(?:vào|vao|ở|o|chặn|chan|giữ\s+trống|giu\s+trong|bỏ\s+trống|bo\s+trong|khóa|khoa)?\s*(?:khung\s*giờ|khung\s*gio)\b",
+        r"\b(?:chặn|chan|giữ\s+trống|giu\s+trong|bỏ\s+trống|bo\s+trong)\s+(?:giúp|giup|hộ|ho|dùm|dum)?\s*(?:mình|minh|em|tôi|toi)?\b",
         r"\b(?:ngay\s+bây\s+giờ|ngay\s+bay\s+gio|bây\s+giờ|bay\s+gio|lúc\s+này|luc\s+nay|hiện\s+tại|hien\s+tai)\b",
     )
     for pat in strip_patterns:
         work = re.sub(pat, " ", work, flags=re.IGNORECASE)
 
     work = re.sub(
-        r"^\s*(?:mình|minh|em|tôi|toi)\s+(?:bị\s+|bi\s+|có\s+|co\s+|đang\s+|dang\s+)?",
-        "",
+        r"[\s,;:-]*(?:đừng|dung|không|khong|ko|tránh|tranh|né|ne)\s+(?:có\s+|co\s+)?"
+        r"(?:xếp|xep|sắp\s*xếp|sap\s*xep|đặt|dat|cho|chèn|chen|lên|len|nhận|nhan)\s+"
+        r"(?:(?:bất\s*(?:kỳ|ky|cứ|cu)\s+|thêm\s+|them\s+)?"
+        r"(?:gì|gi|task(?:\s+nào|\s+nao)?|việc(?:\s+nào|\s+nao)?|công\s*việc(?:\s+nào|\s+nao)?|"
+        r"buổi(?:\s+nào|\s+nao)?|lịch(?:\s+nào|\s+nao)?)\s*(?:nào|nao)?)?\s*"
+        r"(?:(?:vào|vao|trong|ở|o)\s*(?:khung\s*)?(?:giờ|gio|lúc|luc)?\s*(?:đó|do|này|nay|ấy|ay)?)?"
+        r"(?:\s*(?:giúp|giup|cho)?\s*(?:mình|minh|tôi|toi|em)?\s*(?:nhé|nhe|nha|ra|nhá|nha|với|voi))?",
+        " ",
+        work,
+        flags=re.IGNORECASE,
+    )
+    work = re.sub(
+        r"\b(?:mình|minh|em|tôi|toi)\s+(?:bị\s+|bi\s+|có\s+|co\s+|đang\s+|dang\s+|sẽ\s+|se\s+)?",
+        " ",
         work,
         flags=re.IGNORECASE,
     )
@@ -260,12 +303,16 @@ def _clean_disruption_title(raw_text: str) -> str:
         work,
         flags=re.IGNORECASE,
     )
+    work = re.sub(r"\b(?:rồi|roi|nhé|nhe|nha|giúp\s*mình|giup\s*minh|giúp|giup)\b\s*$", "", work, flags=re.IGNORECASE)
     work = re.sub(r"\s{2,}", " ", work).strip(" ,;:-.")
     norm_c = _strip_accents(work).lower().strip()
     generic_leftovers = {
         "",
         "ban",
+        "ban roi",
         "ket",
+        "ket roi",
+        "khong ranh",
         "dot xuat",
         "ban dot xuat",
         "viec dot xuat",
@@ -273,6 +320,15 @@ def _clean_disruption_title(raw_text: str) -> str:
         "ket lich dot xuat",
         "ban viec",
         "ban viec dot xuat",
+        "co viec ban",
+        "dung xep",
+        "khong xep",
+        "lich ban",
+        "khung gio",
+        "giu trong",
+        "bo trong",
+        "tuan sau",
+        "tuan nay",
         "sang",
         "trua",
         "chieu",
@@ -280,7 +336,8 @@ def _clean_disruption_title(raw_text: str) -> str:
         "dem",
     }
     if norm_c in generic_leftovers or len(norm_c) < 3:
-        return "Sự kiện bận đột xuất"
+        raw_norm = _strip_accents(raw_text or "").lower()
+        return "Sự kiện bận đột xuất" if re.search(r"\b(?:dot\s*xuat|khan\s*cap|cup\s*dien|mat\s*dien)\b", raw_norm) else "Lịch bận cố định"
     return work[0].upper() + work[1:]
 
 
@@ -477,11 +534,29 @@ def handle_disruption_chat_turn(
     task_models: List[Task] = [
         t if isinstance(t, Task) else Task.model_validate(t) for t in eff_tasks_raw
     ]
+    raw_sched_pins: List[Any] = []
+    if (
+        isinstance(raw_sched_in, dict)
+        and isinstance(raw_sched_in.get("blocks"), list)
+        and not eff_pinned_raw
+    ):
+        raw_sched_pins = [
+            b
+            for b in raw_sched_in["blocks"]
+            if isinstance(b, dict) and str(b.get("state") or "").upper() == "PINNED"
+        ]
     pinned_models: List[ScheduleBlock] = [
-        pb if isinstance(pb, ScheduleBlock) else ScheduleBlock.model_validate(pb) for pb in eff_pinned_raw
+        pb if isinstance(pb, ScheduleBlock) else ScheduleBlock.model_validate(pb)
+        for pb in (eff_pinned_raw or raw_sched_pins)
     ]
 
     norm_prompt = _strip_accents(prompt_text).lower().strip()
+    force_unpin_bids: List[str] = []
+    if isinstance(pending_draft, dict) and pending_draft.get("force_unpin_block_ids"):
+        if re.search(r"\b(?:bo\s*(?:highlight|ghim)|van\s*chan|dong\s*y|xac\s*nhan|ok|tiep\s*tuc)\b", norm_prompt):
+            force_unpin_bids = [str(x) for x in pending_draft["force_unpin_block_ids"] if x]
+            force_unpin_set = set(force_unpin_bids)
+            pinned_models = [pb for pb in pinned_models if pb.block_id not in force_unpin_set]
     if pending_draft and _CANCEL_DRAFT_RE.match(norm_prompt):
         exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
@@ -507,6 +582,24 @@ def handle_disruption_chat_turn(
         }
 
     parsed = extract_disruption_fields(prompt_text, eff_profile, pending_draft=pending_draft)
+    dis_ov = payload_or_prompt.get("disruption_override") if isinstance(payload_or_prompt, dict) else None
+    if isinstance(dis_ov, dict):
+        if dis_ov.get("title"):
+            parsed["title"] = str(dis_ov["title"]).strip()
+        if dis_ov.get("day_of_week"):
+            parsed["day_of_week"] = str(dis_ov["day_of_week"]).strip()
+        if dis_ov.get("start_time"):
+            parsed["start_time"] = str(dis_ov["start_time"]).strip()
+        if dis_ov.get("end_time"):
+            parsed["end_time"] = str(dis_ov["end_time"]).strip()
+        parsed["missing_fields"] = [
+            f
+            for f, ok in (
+                ("day_of_week", bool(parsed.get("day_of_week"))),
+                ("time_range", bool(parsed.get("start_time") and parsed.get("end_time"))),
+            )
+            if not ok
+        ]
     missing = parsed["missing_fields"]
 
     if missing:
@@ -602,6 +695,25 @@ def handle_disruption_chat_turn(
             pinned_blocks=pinned_models,
         )
 
+    # Sync pinned state onto base_schedule (honoring explicit force_unpin confirmation if user approved)
+    if base_schedule is not None:
+        pin_id_set = {pb.block_id for pb in pinned_models if pb.block_id}
+        unpin_set = set(force_unpin_bids)
+        synced_blocks = []
+        seen_bids = set()
+        for b in base_schedule.blocks:
+            seen_bids.add(b.block_id)
+            if b.block_id in unpin_set and b.state == "PINNED":
+                synced_blocks.append(b.model_copy(update={"state": "ACCEPTED"}))
+            elif b.block_id in pin_id_set and b.state != "PINNED":
+                synced_blocks.append(b.model_copy(update={"state": "PINNED"}))
+            else:
+                synced_blocks.append(b)
+        for pb in pinned_models:
+            if pb.block_id and pb.block_id not in seen_bids:
+                synced_blocks.append(pb.model_copy(deep=True))
+        base_schedule = base_schedule.model_copy(update={"blocks": synced_blocks})
+
     disruption_id = f"DISR_{uuid.uuid4().hex[:6].upper()}"
     disruption = DisruptionEvent(
         event_id=disruption_id,
@@ -622,6 +734,193 @@ def handle_disruption_chat_turn(
         mode="LOCAL_INSERTION",
         algorithm=eff_algo,
     )
+
+    pin_conflicts = [
+        u for u in (rep_out.schedule.unplaced_tasks or []) if str(u.get("reason_code") or "") == "PIN_CONFLICT"
+    ]
+    if pin_conflicts:
+        pin_names = ", ".join(f"**{u.get('title') or u.get('task_id')}**" for u in pin_conflicts[:3])
+        conflict_tids = {str(u.get("task_id") or "") for u in pin_conflicts}
+        conflict_bids = [
+            pb.block_id for pb in pinned_models if pb.task_id in conflict_tids and pb.block_id
+        ]
+        if not conflict_bids and base_schedule is not None:
+            conflict_bids = [
+                b.block_id
+                for b in base_schedule.blocks
+                if b.task_id in conflict_tids and b.state in ("PINNED", "DONE") and b.block_id
+            ]
+        exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "status": "NEEDS_CLARIFICATION",
+            "intent": "DISRUPTION_REPAIR",
+            "conflict": "DEFINITION_OVERLAP",
+            "finalized": False,
+            "finalized_message_vi": "",
+            "reply_vi": (
+                f"⚠️ Không thể chặn khung giờ bận **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
+                f"vì đang trùng lên khối lịch được Highlight ({pin_names}). "
+                "Bạn muốn bỏ Highlight để dời khối này hay giữ nguyên lịch cũ?"
+            ),
+            "thinking_summary": None,
+            "pending_draft": {
+                "intent": "DISRUPTION_REPAIR",
+                "title": event_title,
+                "day_of_week": day_en,
+                "start_time": start_hhmm,
+                "end_time": end_hhmm,
+                "force_unpin_block_ids": conflict_bids,
+            },
+            "missing_fields": ["pin_conflict_resolution"],
+            "quick_chips": [
+                {"label": "🔓 Bỏ Highlight & vẫn chặn giờ bận", "prompt": "Bỏ highlight và vẫn chặn giờ bận này"},
+                {"label": "❌ Giữ nguyên lịch cũ", "prompt": "Hủy thao tác"},
+            ],
+            "mutated_task_id": None,
+            "traced_task": None,
+            "remaining_estimation": None,
+            "edge_case": None,
+            "post_actions": build_post_actions(),
+            "updated_commitments": eff_profile.model_dump(),
+            "updated_tasks": [t.model_dump() for t in task_models],
+            "updated_pinned_blocks": [pb.model_dump() for pb in pinned_models],
+            "schedule": None,
+            "execution_time_ms": exec_ms,
+        }
+
+    # Fallback relocation when an unhighlighted tight-clock task cannot move within its old deadline_time window
+    non_pin_unplaced_tids = {
+        str(u.get("task_id") or "")
+        for u in (rep_out.schedule.unplaced_tasks or [])
+        if str(u.get("task_id") or "") and str(u.get("reason_code") or "") != "PIN_CONFLICT"
+    }
+    if non_pin_unplaced_tids:
+        from smartschedule.core.models import FixedEvent as _FE_Mod
+
+        d_start_slot, d_end_slot, _ = LocalRepairEngine.resolve_disruption_slots(
+            disruption, week_start_iso=eff_profile.planning_week_start
+        )
+        rescue_profile = eff_profile.model_copy(deep=True)
+        rescue_profile.fixed_events.append(
+            _FE_Mod(
+                event_id=disruption_id,
+                title=event_title,
+                day_of_week=day_en,
+                start_time=start_hhmm,
+                end_time=end_hhmm,
+                category="DISRUPTION",
+            )
+        )
+        orig_pin_bids = {pb.block_id for pb in pinned_models}
+        unaffected_temp_pins = [
+            b.model_copy(update={"state": "PINNED"})
+            for b in rep_out.schedule.blocks
+            if b.task_id not in non_pin_unplaced_tids
+        ]
+        base_colliding_tids = {
+            b.task_id
+            for b in (base_schedule.blocks if base_schedule else [])
+            if b.end_slot > d_start_slot and b.start_slot < d_end_slot
+        }
+        relaxed_task_models: List[Task] = []
+        relaxed_any_tm = False
+        for idx_tm, tm in enumerate(task_models):
+            if tm.task_id in non_pin_unplaced_tids:
+                tm_sa = tm.resolve_start_after_slot(eff_profile.planning_week_start)
+                tm_dl = tm.resolve_deadline_slot(eff_profile.planning_week_start)
+                is_explicit_clock_locked = bool(
+                    (tm_sa is not None and tm_sa < d_end_slot and (tm_dl is None or tm_dl >= d_start_slot))
+                    or (
+                        tm.task_id in base_colliding_tids
+                        and str(tm.buffer_mode or "").upper() == "NONE"
+                        and tm.deadline_time
+                        and tm.deadline_time != "23:59"
+                    )
+                )
+                if is_explicit_clock_locked:
+                    upd_tm = tm.model_copy(
+                        update={
+                            "start_after": None,
+                            "deadline_time": "23:59",
+                            "due": None,
+                            "buffer_mode": "COGNITIVE_LOAD",
+                        }
+                    )
+                    relaxed_task_models.append(upd_tm)
+                    task_models[idx_tm] = upd_tm
+                    relaxed_any_tm = True
+                    continue
+            relaxed_task_models.append(tm)
+        if relaxed_any_tm:
+            from smartschedule.core.grid_manager import TimeGridManager as _TGM
+
+            res_exp = ScheduleController.expand_personal_habits(rescue_profile, relaxed_task_models)
+            res_buf = ScheduleController.apply_estimate_buffer(rescue_profile, res_exp)
+            rescued_out, _, _ = ScheduleController.solve_adaptive(
+                profile=rescue_profile,
+                tasks=res_buf,
+                algorithm=eff_algo,
+                pinned_blocks=unaffected_temp_pins,
+            )
+            if rescued_out.unplaced_tasks:
+                still_u = {str(u.get("task_id") or "") for u in rescued_out.unplaced_tasks} & non_pin_unplaced_tids
+                if still_u:
+                    widened_tm: List[Task] = []
+                    did_widen = False
+                    for idx_tm, tm in enumerate(relaxed_task_models):
+                        if tm.task_id in still_u:
+                            upd_w = tm.model_copy(update={"deadline_day": None, "deadline_time": "23:59", "due": None})
+                            widened_tm.append(upd_w)
+                            task_models[idx_tm] = upd_w
+                            did_widen = True
+                        else:
+                            widened_tm.append(tm)
+                    if did_widen:
+                        res_exp2 = ScheduleController.expand_personal_habits(rescue_profile, widened_tm)
+                        res_buf = ScheduleController.apply_estimate_buffer(rescue_profile, res_exp2)
+                        rescued_out, _, _ = ScheduleController.solve_adaptive(
+                            profile=rescue_profile,
+                            tasks=res_buf,
+                            algorithm=eff_algo,
+                            pinned_blocks=unaffected_temp_pins,
+                        )
+
+            if len(rescued_out.unplaced_tasks) < len(rep_out.schedule.unplaced_tasks):
+                from smartschedule.core.solvers.base_solver import BaseScheduler as _BS
+
+                for b in rescued_out.blocks:
+                    if b.block_id not in orig_pin_bids and b.state == "PINNED":
+                        b.state = "ACCEPTED"
+                rescue_total_slots = _BS.resolve_horizon_slots(
+                    res_buf,
+                    week_start_iso=rescue_profile.planning_week_start,
+                    horizon_days=getattr(rescue_profile, "horizon_days", 7),
+                )
+                rescue_grid = _TGM(total_slots=rescue_total_slots)
+                rescue_grid.initialize_from_profile(rescue_profile)
+                for rb in rescued_out.blocks:
+                    rb_len = rb.end_slot - rb.start_slot
+                    if rb_len > 0 and rescue_grid.is_range_free(rb.start_slot, rb_len):
+                        rescue_grid.place_block(rb.start_slot, rb_len, rb.task_id, rb.title)
+                orig_map = {b.block_id: b for b in (base_schedule.blocks if base_schedule else [])}
+                rescue_changes: Dict[str, Any] = {}
+                for rb in rescued_out.blocks:
+                    LocalRepairEngine._record_move_change(rescue_changes, orig_map, rb)
+                rep_out = LocalRepairEngine._build_repair_output(
+                    mode_name="LOCAL_INSERTION",
+                    profile=rescue_profile,
+                    grid=rescue_grid,
+                    tasks=res_buf,
+                    original_blocks=list(base_schedule.blocks) if base_schedule else [],
+                    repaired_blocks=rescued_out.blocks,
+                    unplaced_tasks=rescued_out.unplaced_tasks,
+                    changes=list(rescue_changes.values()),
+                    d_start=d_start_slot,
+                    d_end=d_end_slot,
+                    exec_ms=rep_out.schedule.execution_time_ms,
+                    week_start_iso=eff_profile.planning_week_start,
+                )
+
     ScheduleController.annotate_estimate_buffer(eff_profile, buffered_tasks, rep_out.schedule)
 
     updated_profile = eff_profile.model_copy(deep=True)
@@ -646,8 +945,8 @@ def handle_disruption_chat_turn(
     stability_pct = float(rep_out.stability_score)
     moved_cnt = int(rep_out.moved_blocks_count)
 
-    if rep_out.directly_hit_blocks == 0 and moved_cnt == 0:
-        reply_vi = f"Đã thêm lịch bận **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}). Không ảnh hưởng lịch khác."
+    if rep_out.directly_hit_blocks == 0 and moved_cnt == 0 and not non_pin_unplaced_tids:
+        reply_vi = f"Đã tạo lịch bận cố định **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}). Không ảnh hưởng lịch khác."
     else:
         moved_titles = []
         for ch in rep_out.changes:
@@ -656,9 +955,11 @@ def handle_disruption_chat_turn(
                     f"**{ch.title}** (sang {_WEEKDAY_VI_MAP.get(ch.new_day or '', ch.new_day or '')} {ch.new_start_time}–{ch.new_end_time})"
                 )
         moved_detail = ", ".join(moved_titles[:3])
+        reloc_desc = moved_detail or "sang giờ trống khác"
+        eff_cnt = moved_cnt or len(moved_titles)
         reply_vi = (
-            f"Đã thêm lịch bận **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
-            f"và dời {moved_cnt} việc bị trùng ({moved_detail or 'sang giờ trống gần nhất'})."
+            f"Đã tạo lịch bận cố định **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
+            f"và dời {eff_cnt} việc bị trùng ({reloc_desc})."
         )
 
     quick_chips_out: List[Dict[str, str]] = []

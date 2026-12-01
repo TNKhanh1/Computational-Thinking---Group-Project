@@ -19,7 +19,9 @@ import {
   esc,
   fmtDDMM,
   fmtISODate,
+  getSleepSegmentsForDay,
   humanizeWeekdaysVi,
+  parseHHMMToMin,
   parseWeekStartDate,
   renderAttachmentBoxHtml,
   resolveNowSlot,
@@ -187,6 +189,17 @@ function _renderQuickFixedPane(bodyEl, modalRoot, callbacks) {
     const days = [...pane.querySelectorAll("[data-quick-fixed-day]:checked")].map((c) => c.getAttribute("data-quick-fixed-day"));
     if (!title || days.length === 0 || end_time <= start_time) {
       callbacks.onToast?.("Vui lòng nhập tên, chọn ít nhất 1 ngày và giờ kết thúc sau giờ bắt đầu.", "warn");
+      return;
+    }
+    const evStartMin = parseHHMMToMin(start_time);
+    const evEndMin = parseHHMMToMin(end_time);
+    const sleepCfg = state.commitments?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
+    const overlapsSleep = getSleepSegmentsForDay(sleepCfg).some((seg) => evStartMin < seg.endMin && evEndMin > seg.startMin);
+    if (overlapsSleep) {
+      callbacks.onToast?.(
+        `⏰ Khung giờ ${start_time}–${end_time} bị trùng với giờ ngủ cố định (${sleepCfg.daily_start_time || "23:30"}–${sleepCfg.daily_end_time || "06:30"}).`,
+        "danger"
+      );
       return;
     }
     const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;

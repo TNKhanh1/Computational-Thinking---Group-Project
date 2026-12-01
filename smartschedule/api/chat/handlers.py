@@ -17,12 +17,13 @@ whatever the merge order of `M3` / `M5` / `M7` is.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import re
 import time
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from smartschedule.api.chat.scope_guard import build_out_of_scope_response, is_out_of_scope_request
 from smartschedule.api.chat.brain_executor import (
@@ -62,18 +63,30 @@ from smartschedule.api.chat.rearrange_intents import (
 )
 from smartschedule.api.chat.schedule_edit_handler import (
     apply_conversational_schedule_edit,
+    is_existing_task_placement_edit,
     is_schedule_modification_prompt,
 )
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
+from smartschedule.core.grid_manager import TimeGridManager
 from smartschedule.core.models import CommitmentsProfile, FixedEvent, ScheduleBlock, Task
+from smartschedule.core.solvers.base_solver import BaseScheduler
 from smartschedule.core.storage import load_workspace_state, save_workspace_state
 from smartschedule.core.task_tracer import (
     enrich_task_trace_metadata,
     extract_hidden_criteria_updates,
     resolve_target_task_from_prompt,
 )
-from smartschedule.core.utils import parse_iso_datetime, round_up_to_15
+from smartschedule.core.utils import (
+    SLOTS_PER_DAY,
+    minutes_to_slots,
+    parse_day_to_index,
+    parse_iso_datetime,
+    parse_time_to_slot_offset,
+    round_up_to_15,
+    slot_to_day_time,
+    slot_to_iso,
+)
 from smartschedule.nlp.chat_brain import (
     BrainFixedEventSpec,
     BrainTaskSpec,
@@ -221,6 +234,7 @@ def _detect_intent(
     recurring_cue = bool(
         re.search(
             r"\b(?:hang\s*ngay|moi\s*ngay|lap\s*lai|hang\s*tuan|moi\s*tuan|co\s*dinh|"
+            r"moi\s*(?:thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|chu\s*nhat|cn|sang|trua|chieu|toi|dem)|"
             r"thoi\s*khoa\s*bieu|lich\s*hoc|lop\s*hoc|di\s*lam\s*them|bua\s*an|daily|weekly)\b",
             norm,
         )
@@ -269,31 +283,200 @@ def _finalize_solve_and_package(
     parse_ms: Optional[float] = None,
     quick_chips: Optional[List[Dict[str, str]]] = None,
     extra_fields: Optional[Dict[str, Any]] = None,
+    prev_schedule: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    tasks_raw = [copy.deepcopy(t) for t in tasks_raw]
     task_models = [Task.model_validate(t) for t in tasks_raw]
     pinned_models = [ScheduleBlock.model_validate(pb) for pb in pinned_raw]
+    orig_pin_bids = {pb.block_id for pb in pinned_models}
+    pinned_tids = {pb.task_id for pb in pinned_models}
 
     dominant_subset = ("SCORED_GREEDY", "HYBRID_ALNS", "BACKTRACK")
     eff_algo = algorithm if algorithm in dominant_subset else "SCORED_GREEDY"
     escalated = False
 
-    out, _ = ScheduleController.solve_schedule(
-        profile=profile,
-        tasks=task_models,
-        algorithm=eff_algo,
-        pinned_blocks=pinned_models,
-    )
-    if eff_algo == "SCORED_GREEDY" and out.summary.tasks_unplaced > 0 and "HYBRID_ALNS" in ScheduleController.SOLVER_REGISTRY:
-        alns_out, _ = ScheduleController.solve_schedule(
+    def _run_adaptive_solve(t_models: List[Task], pins: List[ScheduleBlock]):
+        algo_used = eff_algo
+        did_esc = False
+        res_out, _ = ScheduleController.solve_schedule(
             profile=profile,
-            tasks=task_models,
-            algorithm="HYBRID_ALNS",
-            pinned_blocks=pinned_models,
+            tasks=t_models,
+            algorithm=algo_used,
+            pinned_blocks=pins,
         )
-        if alns_out.summary.tasks_unplaced < out.summary.tasks_unplaced:
-            out = alns_out
-            eff_algo = "HYBRID_ALNS"
-            escalated = True
+        if algo_used == "SCORED_GREEDY" and res_out.summary.tasks_unplaced > 0 and "HYBRID_ALNS" in ScheduleController.SOLVER_REGISTRY:
+            alns_out, _ = ScheduleController.solve_schedule(
+                profile=profile,
+                tasks=t_models,
+                algorithm="HYBRID_ALNS",
+                pinned_blocks=pins,
+            )
+            if alns_out.summary.tasks_unplaced < res_out.summary.tasks_unplaced:
+                res_out = alns_out
+                algo_used = "HYBRID_ALNS"
+                did_esc = True
+        return res_out, algo_used, did_esc
+
+    # Reserve explicitly forced clock slots before solving so unhighlighted tasks yield & relocate cleanly
+    forced_tids_list = [str(x) for x in ((extra_fields or {}).get("forced_task_ids") or []) if x]
+    if (extra_fields or {}).get("forced_clock_slot") and not forced_tids_list and mutated_task_id:
+        forced_tids_list = [str(mutated_task_id)]
+    forced_tid_set = set(forced_tids_list)
+    forced_tmp_pins: List[ScheduleBlock] = []
+    forced_spans: List[tuple] = []
+
+    if extra_fields and extra_fields.get("fixed_event_added"):
+        for fe_span in extra_fields.get("added_fixed_spans") or []:
+            if isinstance(fe_span, (tuple, list)) and len(fe_span) == 2:
+                forced_spans.append((int(fe_span[0]), int(fe_span[1])))
+
+    if forced_tid_set:
+        ws_iso = profile.planning_week_start
+        horizon_slots = BaseScheduler.resolve_horizon_slots(
+            task_models,
+            week_start_iso=ws_iso,
+            horizon_days=getattr(profile, "horizon_days", 7),
+        )
+        gm_forced = TimeGridManager(total_slots=horizon_slots)
+        gm_forced.initialize_from_profile(profile)
+        for pb in pinned_models:
+            if pb.task_id in forced_tid_set:
+                continue
+            dur_p = pb.end_slot - pb.start_slot
+            if dur_p > 0 and 0 <= pb.start_slot and pb.end_slot <= gm_forced.total_slots:
+                if gm_forced.is_range_free(pb.start_slot, dur_p):
+                    gm_forced.place_block(pb.start_slot, dur_p, pb.task_id, pb.title)
+
+        for tm in task_models:
+            if tm.task_id not in forced_tid_set or tm.task_id in pinned_tids:
+                continue
+            sa_sl = tm.resolve_start_after_slot(ws_iso)
+            dl_sl = tm.resolve_deadline_slot(ws_iso)
+            dur_sl = minutes_to_slots(tm.duration_min)
+            if (
+                sa_sl is not None
+                and dl_sl is not None
+                and dur_sl >= 1
+                and dl_sl >= sa_sl + dur_sl
+                and (dl_sl - sa_sl) <= dur_sl + 1
+                and sa_sl + dur_sl <= gm_forced.total_slots
+                and gm_forced.is_range_free(sa_sl, dur_sl)
+            ):
+                d_lbl, s_str = slot_to_day_time(sa_sl, is_end_time=False)
+                _, e_str = slot_to_day_time(sa_sl + dur_sl, is_end_time=True)
+                tmp_pin = ScheduleBlock(
+                    block_id=f"{tm.task_id}_P1",
+                    task_id=tm.task_id,
+                    title=tm.title,
+                    day=d_lbl,
+                    start_time=s_str,
+                    end_time=e_str,
+                    start_slot=sa_sl,
+                    end_slot=sa_sl + dur_sl,
+                    start_iso=slot_to_iso(sa_sl, week_start_iso=ws_iso),
+                    end_iso=slot_to_iso(sa_sl + dur_sl, week_start_iso=ws_iso),
+                    duration_min=dur_sl * 15,
+                    priority=tm.priority,
+                    category=tm.category,
+                    cognitive_load=tm.cognitive_load,
+                    chunk_index=1,
+                    total_chunks=1,
+                    deadline_slot=dl_sl,
+                    state="PINNED",
+                )
+                forced_tmp_pins.append(tmp_pin)
+                forced_spans.append((sa_sl, sa_sl + dur_sl))
+                gm_forced.place_block(sa_sl, dur_sl, tm.task_id, tm.title)
+
+    solve_pins = pinned_models + forced_tmp_pins
+    out, eff_algo, escalated = _run_adaptive_solve(task_models, solve_pins)
+
+    # Unlock conflicting unhighlighted tasks' old tight clock locks if forced slot / fixed event displaced them
+    if forced_spans and out.unplaced_tasks:
+        ws_iso = profile.planning_week_start
+        prev_colliding_tids: set[str] = set()
+        for pb_prev in ((prev_schedule or {}).get("blocks") or []):
+            if not isinstance(pb_prev, dict):
+                continue
+            p_tid = str(pb_prev.get("task_id") or "")
+            if not p_tid:
+                continue
+            try:
+                p_s = int(pb_prev.get("start_slot"))
+                p_e = int(pb_prev.get("end_slot"))
+            except (TypeError, ValueError):
+                continue
+            if any(fs < p_e and fe > p_s for fs, fe in forced_spans):
+                prev_colliding_tids.add(p_tid)
+        unplaced_tids = {str(u.get("task_id") or "") for u in out.unplaced_tasks}
+        relaxed_any = False
+        strict_clock_relaxed_tids: set[str] = set()
+        for idx_t, t_d in enumerate(tasks_raw):
+            o_tid = str(t_d.get("task_id") or "")
+            if o_tid not in unplaced_tids or o_tid in forced_tid_set or o_tid in pinned_tids:
+                continue
+            tm_o = task_models[idx_t]
+            o_sa = tm_o.resolve_start_after_slot(ws_iso)
+            o_dl = tm_o.resolve_deadline_slot(ws_iso)
+            o_dur = minutes_to_slots(tm_o.duration_min)
+            win_lo = o_sa if o_sa is not None else 0
+            win_hi = o_dl if o_dl is not None else 10**9
+            overlaps_forced = (o_tid in prev_colliding_tids) or any(
+                fs < win_hi and fe > win_lo for fs, fe in forced_spans
+            )
+            if not overlaps_forced:
+                continue
+            is_strict_clock_lock = bool(
+                o_sa is not None
+                and o_dl is not None
+                and (o_dl - o_sa) <= o_dur + 1
+            ) or (
+                str(t_d.get("buffer_mode") or "").upper() == "NONE"
+                and o_sa is not None
+                and str(t_d.get("deadline_time") or "23:59") != "23:59"
+            ) or (
+                o_tid in prev_colliding_tids
+                and str(t_d.get("deadline_time") or "23:59") != "23:59"
+            )
+            if o_sa is not None:
+                t_d["start_after"] = None
+                relaxed_any = True
+            if is_strict_clock_lock:
+                t_d["deadline_time"] = "23:59"
+                t_d["due"] = None
+                t_d["buffer_mode"] = "COGNITIVE_LOAD"
+                t_d["work_rhythm"] = None
+                t_d["is_splittable"] = int(t_d.get("duration_min") or 60) > 180
+                strict_clock_relaxed_tids.add(o_tid)
+                relaxed_any = True
+            elif o_tid in prev_colliding_tids:
+                strict_clock_relaxed_tids.add(o_tid)
+            if relaxed_any:
+                tasks_raw[idx_t] = enrich_task_trace_metadata(t_d)
+                task_models[idx_t] = Task.model_validate(tasks_raw[idx_t])
+
+        if relaxed_any or strict_clock_relaxed_tids:
+            if relaxed_any:
+                out, eff_algo, escalated = _run_adaptive_solve(task_models, solve_pins)
+            if strict_clock_relaxed_tids and out.unplaced_tasks:
+                still_unplaced = {str(u.get("task_id") or "") for u in out.unplaced_tasks}
+                widened_any = False
+                for idx_t, t_d in enumerate(tasks_raw):
+                    o_tid = str(t_d.get("task_id") or "")
+                    if o_tid in still_unplaced and o_tid in strict_clock_relaxed_tids:
+                        t_d["deadline_day"] = None
+                        t_d["deadline_time"] = "23:59"
+                        t_d["due"] = None
+                        tasks_raw[idx_t] = enrich_task_trace_metadata(t_d)
+                        task_models[idx_t] = Task.model_validate(tasks_raw[idx_t])
+                        widened_any = True
+                if widened_any:
+                    out, eff_algo, escalated = _run_adaptive_solve(task_models, solve_pins)
+
+    if forced_tmp_pins:
+        for blk in out.blocks:
+            if blk.state == "PINNED" and blk.block_id not in orig_pin_bids:
+                blk.state = "ACCEPTED"
 
     insights = ScheduleController.compute_schedule_insights(profile, out)
     sched_dict = out.model_dump()
@@ -959,7 +1142,18 @@ def _process_chat_turn_impl(
         for t in (payload.get("tasks") if isinstance(payload.get("tasks"), list) else (saved_state.get("tasks") or []))
         if isinstance(t, dict)
     ]
-    pinned_raw = payload.get("pinned_blocks") if isinstance(payload.get("pinned_blocks"), list) else (saved_state.get("pinnedBlocks") or [])
+    if isinstance(payload.get("pinned_blocks"), list):
+        pinned_raw = payload.get("pinned_blocks")
+    elif saved_state.get("pinnedBlocks"):
+        pinned_raw = saved_state.get("pinnedBlocks") or []
+    elif isinstance(payload.get("current_schedule"), dict):
+        pinned_raw = [
+            b
+            for b in (payload["current_schedule"].get("blocks") or [])
+            if isinstance(b, dict) and str(b.get("state") or "").upper() == "PINNED"
+        ]
+    else:
+        pinned_raw = []
     completed_blocks = payload.get("completed_blocks") if isinstance(payload.get("completed_blocks"), dict) else (saved_state.get("completedBlocks") or {})
 
     profile = CommitmentsProfile.model_validate(comm_raw)
@@ -986,6 +1180,8 @@ def _process_chat_turn_impl(
         algorithm=algorithm,
         workspace_id=workspace_id,
         auto_save=auto_save,
+        prev_schedule=(payload.get("current_schedule") if isinstance(payload, dict) else None)
+        or (saved_state.get("currentSchedule") if isinstance(saved_state, dict) else None),
         t0=t0,
     )
 
@@ -1252,7 +1448,15 @@ def _process_chat_turn_impl(
         and not payload.get("attachments")
         and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and (tasks_raw or payload.get("is_pending_proposal_edit"))
-        and is_schedule_modification_prompt(prompt, has_tasks_or_proposal=True)
+        and (
+            is_schedule_modification_prompt(
+                prompt,
+                has_tasks_or_proposal=True,
+                tasks_raw=tasks_raw,
+                last_task_id=last_task_id,
+            )
+            or is_existing_task_placement_edit(prompt, tasks_raw, last_task_id=last_task_id)
+        )
     ):
         conv_edit = apply_conversational_schedule_edit(
             prompt=prompt,
@@ -1276,7 +1480,10 @@ def _process_chat_turn_impl(
             parse_ms=0.0,
         )
         if conv_edit.get("status") != "NEEDS_CLARIFICATION" or not allow_chat_brain or len(tasks_raw) >= 2:
-            return conv_edit
+            if conv_edit.get("status") == "NEEDS_CLARIFICATION" and conv_edit.get("new_task_suspected"):
+                conv_edit = None
+            if conv_edit is not None:
+                return conv_edit
 
     # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
     llm_attempted = False
@@ -1646,7 +1853,22 @@ def _process_chat_turn_impl(
         draft = dict(pending_draft or {"intent": "ADD_RECURRING"})
         s_time, e_time = _extract_time_range(norm_prompt)
         days_parsed = _extract_recurring_days(norm_prompt)
-        title_parsed = _clean_conversational_title(prompt)
+        is_busy_blockout = bool(
+            re.search(
+                r"\b(?:ban|khong\s*ranh|chan|giu\s*trong|bo\s*trong|ket\s*(?:lich|gio)|"
+                r"dung\s+(?:co\s+)?(?:xep|sap\s*xep|dat|cho))\b",
+                norm_prompt,
+            )
+        )
+        if is_busy_blockout:
+            from smartschedule.api.chat.disruption_chat import _clean_disruption_title
+
+            title_parsed = _clean_disruption_title(prompt)
+            if title_parsed in ("Sự kiện bận đột xuất", "Lịch bận cố định", ""):
+                title_parsed = "Lịch bận cố định"
+            draft["category"] = "DISRUPTION"
+        else:
+            title_parsed = _clean_conversational_title(prompt)
 
         if title_parsed and not draft.get("title"):
             draft["title"] = title_parsed
@@ -1747,6 +1969,16 @@ def _process_chat_turn_impl(
         context_note = (
             f"Nhận diện 1 lịch cố định lặp lại: **{new_event.title}** · Khung giờ `{new_event.start_time} – {new_event.end_time}` ({day_desc})."
         )
+        added_fixed_spans: List[Tuple[int, int]] = []
+        try:
+            s_off_fe = parse_time_to_slot_offset(new_event.start_time, is_end_or_deadline=False)
+            e_off_fe = parse_time_to_slot_offset(new_event.end_time, is_end_or_deadline=True)
+            for d_fe in days_to_check:
+                d_idx_fe = parse_day_to_index(d_fe)
+                if e_off_fe > s_off_fe:
+                    added_fixed_spans.append((d_idx_fe * SLOTS_PER_DAY + s_off_fe, d_idx_fe * SLOTS_PER_DAY + e_off_fe))
+        except Exception:
+            pass
         return _finalize_solve_and_package(
             intent="ADD_RECURRING",
             profile=profile,
@@ -1762,6 +1994,7 @@ def _process_chat_turn_impl(
                 f"Đã thêm lịch lặp **{new_event.title}** ({new_event.start_time} – {new_event.end_time}, {day_desc}) "
                 "và cập nhật lại lịch tuần cho bạn."
             ),
+            extra_fields={"fixed_event_added": True, "added_fixed_spans": added_fixed_spans} if added_fixed_spans else None,
             t0=t0,
         )
 
@@ -2414,7 +2647,11 @@ def _process_chat_turn_impl(
         extra_fields=(
             {
                 **({"created_task_ids": created_ids_att} if created_ids_att else {}),
-                **({"forced_clock_slot": True} if (has_explicit_window and not expanded_from_multi) else {}),
+                **(
+                    {"forced_clock_slot": True, "forced_task_ids": [final_mutated_id]}
+                    if (has_explicit_window and not expanded_from_multi and final_mutated_id)
+                    else {}
+                ),
             }
             or None
         ),

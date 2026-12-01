@@ -27,6 +27,7 @@ from smartschedule.api.chat.lifecycle_intents import (
 )
 from smartschedule.api.chat.rearrange_intents import apply_task_ordering_transform
 from smartschedule.api.chat.schedule_edit_handler import (
+    _is_distinct_new_task_prompt,
     apply_conversational_schedule_edit,
     is_schedule_modification_prompt,
     resolve_modification_targets,
@@ -306,6 +307,8 @@ def _build_grid_with_pins(
             else:
                 reason_by_slot[idx] = f"lịch cố định ({gm.labels[idx] or eid})"
 
+    from smartschedule.core.utils import slot_to_day_time
+
     for pb in pinned_raw or []:
         if not isinstance(pb, dict):
             continue
@@ -314,6 +317,12 @@ def _build_grid_with_pins(
         day_s = str(pb.get("day") or "").strip()
         st_s = str(pb.get("start_time") or "").strip()
         en_s = str(pb.get("end_time") or "").strip()
+        if (not day_s or not st_s or not en_s) and pb.get("start_slot") is not None and pb.get("end_slot") is not None:
+            try:
+                day_s, st_s = slot_to_day_time(int(pb["start_slot"]), is_end_time=False)
+                _, en_s = slot_to_day_time(int(pb["end_slot"]), is_end_time=True)
+            except Exception:
+                pass
         if not (day_s and st_s and en_s):
             continue
         try:
@@ -324,7 +333,7 @@ def _build_grid_with_pins(
             continue
         if 0 <= d_idx < eff_days and e_off > s_off:
             pin_title = str(pb.get("title") or pb.get("task_id") or "lịch đã ghim")
-            pin_desc = f'khối lịch đã ghim "{pin_title}" ({st_s}–{en_s})'
+            pin_desc = f'khối lịch đang highlight/ghim "{pin_title}" ({st_s}–{en_s})'
             base = d_idx * SLOTS_PER_DAY
             for idx in range(base + s_off, min(gm.total_slots, base + e_off)):
                 if gm.grid[idx] == gm.STATE_FREE:
@@ -1318,6 +1327,12 @@ def _execute_brain_plan_inner(
         delegated = dict(payload)
         delegated["workspace_id"] = workspace_id
         delegated["prompt"] = f"{day_vi} từ {s_t} đến {e_t} {dis.title} đột xuất"
+        delegated["disruption_override"] = {
+            "title": str(dis.title or "Lịch bận cố định").strip(),
+            "day_of_week": day_norm,
+            "start_time": s_t,
+            "end_time": e_t,
+        }
         delegated["commitments"] = prof_for_dis.model_dump(mode="json")
         delegated["tasks"] = tasks_raw
         return disruption_handler(delegated)
@@ -1365,7 +1380,12 @@ def _execute_brain_plan_inner(
     # Execute on deep copies for atomic rollback guarantee (Chốt 8)
     work_profile = profile.model_copy(deep=True)
     work_tasks = [copy.deepcopy(t) for t in tasks_raw]
-    work_pins = [dict(p) for p in pinned_raw]
+    if pinned_raw:
+        work_pins = [dict(p) for p in pinned_raw]
+    elif current_blocks:
+        work_pins = [dict(b) for b in current_blocks if isinstance(b, dict) and str(b.get("state") or "").upper() == "PINNED"]
+    else:
+        work_pins = []
     work_completed = dict(completed_blocks)
 
     mutated_tid: Optional[str] = None
@@ -1639,6 +1659,19 @@ def _execute_brain_plan_inner(
             upd = plan.task_update
             if upd is None:
                 return None
+            if (
+                raw_prompt
+                and work_tasks
+                and len(ordered_actions) == 1
+                and not pending_draft
+                and _is_distinct_new_task_prompt(
+                    raw_prompt,
+                    _strip_accents(raw_prompt).lower(),
+                    work_tasks,
+                    last_task_id=last_task_id,
+                )
+            ):
+                return None
             target_idx = None
             if upd.target_task_id:
                 target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == upd.target_task_id), None)
@@ -1706,6 +1739,17 @@ def _execute_brain_plan_inner(
                 _normalize_hhmm(upd.new_end_time),
                 pending_draft,
             )
+            if (
+                raw_ns
+                and not raw_ne
+                and not upd.clear_time_lock
+                and _prompt_has_explicit_clock_token(raw_prompt)
+            ):
+                dur_upd_tmp = max(15, round_up_to_15(int(upd.new_duration_min or updated.get("duration_min") or 60)))
+                sh_u, sm_u = map(int, raw_ns.split(":"))
+                e_min_u = sh_u * 60 + sm_u + dur_upd_tmp
+                if (sh_u * 60 + sm_u) < e_min_u <= 23 * 60 + 59:
+                    raw_ne = f"{e_min_u // 60:02d}:{e_min_u % 60:02d}"
             has_win = bool(raw_ns and raw_ne and _hhmm_to_min(raw_ne) > _hhmm_to_min(raw_ns))
             cand_dl_time = raw_ne if has_win else (_normalize_hhmm(upd.new_deadline_time) or str(updated.get("deadline_time") or "23:59"))
 
@@ -1943,6 +1987,7 @@ def _execute_brain_plan_inner(
             work_pins = [p for p in work_pins if p.get("task_id") != tid]
             if has_win and raw_ns and raw_ne and not upd.clear_time_lock and len(ordered_actions) == 1:
                 extra_fields["forced_clock_slot"] = True
+                extra_fields["forced_task_ids"] = [tid]
             mutated_tid = tid
             affected_items.append({"kind": "task", "id": tid, "title": str(updated.get("title") or tid)})
             traced_task = {"task_id": tid, "title": updated["title"], "trace_hash": updated.get("trace_hash")}
@@ -2237,6 +2282,18 @@ def _execute_brain_plan_inner(
                 comm_updated = work_profile.model_dump(mode="json")
                 comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
                 work_profile = CommitmentsProfile.model_validate(comm_updated)
+                try:
+                    s_off_fe = parse_time_to_slot_offset(s_t, is_end_or_deadline=False)
+                    e_off_fe = parse_time_to_slot_offset(e_t, is_end_or_deadline=True)
+                    if e_off_fe > s_off_fe:
+                        fe_spans = list(extra_fields.get("added_fixed_spans") or [])
+                        for d_fe in days_to_check:
+                            d_idx_fe = parse_day_to_index(d_fe)
+                            fe_spans.append([d_idx_fe * SLOTS_PER_DAY + s_off_fe, d_idx_fe * SLOTS_PER_DAY + e_off_fe])
+                        extra_fields["fixed_event_added"] = True
+                        extra_fields["added_fixed_spans"] = fe_spans
+                except Exception:
+                    pass
                 notes_vi.append(f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
                 default_replies.append(f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
 
@@ -2273,7 +2330,12 @@ def _execute_brain_plan_inner(
                 and (work_tasks or (isinstance(payload, dict) and payload.get("is_pending_proposal_edit")))
                 and raw_prompt
                 and not pending_draft
-                and is_schedule_modification_prompt(raw_prompt, has_tasks_or_proposal=True)
+                and is_schedule_modification_prompt(
+                    raw_prompt,
+                    has_tasks_or_proposal=True,
+                    tasks_raw=work_tasks,
+                    last_task_id=last_task_id,
+                )
             ):
                 edit_res = apply_conversational_schedule_edit(
                     prompt=raw_prompt,
@@ -2831,14 +2893,17 @@ def _execute_brain_plan_inner(
                 if redirected_avoid_update:
                     continue
                 return None
-            if len(created_ids) > 1:
-                extra_fields["created_task_ids"] = created_ids
+            if created_ids:
+                extra_fields["created_task_ids"] = list(created_ids)
             if (
                 spec_forced_clock_flags
                 and all(spec_forced_clock_flags)
                 and not (newly_added_tasks and raw_payload_atts)
             ):
                 extra_fields["forced_clock_slot"] = True
+                extra_fields["forced_task_ids"] = [
+                    tid for tid, flg in zip(created_ids[len(created_ids) - len(spec_forced_clock_flags):], spec_forced_clock_flags) if flg
+                ]
             if has_any_dag and P10_RULE not in pattern_rules:
                 pattern_rules.append(P10_RULE)
             notes_vi.append(f"[Gemini {model_used}] Thêm {len(created_ids)} công việc mới vào lịch.")
@@ -3171,7 +3236,7 @@ def _execute_brain_plan_inner(
                             )
                         habits_list[existing_idx] = cur_h
                         affected_items.append({"kind": "habit", "id": str(cur_h.get("habit_id") or ""), "title": str(cur_h.get("name") or h_name_clean)})
-                        upserted_habit_msg = f"cập nhật thói quen **{cur_h.get('name') or h_name_clean}**"
+                        upserted_habit_msg = f"thói quen **{cur_h.get('name') or h_name_clean}**"
                         if habit_avoid_days:
                             days_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in habit_avoid_days)
                             upserted_habit_msg += f" (tránh {days_vi})"
@@ -3235,6 +3300,13 @@ def _execute_brain_plan_inner(
 
     if affected_items:
         extra_fields["affected_items"] = affected_items
+        task_affected_ids = [
+            str(it["id"])
+            for it in affected_items
+            if it.get("kind") == "task" and it.get("id")
+        ]
+        if task_affected_ids and "target_task_ids" not in extra_fields:
+            extra_fields["target_task_ids"] = list(dict.fromkeys(task_affected_ids))
 
     # Single-task ADD_TASKS gets exact task id on mutated_tid; batch stays None unless 1 task
     if len(affected_items) > 1 or (action == "ADD_TASKS" and len(created_ids) > 1 and len(ordered_actions) == 1):

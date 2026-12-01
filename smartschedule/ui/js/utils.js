@@ -58,6 +58,8 @@ export const CATEGORY_LABELS = {
   MEAL: "Bữa ăn",
   WORK: "Làm thêm",
   MEETING: "Họp / CLB",
+  DISRUPTION: "Lịch bận cố định",
+  DISRUPTION_EVENT: "Lịch bận cố định",
   OTHER: "Khác",
 };
 
@@ -320,16 +322,36 @@ export function normalizeEvaluation(rep) {
 }
 
 export function expandFixedEventsForDay(fixedEvents, dayIdx) {
-  const weekdayEn = WEEKDAYS_EN[dayIdx % 7];
+  const safeIdx = Number.isFinite(Number(dayIdx)) ? Number(dayIdx) : 0;
+  const weekdayEn = WEEKDAYS_EN[((safeIdx % 7) + 7) % 7];
+  const isNextWeek = safeIdx >= 7;
+  const matchToken = (token) => {
+    const raw = String(token || "").trim().toLowerCase();
+    if (!raw) return false;
+    if (raw === "all") return true;
+    if (raw.startsWith("next ")) {
+      return isNextWeek && raw === `next ${weekdayEn.toLowerCase()}`;
+    }
+    return raw === weekdayEn.toLowerCase();
+  };
   const out = [];
   for (const ev of fixedEvents || []) {
+    const isOneOffDisruption = ["DISRUPTION", "DISRUPTION_EVENT"].includes(String(ev.category || "").toUpperCase());
+    const matchEvToken = (token) => {
+      const raw = String(token || "").trim().toLowerCase();
+      if (!raw) return false;
+      if (isOneOffDisruption && isNextWeek && !raw.startsWith("next ")) {
+        return false;
+      }
+      return matchToken(raw);
+    };
     const rawDays = ev.day_of_week;
     let matches = false;
     if (Array.isArray(rawDays)) {
-      matches = rawDays.some((d) => String(d).toLowerCase() === weekdayEn.toLowerCase() || String(d).toUpperCase() === "ALL");
+      matches = rawDays.some(matchEvToken);
     } else {
       const s = String(rawDays || "").trim();
-      matches = s.toUpperCase() === "ALL" || s.toLowerCase() === weekdayEn.toLowerCase();
+      matches = s.includes(",") ? s.split(",").some(matchEvToken) : matchEvToken(s);
     }
     if (!matches) continue;
     const startMin = parseHHMMToMin(ev.start_time);
@@ -368,6 +390,64 @@ export function computeSleepHours(startHHMM, endHHMM) {
   const e = parseHHMMToMin(endHHMM);
   const mins = s > e ? 1440 - s + e : Math.max(0, e - s);
   return +(mins / 60).toFixed(2);
+}
+
+/**
+ * Compute visible [startHour, endHour) integer hour window for the timeline calendar.
+ * Strips hours completely inside `sleep_schedule` when `hideSleepHours` is true,
+ * while preserving any partial-hour awake boundary and never clipping placed events.
+ */
+export function computeVisibleCalendarHourRange(sleepSchedule, hideSleepHours, extraOccupiedRanges = []) {
+  if (!hideSleepHours) {
+    return { startHour: 0, endHour: 24 };
+  }
+  const segs = getSleepSegmentsForDay(sleepSchedule);
+  const isFullHourSleep = (h) => {
+    const hStart = h * 60;
+    const hEnd = (h + 1) * 60;
+    return segs.some((seg) => seg.startMin <= hStart && seg.endMin >= hEnd);
+  };
+
+  let startHour = 0;
+  let endHour = 24;
+
+  // Trim contiguous leading sleep hours from midnight (e.g. 23:30–06:30 -> 6, 22:00–05:00 -> 5, 00:00–07:00 -> 7)
+  while (startHour < 23 && isFullHourSleep(startHour)) {
+    startHour += 1;
+  }
+  // Handle sleep starting shortly after midnight (e.g. 01:00–08:00 -> hide 00:00–08:00 unless events sit before sleep)
+  if (startHour === 0 && segs.length > 0) {
+    const morningSeg = segs.find((seg) => seg.startMin > 0 && seg.startMin <= 240 && seg.endMin <= 14 * 60);
+    if (morningSeg) {
+      const hasOccupiedBefore = (extraOccupiedRanges || []).some(
+        (r) =>
+          Number.isFinite(r?.startMin) &&
+          Number.isFinite(r?.endMin) &&
+          r.startMin < morningSeg.startMin &&
+          r.endMin > 0
+      );
+      if (!hasOccupiedBefore) {
+        startHour = Math.max(startHour, Math.min(23, Math.floor(morningSeg.endMin / 60)));
+      }
+    }
+  }
+
+  // Trim contiguous trailing sleep hours back from 24:00 (e.g. 22:00–05:00 -> 22, 22:30–05:30 -> 23)
+  while (endHour > startHour + 1 && isFullHourSleep(endHour - 1)) {
+    endHour -= 1;
+  }
+
+  // Never clip actual scheduled study blocks or fixed events outside sleep-trimmed bounds
+  for (const r of extraOccupiedRanges || []) {
+    if (!r || !Number.isFinite(r.startMin) || !Number.isFinite(r.endMin) || r.endMin <= r.startMin) continue;
+    startHour = Math.min(startHour, Math.max(0, Math.floor(r.startMin / 60)));
+    endHour = Math.max(endHour, Math.min(24, Math.ceil(r.endMin / 60)));
+  }
+
+  if (endHour <= startHour) {
+    return { startHour: 0, endHour: 24 };
+  }
+  return { startHour, endHour };
 }
 
 export function formatDeadlineCountdown(deadlineSlot, nowSlot) {
