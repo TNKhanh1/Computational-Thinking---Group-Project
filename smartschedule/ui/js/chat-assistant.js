@@ -212,17 +212,21 @@ function _renderMessageBubble(msg) {
       </div>`;
   }
 
-  const chipsHtml = (msg.quickChips || [])
-    .map(
-      (ch) => `
+  const chipsHtml = msg.conflictResolved
+    ? `<div class="chat-chip-row"><span class="badge badge-ok">✅ Đã áp dụng phương án xử lý xung đột</span></div>`
+    : (msg.quickChips || [])
+        .map(
+          (ch) => `
       <button type="button"
               class="chat-quick-chip"
               data-chat-chip-prompt="${esc(ch.prompt || ch.label)}"
-              data-chat-chip-mode="${esc(ch.mode_hint || "")}">
+              data-chat-chip-mode="${esc(ch.mode_hint || "")}"
+              data-chat-chip-msg="${esc(msg.id)}"
+              data-chat-chip-conflict="${(msg.conflict === "DEFINITION_OVERLAP" || ch.is_conflict_fix) ? "1" : "0"}">
         ${esc(ch.label)}
       </button>`
-    )
-    .join("");
+        )
+        .join("");
 
   const postActionsHtml = (msg.postActions || [])
     .filter((act) => !(act.action === "OPEN_CALENDAR" && state.activeView === "calendar"))
@@ -700,7 +704,9 @@ function _wireChatContainer(container, callbacks, channel = "main") {
     btn.addEventListener("click", () => {
       const p = btn.getAttribute("data-chat-chip-prompt");
       const m = btn.getAttribute("data-chat-chip-mode") || _getChannelSlice(channel).modeHint;
-      if (p) callbacks.onSendChatPrompt(p, m, [], channel);
+      const isConflictFix = btn.getAttribute("data-chat-chip-conflict") === "1";
+      const sourceMsgId = btn.getAttribute("data-chat-chip-msg") || "";
+      if (p) callbacks.onSendChatPrompt(p, m, [], channel, { isConflictFix, sourceMsgId });
     });
   });
 
@@ -802,10 +808,14 @@ function _wireChatContainer(container, callbacks, channel = "main") {
           channel,
         });
       } else if (act === "PROMPT") {
-        const targetMsg = findChatMessageById(msgId);
-        if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label, appliedAt: Date.now() };
         const p = btn.getAttribute("data-edge-prompt");
-        if (p) callbacks.onSendChatPrompt(p, "AUTO", [], channel);
+        if (p) {
+          callbacks.onSendChatPrompt(p, "AUTO", [], channel, {
+            isConflictFix: true,
+            edgeCaseMsgId: msgId,
+            edgeCaseLabel: label,
+          });
+        }
       } else if (act === "DISMISS") {
         const targetMsg = findChatMessageById(msgId);
         if (targetMsg?.edgeCase) targetMsg.edgeCase.resolved = { label: "Giữ nguyên lịch hiện tại", appliedAt: Date.now() };

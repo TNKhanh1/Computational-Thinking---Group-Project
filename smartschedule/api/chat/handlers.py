@@ -22,6 +22,7 @@ import functools
 import inspect
 import re
 import time
+import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -90,6 +91,7 @@ from smartschedule.core.utils import (
 from smartschedule.nlp.chat_brain import (
     BrainFixedEventSpec,
     BrainTaskSpec,
+    BrainTaskUpdateSpec,
     ChatBrainPlan,
     get_chat_brain_status,
     plan_chat_turn_with_llm,
@@ -104,6 +106,7 @@ from smartschedule.nlp.clause_condenser import (
     _extract_recurring_days,
     _extract_time_range,
     _infer_fixed_category,
+    _resolve_day_token,
     _resolve_now_weekday,
     extract_quantified_duration_spec,
 )
@@ -891,19 +894,50 @@ def _extract_fast_path_end_clock(clean_norm: str) -> Optional[str]:
     return f"{hh:02d}:{mm:02d}"
 
 
+def _strip_draft_slot_reply(clean_norm: str, draft_title: str = "") -> str:
+    """Strip echoed draft title, recurring boilerplate, and weekday phrases before pure-range check."""
+    cand = str(clean_norm or "")
+    t_norm = _strip_accents(str(draft_title or "")).lower().strip()
+    if t_norm:
+        cand = re.sub(re.escape(t_norm), " ", cand, count=1, flags=re.IGNORECASE)
+    cand = re.sub(
+        r"\b(?:them\s+lich\s+lap|lich\s+lap|hang\s+tuan|moi\s+tuan)\b",
+        " ",
+        cand,
+        flags=re.IGNORECASE,
+    )
+    cand = re.sub(
+        r"\b(?:tuan\s+(?:sau|toi|nay)\s+)?(?:thu\s*(?:[2-7]|hai|ba|tu|bon|nam|sau|bay)|t[2-7]|chu\s*nhat|cn|hom\s*nay|ngay\s*mai|hom\s*kia)\b",
+        " ",
+        cand,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", cand).strip()
+
+
 def _resolve_fast_path_window(
     *,
     clean_norm: str,
     norm_prompt: str,
     existing_start: Optional[str],
+    draft_title: str = "",
 ) -> Optional[Tuple[Optional[str], Optional[str], int]]:
     """
     Resolve `(start_time, end_time, duration_min)` for short follow-ups (pure range, end-clock, or duration).
     Returns `None` if input is not a pure follow-up or overflows midnight.
     """
-    is_pure_range = bool(_FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm))
+    stripped_cand = _strip_draft_slot_reply(clean_norm, draft_title=draft_title)
+    if _FAST_PATH_PURE_RANGE_RE.match(norm_prompt) or _FAST_PATH_PURE_RANGE_RE.match(clean_norm):
+        range_src = clean_norm
+        is_pure_range = True
+    elif stripped_cand and _FAST_PATH_PURE_RANGE_RE.match(stripped_cand):
+        range_src = stripped_cand
+        is_pure_range = True
+    else:
+        range_src = clean_norm
+        is_pure_range = False
     if is_pure_range:
-        s_t, e_t = _extract_time_range(clean_norm)
+        s_t, e_t = _extract_time_range(range_src)
         if not (s_t and e_t):
             return None
         sh, sm = map(int, s_t.split(":"))
@@ -977,6 +1011,7 @@ def _try_fast_path_draft_completion(
             clean_norm=clean_norm,
             norm_prompt=norm_prompt,
             existing_start=partial_fe.get("start_time"),
+            draft_title=str(partial_fe.get("title") or ""),
         )
         if resolved_fe is None or not resolved_fe[0] or not resolved_fe[1]:
             return None
@@ -984,6 +1019,9 @@ def _try_fast_path_draft_completion(
         fe_days = partial_fe.get("day_of_week") or ["ALL"]
         if isinstance(fe_days, str):
             fe_days = [fe_days]
+        resolved_fe_day = _resolve_day_token(prompt, now_day)
+        if resolved_fe_day and len(fe_days) == 1 and fe_days[0] != "ALL":
+            fe_days = [resolved_fe_day]
         try:
             fe_spec = BrainFixedEventSpec(
                 title=str(partial_fe["title"]).strip(),
@@ -994,12 +1032,71 @@ def _try_fast_path_draft_completion(
             )
         except Exception:
             return None
-        exec_payload["prompt"] = f"{fe_spec.title} từ {s_fe} đến {e_fe}"
+        day_pref_txt = (
+            f" {_WEEKDAY_VI_MAP.get(fe_days[0], fe_days[0])}"
+            if (len(fe_days) == 1 and fe_days[0] != "ALL")
+            else ""
+        )
+        exec_payload["prompt"] = f"{fe_spec.title}{day_pref_txt} từ {s_fe} đến {e_fe}"
         plan = ChatBrainPlan(
             action="ADD_FIXED_EVENT",
             reply_vi=f"Đã thêm lịch cố định **{fe_spec.title}** ({s_fe}–{e_fe}).",
             fixed_event_to_add=fe_spec,
             thinking_summary_vi="Hoàn tất lịch lặp từ câu trả lời ngắn (0 API call).",
+        )
+    elif pending_draft.get("action") == "UPDATE_TASK" and isinstance(pending_draft.get("pending_task_update"), dict):
+        upd_dict = dict(pending_draft["pending_task_update"])
+        u_title_hint = (
+            next((t.get("title") for t in tasks_raw if t.get("task_id") == upd_dict.get("target_task_id")), None)
+            or upd_dict.get("target_title_hint")
+            or ""
+        )
+        resolved_u = _resolve_fast_path_window(
+            clean_norm=clean_norm,
+            norm_prompt=norm_prompt,
+            existing_start=upd_dict.get("new_start_time") or upd_dict.get("new_start_after_time"),
+            draft_title=str(u_title_hint),
+        )
+        if resolved_u is None:
+            return None
+        s_u, e_u, dur_u = resolved_u
+        resolved_u_day = _resolve_day_token(prompt, now_day)
+        if s_u and e_u:
+            upd_dict["new_start_time"] = s_u
+            upd_dict["new_end_time"] = e_u
+            upd_dict["new_deadline_time"] = e_u
+            if resolved_u_day:
+                upd_dict["new_deadline_day"] = resolved_u_day
+                upd_dict["new_start_after_day"] = resolved_u_day
+                upd_dict["new_start_after_time"] = s_u
+        else:
+            upd_dict["new_duration_min"] = dur_u
+            if resolved_u_day:
+                upd_dict["new_deadline_day"] = resolved_u_day
+        try:
+            u_spec = BrainTaskUpdateSpec.model_validate(upd_dict)
+        except Exception:
+            return None
+        u_title = (
+            next((t.get("title") for t in tasks_raw if t.get("task_id") == upd_dict.get("target_task_id")), None)
+            or upd_dict.get("target_title_hint")
+            or "công việc"
+        )
+        day_vi_u = (
+            f" {_WEEKDAY_VI_MAP.get(resolved_u_day, resolved_u_day)}"
+            if resolved_u_day
+            else ""
+        )
+        exec_payload["prompt"] = (
+            f"Chuyển {u_title} sang{day_vi_u} từ {s_u} đến {e_u}"
+            if (s_u and e_u)
+            else f"Cập nhật {u_title} {dur_u} phút"
+        )
+        plan = ChatBrainPlan(
+            action="UPDATE_TASK",
+            reply_vi=f"Đã cập nhật **{u_title}**.",
+            task_update=u_spec,
+            thinking_summary_vi="Hoàn tất điều chỉnh từ gợi ý xung đột (0 API call).",
         )
     else:
         partial = pending_draft.get("partial_task")
@@ -1033,16 +1130,24 @@ def _try_fast_path_draft_completion(
                 clean_norm=clean_norm,
                 norm_prompt=norm_prompt,
                 existing_start=partial.get("start_time") or partial.get("start_after_time"),
+                draft_title=str(partial.get("title") or ""),
             )
             if resolved_t is None:
                 return None
             s_t, e_t, dur_t = resolved_t
+            resolved_t_day = _resolve_day_token(prompt, now_day)
+            if resolved_t_day:
+                task_data["deadline_day"] = resolved_t_day
             task_data["duration_min"] = dur_t
             if s_t and e_t:
                 task_data["start_time"] = s_t
                 task_data["end_time"] = e_t
                 task_data["deadline_time"] = e_t
-                exec_payload["prompt"] = f"{partial['title']} từ {s_t} đến {e_t}"
+                task_data.pop("start_after_day", None)
+                task_data.pop("start_after_time", None)
+                eff_day_lbl = str(task_data.get("deadline_day") or now_day)
+                day_vi_t = _WEEKDAY_VI_MAP.get(eff_day_lbl, eff_day_lbl)
+                exec_payload["prompt"] = f"{partial['title']} {day_vi_t} từ {s_t} đến {e_t}"
             else:
                 task_data["start_time"] = None
                 task_data["end_time"] = None
@@ -1947,13 +2052,15 @@ def _process_chat_turn_impl(
             meta=None,
             pending_draft={k: v for k, v in draft.items() if k not in ("start_time", "end_time")},
             prompt_prefix=f"Lịch lặp {draft['title']} hằng tuần ",
+            blocks_raw=(payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None,
+            tasks_raw=tasks_raw,
         )
         if overlap_rec is not None:
             overlap_rec["updated_tasks"] = tasks_raw
             return overlap_rec
 
         new_event = FixedEvent(
-            event_id=f"FE_CHAT_{int(time.time() * 1000) % 100000}",
+            event_id=f"FE_CHAT_{uuid.uuid4().hex[:6].upper()}",
             title=str(draft["title"]),
             day_of_week=day_val,
             start_time=str(draft["start_time"]),
@@ -2454,6 +2561,8 @@ def _process_chat_turn_impl(
                 "category": str(draft.get("category") or "ASSIGNMENT"),
             },
             prompt_prefix=f"{draft['title']} ",
+            blocks_raw=(payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None,
+            tasks_raw=tasks_raw,
         )
         if overlap_add is not None:
             overlap_add["updated_tasks"] = tasks_raw

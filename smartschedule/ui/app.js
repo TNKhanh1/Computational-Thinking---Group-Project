@@ -393,7 +393,7 @@ function _isChatUndoPrompt(cleanPrompt) {
   );
 }
 
-async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [], channel = "main") {
+async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [], channel = "main", metaOpts = {}) {
   const cleanPrompt = String(promptText || "").trim();
   const safeAtts = Array.isArray(attachments) ? attachments : [];
   if ((!cleanPrompt && safeAtts.length === 0) || state.chatBusy) return;
@@ -523,6 +523,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       workspace_id: state.workspaceId,
       auto_save: true,
       propose_options: state.smartTriageMode ? "SMART" : true,
+      preview_conflict_resolution: Boolean(metaOpts?.isConflictFix),
     });
 
     const isProposedOptions = res.status === "PROPOSED_OPTIONS" && res.proposal_bundle;
@@ -589,6 +590,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     const attachedBundle = isProposedOptions ? res.proposal_bundle : null;
     if (attachedBundle) {
       attachedBundle._baseRevision = state.scheduleRevision;
+      if (metaOpts?.sourceMsgId) attachedBundle.conflictOriginMsgId = metaOpts.sourceMsgId;
+      if (metaOpts?.edgeCaseMsgId) {
+        attachedBundle.edgeCaseResolution = {
+          msgId: metaOpts.edgeCaseMsgId,
+          label: metaOpts.edgeCaseLabel || "Phương án xử lý xung đột",
+        };
+      }
     }
     if (res.mutated_task_id) {
       state.lastMutatedTaskId = res.mutated_task_id;
@@ -619,8 +627,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       }
     }
 
+    const pushedMsgId = `a_${Date.now()}`;
     targetStream.push({
-      id: `a_${Date.now()}`,
+      id: pushedMsgId,
       role: "assistant",
       text: res.reply_vi || "Đã cập nhật lịch trình.",
       quickChips: res.quick_chips || [],
@@ -638,6 +647,12 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       adaptation: res.adaptation || null,
       chatEngine: res.chat_engine || null,
     });
+    if (res.open_preview_modal && attachedBundle?.options?.length > 0) {
+      const previewOptId = attachedBundle.options[0].option_id;
+      setTimeout(() => {
+        openOptionPreviewModal(pushedMsgId, previewOptId, _latestSharedCallbacks || {});
+      }, 40);
+    }
     if (res.conflict === "DEFINITION_OVERLAP") {
       showToast(res.reply_vi || "Khung giờ này trùng với lịch đang khóa Highlight hoặc lịch cố định.", "danger");
     }
@@ -752,6 +767,20 @@ async function handleAcceptChatOption(msgId, opt) {
     bundle.acceptedLabel = `${opt.title_vi || "Phương án đã chọn"} — ${opt.placement_summary_vi || ""}`;
     if (bundle.mutated_task_id) {
       state.lastMutatedTaskId = bundle.mutated_task_id;
+    }
+    if (bundle.conflictOriginMsgId) {
+      const originMsg = findChatMessageById(bundle.conflictOriginMsgId);
+      if (originMsg) originMsg.conflictResolved = true;
+    }
+    if (bundle.edgeCaseResolution?.msgId) {
+      const ecMsg = findChatMessageById(bundle.edgeCaseResolution.msgId);
+      if (ecMsg?.edgeCase) {
+        ecMsg.edgeCase.resolved = {
+          label: bundle.edgeCaseResolution.label || "Đã xử lý xung đột",
+          appliedAt: Date.now(),
+        };
+      }
+      state.edgeCaseBanner = null;
     }
   }
 
@@ -1166,6 +1195,7 @@ async function handleFetchMoveSuggestions(block) {
     commitments: state.commitments,
     tasks: state.tasks,
     current_blocks: state.currentSchedule?.blocks || [],
+    pinned_blocks: state.pinnedBlocks || [],
     block_id: block.block_id,
     max_suggestions: 3,
   });
@@ -1629,6 +1659,7 @@ async function handleRunRepair({ new_event, mode }) {
       tasks: state.tasks,
       algorithm: state.activeSolver,
       schedule: state.currentSchedule,
+      pinned_blocks: state.pinnedBlocks || [],
       new_event,
       mode,
     });
@@ -1686,6 +1717,16 @@ function _applyResolvedOverloadState(res) {
   if (hasNextWeekTask && Number(state.commitments.horizon_days || 7) < 14) {
     state.commitments.horizon_days = 14;
   }
+  if (Array.isArray(state.pinnedBlocks) && state.pinnedBlocks.length > 0) {
+    const keptTaskIds = new Set((state.tasks || []).map((t) => String(t.task_id || "")));
+    const activePreviewTaskIds = new Set(
+      (res?.blocks || res?.schedule?.blocks || []).map((b) => String(b.task_id || "")).filter(Boolean)
+    );
+    state.pinnedBlocks = state.pinnedBlocks.filter((pb) => {
+      const pid = String(pb?.task_id || "");
+      return keptTaskIds.has(pid) || activePreviewTaskIds.has(pid);
+    });
+  }
 }
 
 async function handleApplyChatOverloadOption({ msgId, label, optionId, optionCode, targetTaskId, channel = "main" }) {
@@ -1693,73 +1734,126 @@ async function handleApplyChatOverloadOption({ msgId, label, optionId, optionCod
   const targetMsg = findChatMessageById(msgId);
   if (targetMsg?.edgeCase?.resolved) return;
 
-  pushUndoSnapshot(state, label || "gỡ kẹt lịch");
   state.chatBusy = true;
   renderAll();
+  let previewRes = null;
   try {
-    const res = await api.overloadPreview({
+    previewRes = await api.overloadPreview({
       commitments: state.commitments,
       tasks: state.tasks,
       algorithm: state.activeSolver,
       schedule: state.currentSchedule,
+      pinned_blocks: state.pinnedBlocks || [],
       option_id: optionId,
       option_code: optionCode,
       target_task_id: targetTaskId,
     });
-    _applyResolvedOverloadState(res);
-    state.overloadPreview = null;
-    state.edgeCaseBanner = null;
-    state.lastScheduleDiff = {
-      added: [],
-      moved: [],
-      finalizedAt: Date.now(),
-      finalizedMessage: "✅ Đã hoàn tất và chốt lịch trình mới sau khi gỡ kẹt!",
-    };
-    invalidateSolverCaches();
-    await solveActiveSolver(true);
-
-    const remaining = state.currentSchedule?.unplaced_tasks || [];
-    markChatEdgeCasesResolved(label, msgId);
-    const chosenText = label || res.option_applied?.description || optionCode || "Phương án gỡ kẹt";
-    let replyText;
-    let nextEdgeCase = null;
-    if (remaining.length === 0) {
-      replyText = `✅ **Đã resolve (gỡ kẹt) xong!** Mình đã áp dụng: **${chosenText}** và cập nhật lại lịch trình cho bạn.`;
-    } else {
-      const remTitles = remaining.map((u) => u.title || u.task_id).slice(0, 3).join(", ");
-      replyText = `✅ Đã áp dụng: **${chosenText}**. Tuy nhiên vẫn còn **${remaining.length} việc** chưa xếp được (${remTitles}) — bạn có thể chọn xử lý tiếp hoặc xóa bớt trong Danh Sách Việc nhé.`;
-      if (state.currentSchedule?.overload?.options?.length) {
-        nextEdgeCase = {
-          type: "DEADLOCK",
-          severity: "danger",
-          message_vi: `Vẫn còn ${remaining.length} việc chưa xếp được (${remTitles}). Chọn thêm một hướng gỡ rối bên dưới:`,
-          suggestions: state.currentSchedule.overload.options.slice(0, 4).map((opt) => ({
-            action: "OVERLOAD_OPTION",
-            option_id: opt.id || "O1",
-            option_code: opt.code || "",
-            target_task_id: opt.task || "",
-            label: opt.label || "Điều chỉnh lịch",
-          })),
-        };
-      }
-    }
-
-    const outStream = channel === "copilot" ? state.copilotMessages : state.chatMessages;
-    outStream.push({
-      id: `a_${Date.now()}`,
-      role: "assistant",
-      text: replyText,
-      edgeCase: nextEdgeCase,
-      postActions: [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }],
-    });
-    await persistWorkspace(true);
-    showToast(`✔️ Đã áp dụng: ${chosenText}`, "ok", { onUndo: handleUndo });
   } catch (err) {
-    showToast(`Lỗi áp dụng phương án gỡ kẹt: ${err.message}`, "danger");
-  } finally {
     state.chatBusy = false;
     renderAll();
+    showToast(`Lỗi xem trước phương án gỡ kẹt: ${err.message}`, "danger");
+    return;
   }
+  state.chatBusy = false;
+  renderAll();
+
+  const chosenText = label || previewRes?.option_applied?.description || optionCode || "Phương án gỡ kẹt";
+  const prevMap = new Map(
+    (state.currentSchedule?.blocks || []).map((b) => [
+      String(b.block_id || `${b.task_id}_${b.chunk_index || 1}`),
+      `${b.start_slot}-${b.end_slot}-${b.duration_min}`,
+    ])
+  );
+  const previewBlocks = previewRes?.blocks || previewRes?.schedule?.blocks || [];
+  const hiBlockIds = new Set((previewRes?.proposed_block_ids || []).map((x) => String(x)));
+  for (const b of previewBlocks) {
+    const bid = String(b.block_id || `${b.task_id}_${b.chunk_index || 1}`);
+    const sig = `${b.start_slot}-${b.end_slot}-${b.duration_min}`;
+    if (!prevMap.has(bid) || prevMap.get(bid) !== sig) {
+      hiBlockIds.add(bid);
+    }
+  }
+
+  const commitOverloadFix = async () => {
+    pushUndoSnapshot(state, chosenText);
+    state.chatBusy = true;
+    renderAll();
+    try {
+      _applyResolvedOverloadState(previewRes);
+      state.overloadPreview = null;
+      state.edgeCaseBanner = null;
+      state.lastScheduleDiff = {
+        added: [],
+        moved: [],
+        finalizedAt: Date.now(),
+        finalizedMessage: "✅ Đã hoàn tất và chốt lịch trình mới sau khi gỡ kẹt!",
+      };
+      invalidateSolverCaches();
+      await solveActiveSolver(true);
+
+      const remaining = state.currentSchedule?.unplaced_tasks || [];
+      markChatEdgeCasesResolved(chosenText, msgId);
+      let replyText;
+      let nextEdgeCase = null;
+      if (remaining.length === 0) {
+        replyText = `✅ **Đã resolve (gỡ kẹt) xong!** Mình đã áp dụng: **${chosenText}** và cập nhật lại lịch trình cho bạn.`;
+      } else {
+        const remTitles = remaining.map((u) => u.title || u.task_id).slice(0, 3).join(", ");
+        replyText = `✅ Đã áp dụng: **${chosenText}**. Tuy nhiên vẫn còn **${remaining.length} việc** chưa xếp được (${remTitles}) — bạn có thể chọn xử lý tiếp hoặc xóa bớt trong Danh Sách Việc nhé.`;
+        if (state.currentSchedule?.overload?.options?.length) {
+          nextEdgeCase = {
+            type: "DEADLOCK",
+            severity: "danger",
+            message_vi: `Vẫn còn ${remaining.length} việc chưa xếp được (${remTitles}). Chọn thêm một hướng gỡ rối bên dưới:`,
+            suggestions: state.currentSchedule.overload.options.slice(0, 4).map((opt) => ({
+              action: "OVERLOAD_OPTION",
+              option_id: opt.id || "O1",
+              option_code: opt.code || "",
+              target_task_id: opt.task || "",
+              label: opt.label || "Điều chỉnh lịch",
+            })),
+          };
+        }
+      }
+
+      const outStream = channel === "copilot" ? state.copilotMessages : state.chatMessages;
+      outStream.push({
+        id: `a_${Date.now()}`,
+        role: "assistant",
+        text: replyText,
+        edgeCase: nextEdgeCase,
+        postActions: [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }],
+      });
+      await persistWorkspace(true);
+      showToast(`✔️ Đã áp dụng: ${chosenText}`, "ok", { onUndo: handleUndo });
+    } catch (err) {
+      showToast(`Lỗi áp dụng phương án gỡ kẹt: ${err.message}`, "danger");
+    } finally {
+      state.chatBusy = false;
+      renderAll();
+    }
+  };
+
+  openOptionPreviewModal(null, null, _latestSharedCallbacks || {}, {
+    modalTitle: `Xem trước xử lý xung đột — ${chosenText}`,
+    newLegendLabel: "Khối được thêm / dời mới (Highlight)",
+    confirmLabel: "✅ Đồng ý & Cập nhật vào lịch",
+    hideManualBtn: true,
+    opt: {
+      option_id: previewRes?.option_id || optionId || "OVERLOAD",
+      title_vi: chosenText,
+      placement_summary_vi: chosenText,
+      highlight_block_ids: [...hiBlockIds],
+      target_task_ids: [],
+      commitments: state.commitments,
+      schedule: previewRes?.schedule || { blocks: previewBlocks },
+    },
+    bundle: {
+      baseline_commitments: state.commitments,
+      baseline_blocks: state.currentSchedule?.blocks || [],
+    },
+    onAccept: commitOverloadFix,
+  });
 }
 
 async function handlePreviewOverload(optionId, optionCode, targetTaskId, optionLabel = "") {
@@ -1769,6 +1863,7 @@ async function handlePreviewOverload(optionId, optionCode, targetTaskId, optionL
       tasks: state.tasks,
       algorithm: state.activeSolver,
       schedule: state.currentSchedule,
+      pinned_blocks: state.pinnedBlocks || [],
       option_id: optionId,
       option_code: optionCode,
       target_task_id: targetTaskId,
@@ -2089,8 +2184,8 @@ function renderAll() {
       await loadSuite(src, id, seed, true, horizon);
       setActiveView("calendar");
     },
-    onSendChatPrompt: (prompt, modeHint, attachments = [], channel = "main") =>
-      handleChatPrompt(prompt, modeHint, attachments, channel),
+    onSendChatPrompt: (prompt, modeHint, attachments = [], channel = "main", metaOpts = {}) =>
+      handleChatPrompt(prompt, modeHint, attachments, channel, metaOpts),
     onOpenCalendarView: () => setActiveView("calendar"),
     onOpenChatView: () => setActiveView("chat"),
     onOpenListView: () => setActiveView("list"),

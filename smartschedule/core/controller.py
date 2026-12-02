@@ -796,6 +796,7 @@ class ScheduleController:
         current_blocks: List[ScheduleBlock],
         block_id: str,
         max_suggestions: int = 3,
+        pinned_blocks: Optional[List[ScheduleBlock]] = None,
     ) -> Dict[str, Any]:
         """Suggest up to `max_suggestions` valid, future, conflict-free slots to move a block."""
         target_block: Optional[ScheduleBlock] = None
@@ -808,6 +809,16 @@ class ScheduleController:
 
         if target_block is None:
             return {"ok": False, "suggestions": [], "error": f"Không tìm thấy block {block_id}."}
+
+        known_tids = {t.task_id for t in cls.expand_personal_habits(profile, tasks)}
+        pinned_ids: set[str] = {
+            pb.block_id for pb in (pinned_blocks or []) if getattr(pb, "block_id", None)
+        }
+        for ob in other_blocks:
+            if str(getattr(ob, "state", "") or "").upper() == "PINNED" or ob.task_id not in known_tids:
+                pinned_ids.add(ob.block_id)
+        pinned_other = [ob for ob in other_blocks if ob.block_id in pinned_ids]
+        unpinned_other = [ob for ob in other_blocks if ob.block_id not in pinned_ids]
 
         length_slots = max(1, target_block.end_slot - target_block.start_slot)
         week_start_iso = profile.planning_week_start
@@ -872,6 +883,121 @@ class ScheduleController:
         in_dl = [c for c in candidates if c["within_deadline"]]
         after_dl = [c for c in candidates if not c["within_deadline"]]
 
+        # Tier-2 unhighlighted-aware search: only triggered when completely free within-deadline slots
+        # are exhausted (or no free slots exist at all) and there are unpinned blocks that can shift.
+        tier2_in_dl: List[Dict[str, Any]] = []
+        tier2_after_dl: List[Dict[str, Any]] = []
+        if unpinned_other and (not in_dl or not candidates):
+            pins_grid = TimeGridManager(total_slots=search_horizon)
+            pins_grid.initialize_from_profile(profile)
+            for pb in pinned_other:
+                pb_len = pb.end_slot - pb.start_slot
+                if pb_len > 0 and pins_grid.is_range_free(pb.start_slot, pb_len):
+                    pins_grid.place_block(pb.start_slot, pb_len, pb.task_id, pb.title)
+
+            tier1_slots = {c["slot"] for c in candidates}
+            raw_t2: List[Dict[str, Any]] = []
+            search_after_dl = not candidates
+            for s in range(earliest_start, last_start + 1):
+                if s == target_block.start_slot or s in tier1_slots:
+                    continue
+                if (s // 96) != ((s + length_slots - 1) // 96):
+                    continue
+                within_dl = (target_block.deadline_slot is None) or (s + length_slots <= target_block.deadline_slot)
+                if not search_after_dl and not within_dl:
+                    continue
+                if not pins_grid.is_range_free(s, length_slots):
+                    continue
+                avg_e = sum(energy_prof.level_for_slot(k) for k in range(s, s + length_slots)) / float(length_slots)
+                raw_t2.append(
+                    {
+                        "slot": s,
+                        "day_idx": s // 96,
+                        "slot_in_day": s % 96,
+                        "bucket": _time_bucket(s % 96),
+                        "avg_energy": round(avg_e, 2),
+                        "within_deadline": within_dl,
+                        "on_half_hour": (s % 2 == 0),
+                        "displaces_unpinned": True,
+                    }
+                )
+
+            # Pick a diverse, bounded set of Tier-2 candidates (<= 10) to verify via solve_adaptive
+            probe_pool: List[Dict[str, Any]] = []
+            seen_probe_slots: set[int] = set()
+
+            def _add_probe(cand: Optional[Dict[str, Any]]) -> None:
+                if cand is not None and cand["slot"] not in seen_probe_slots and len(probe_pool) < 10:
+                    seen_probe_slots.add(cand["slot"])
+                    probe_pool.append(cand)
+
+            if raw_t2:
+                half_hour_t2 = [c for c in raw_t2 if c["on_half_hour"]] or raw_t2
+                _add_probe(half_hour_t2[0])
+                _add_probe(
+                    max(
+                        half_hour_t2,
+                        key=lambda c: (
+                            c["avg_energy"] if load >= 2 else (2.5 if c["avg_energy"] >= 2.0 else c["avg_energy"]),
+                            1 if c["on_half_hour"] else 0,
+                            -c["slot"],
+                        ),
+                    )
+                )
+                seen_days_t2: set[int] = set()
+                for c in half_hour_t2:
+                    if c["day_idx"] not in seen_days_t2:
+                        _add_probe(c)
+                        seen_days_t2.add(c["day_idx"])
+                step_t2 = max(1, len(half_hour_t2) // 6)
+                for c in half_hour_t2[::step_t2]:
+                    _add_probe(c)
+
+            cur_placed_tids = {b.task_id for b in current_blocks}
+            previously_unplaced = known_tids - cur_placed_tids
+            cur_target_chunks = len([b for b in current_blocks if b.task_id == target_block.task_id])
+            pinned_other_models = [pb.model_copy(update={"state": "PINNED"}, deep=True) for pb in pinned_other]
+
+            for cand in probe_pool:
+                s = cand["slot"]
+                e = s + length_slots
+                p_day, p_start_str = slot_to_day_time(s, is_end_time=False)
+                _, p_end_str = slot_to_day_time(e, is_end_time=True)
+                target_at_s = target_block.model_copy(
+                    update={
+                        "day": p_day,
+                        "start_time": p_start_str,
+                        "end_time": p_end_str,
+                        "start_slot": s,
+                        "end_slot": e,
+                        "start_iso": slot_to_iso(s, week_start_iso=week_start_iso),
+                        "end_iso": slot_to_iso(e, week_start_iso=week_start_iso),
+                        "state": "PINNED",
+                    },
+                    deep=True,
+                )
+                try:
+                    t2_out, _, _ = cls.solve_adaptive(
+                        profile=profile,
+                        tasks=tasks,
+                        algorithm="SCORED_GREEDY",
+                        pinned_blocks=pinned_other_models + [target_at_s],
+                    )
+                except Exception:
+                    continue
+                unplaced_tids = {
+                    str(u.get("task_id") or "")
+                    for u in (t2_out.unplaced_tasks or [])
+                    if isinstance(u, dict) and u.get("task_id")
+                }
+                newly_unplaced = unplaced_tids - previously_unplaced
+                new_target_chunks = len([b for b in t2_out.blocks if b.task_id == target_block.task_id])
+                if not newly_unplaced and new_target_chunks >= cur_target_chunks:
+                    if cand["within_deadline"]:
+                        tier2_in_dl.append(cand)
+                    else:
+                        tier2_after_dl.append(cand)
+
         chosen: List[Tuple[Dict[str, Any], str, str]] = []
         chosen_slots: List[int] = []
 
@@ -879,7 +1005,7 @@ class ScheduleController:
             return all(abs(slot_val - prev) >= 4 for prev in chosen_slots)
 
         def _pick_from_pools(selector) -> Optional[Dict[str, Any]]:
-            for pool in (in_dl, after_dl):
+            for pool in (in_dl, tier2_in_dl, after_dl, tier2_after_dl):
                 picked = selector([c for c in pool if _far_enough(c["slot"])])
                 if picked is not None:
                     return picked
@@ -962,11 +1088,17 @@ class ScheduleController:
             day_str, start_str = slot_to_day_time(s, is_end_time=False)
             _, end_str = slot_to_day_time(e, is_end_time=True)
             extends_dl = not cand["within_deadline"]
+            displaces_unpinned = bool(cand.get("displaces_unpinned"))
+            full_reason = reason_vi
+            if displaces_unpinned:
+                full_reason = f"{full_reason} (Tự dời khối chưa highlight sang giờ trống khác)"
+            if extends_dl:
+                full_reason = f"{full_reason} (Nới hạn chót sang {day_str} {end_str})"
             formatted.append(
                 {
                     "id": f"M{idx}",
                     "tag_vi": tag_vi,
-                    "reason_vi": (f"{reason_vi} (Nới hạn chót sang {day_str} {end_str})" if extends_dl else reason_vi),
+                    "reason_vi": full_reason,
                     "day": day_str,
                     "start_time": start_str,
                     "end_time": end_str,
@@ -974,6 +1106,7 @@ class ScheduleController:
                     "end_slot": e,
                     "avg_energy": cand["avg_energy"],
                     "extends_deadline": extends_dl,
+                    "displaces_unpinned": displaces_unpinned,
                     "needs_horizon_14": e > 672,
                 }
             )
@@ -1065,6 +1198,7 @@ class ScheduleController:
         target_task_id: Optional[str] = None,
         algorithm: str = "EDF",
         current_schedule: Optional[ScheduleOutput] = None,
+        pinned_blocks: Optional[List[ScheduleBlock]] = None,
     ) -> Dict[str, Any]:
         """Feature 002 (F15): Simulate an overload resolution option in memory and return PROPOSED blocks."""
         expanded_tasks = cls.expand_personal_habits(profile, tasks)
@@ -1072,7 +1206,7 @@ class ScheduleController:
             before_out = current_schedule.model_copy(deep=True)
             OverloadTriageEngine.enrich_schedule_overload(before_out, profile, expanded_tasks)
         else:
-            before_out, _ = cls.solve_schedule(profile, expanded_tasks, algorithm=algorithm)
+            before_out, _ = cls.solve_schedule(profile, expanded_tasks, algorithm=algorithm, pinned_blocks=pinned_blocks)
 
         shortage_min = 0
         available_options: List[Dict[str, Any]] = []
@@ -1090,9 +1224,18 @@ class ScheduleController:
             available_options=available_options,
         )
 
+        # Keep highlighted/pinned blocks locked unless their underlying task was removed by triage
+        kept_tids = {t.task_id for t in resolved_tasks}
+        active_pins = [pb for pb in (pinned_blocks or []) if pb.task_id in kept_tids] or None
+
         # Avoid duplicate habit expansion inside solve_schedule when habits were already expanded cleanly
         preview_profile = profile.model_copy(update={"personal_habits": []}, deep=True)
-        after_out, _ = cls.solve_schedule(preview_profile, resolved_tasks, algorithm=algorithm)
+        after_out, _ = cls.solve_schedule(
+            preview_profile,
+            resolved_tasks,
+            algorithm=algorithm,
+            pinned_blocks=active_pins,
+        )
 
         before_map = {
             (b.task_id, b.chunk_index): (b.start_slot, b.end_slot, b.duration_min)

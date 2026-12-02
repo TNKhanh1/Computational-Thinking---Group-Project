@@ -1376,6 +1376,631 @@ def test_chatbot_preserves_highlighted_weekly_calendar_block_positions():
         assert len(wed_pins) == 1 and wed_pins[0]["start_slot"] == pin_slot
 
 
+def test_multitask_batch_warns_past_due_recovers_no_deadline_item_and_never_drops_tight_tasks():
+    from smartschedule.api.chat.brain_executor import execute_brain_plan
+    from smartschedule.api.chat.handlers import _build_past_time_clarification, _finalize_solve_and_package
+    from smartschedule.api.chat.schedule_options import generate_schedule_proposal_options, intercept_chat_turn_for_options
+    from smartschedule.core.models import CommitmentsProfile, FixedEvent, SleepSchedule, Task
+    from smartschedule.nlp.chat_brain import BrainTaskSpec, ChatBrainPlan
+
+    prompt = (
+        "Tuần này cần có thời gian cho những việc sau: "
+        "Soạn bài Hóa 1 tiếng, hạn tối thứ 3 (22h). "
+        "Học bài kiểm tra 15 phút Lịch Sử 45 phút. "
+        "Làm đề cương ôn thi Toán 3 tiếng, hạn tối thứ 4 (23h). "
+        "Làm bài tập Vật Lý 2 tiếng, hạn chiều thứ 5 (17h). "
+        "Viết bài nghị luận Văn 2 tiếng, hạn sáng thứ 6 (6h30). "
+        "Làm đề Tiếng Anh 1 tiếng rưỡi, hạn tối thứ 6 (22h)."
+    )
+    prof = CommitmentsProfile(
+        student_id="DEMO_BATCH",
+        planning_week_start="2026-11-30T00:00:00+07:00",
+        now="2026-12-02T10:59:00+07:00",
+        horizon_days=14,
+        sleep_schedule=SleepSchedule(daily_start_time="23:00", daily_end_time="06:00", is_hard_lock=True),
+        fixed_events=[
+            FixedEvent(event_id="F1", title="Hoc sang", day_of_week=["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"], start_time="07:00", end_time="11:30", category="ACADEMIC_CLASS"),
+            FixedEvent(event_id="F2", title="Hoc chieu", day_of_week=["Wednesday", "Thursday", "Friday"], start_time="13:15", end_time="16:30", category="ACADEMIC_CLASS"),
+            FixedEvent(event_id="F3", title="An toi", day_of_week="ALL", start_time="18:15", end_time="20:30", category="MEAL"),
+        ],
+        focus_preference="BALANCED",
+        estimate_habit="SOMETIMES",
+    )
+    # Simulate an imperfect LLM plan that (a) wrapped Tue -> Next Tuesday and (b) omitted Lịch Sử 45p
+    imperfect_plan = ChatBrainPlan(
+        action="ADD_TASKS",
+        reply_vi="Đã thêm các công việc.",
+        tasks_to_add=[
+            BrainTaskSpec(title="Soạn bài Hóa", duration_min=60, deadline_day="Next Tuesday", deadline_time="22:00"),
+            BrainTaskSpec(title="Làm đề cương ôn thi Toán", duration_min=180, deadline_day="Wednesday", deadline_time="23:00"),
+            BrainTaskSpec(title="Làm bài tập Vật Lý", duration_min=120, deadline_day="Thursday", deadline_time="17:00"),
+            BrainTaskSpec(title="Viết bài nghị luận Văn", duration_min=120, deadline_day="Friday", deadline_time="06:30"),
+            BrainTaskSpec(title="Làm đề Tiếng Anh", duration_min=90, deadline_day="Friday", deadline_time="22:00"),
+        ],
+    )
+
+    payload = {
+        "prompt": prompt,
+        "commitments": prof.model_dump(mode="json"),
+        "tasks": [],
+        "pinned_blocks": [],
+        "propose_options": True,
+        "auto_save": False,
+    }
+    def _run_inner(inner_p):
+        return execute_brain_plan(
+            plan=imperfect_plan,
+            meta={"model": "test-mock", "latency_ms": 1.0},
+            profile=prof,
+            tasks_raw=[],
+            pinned_raw=[],
+            completed_blocks={},
+            algorithm="SCORED_GREEDY",
+            workspace_id="test_batch",
+            auto_save=False,
+            now_day="Wednesday",
+            t0=0.0,
+            last_task_id=None,
+            finalize_fn=lambda **kw: _finalize_solve_and_package(
+                algorithm="SCORED_GREEDY", workspace_id="test_batch", auto_save=False, t0=0.0, **kw
+            ),
+            past_time_checker=_build_past_time_clarification,
+            disruption_handler=None,
+            payload=inner_p,
+        )
+
+    wrapped = intercept_chat_turn_for_options(payload, _run_inner)
+    assert wrapped["status"] == "PROPOSED_OPTIONS"
+    assert "Soạn bài Hóa" in wrapped["reply_vi"] and "quá hạn" in wrapped["reply_vi"]
+
+    opts = wrapped["proposal_bundle"]["options"]
+    assert len(opts) >= 2
+    for opt in opts:
+        assert opt["unplaced_target_ids"] == [], f"Unexpected unplaced targets in {opt['title_vi']}: {opt['unplaced_target_ids']}"
+        titles = {t["title"] for t in opt["tasks"]}
+        assert "Làm đề cương ôn thi Toán" in titles
+        assert "Viết bài nghị luận Văn" in titles
+        hist = next((t for t in opt["tasks"] if "Lịch Sử" in t["title"]), None)
+        assert hist is not None and hist["duration_min"] == 45
+        assert "Soạn bài Hóa" not in titles  # skipped cleanly as past-due with explicit warning
+        lines_txt = "\n".join(opt["changes_vi"])
+        assert "Toán" in lines_txt and "Văn" in lines_txt and "Lịch Sử" in lines_txt
+
+    # Also ensure unplaced warning appears explicitly in changes_vi when a task genuinely cannot fit
+    tight_prof = CommitmentsProfile(
+        student_id="TIGHT_WARN",
+        planning_week_start="2026-11-30T00:00:00+07:00",
+        now="2026-12-02T22:00:00+07:00",
+        horizon_days=7,
+        sleep_schedule=SleepSchedule(daily_start_time="23:00", daily_end_time="06:00", is_hard_lock=True),
+    )
+    t_fit = Task(task_id="T_FIT", title="Đọc tài liệu", duration_min=30, deadline_day="Thursday", deadline_time="23:59")
+    t_imp = Task(task_id="T_IMP", title="Đề cương 3 tiếng", duration_min=180, deadline_day="Wednesday", deadline_time="23:00")
+    partial_opts = generate_schedule_proposal_options(
+        candidate_profile=tight_prof,
+        baseline_tasks_raw=[],
+        candidate_tasks_raw=[t_fit.model_dump(mode="json"), t_imp.model_dump(mode="json")],
+        baseline_pinned_raw=[],
+        candidate_pinned_raw=[],
+        baseline_blocks_raw=[],
+        explicit_target_ids=["T_FIT", "T_IMP"],
+    )
+    assert partial_opts
+    assert "T_IMP" in partial_opts[0]["unplaced_target_ids"]
+    assert any("Chưa xếp được" in line and "Đề cương 3 tiếng" in line for line in partial_opts[0]["changes_vi"])
+
+
+def test_conflict_chip_fast_path_switches_day_for_add_update_and_fixed_event(monkeypatch):
+    """Clicking a DEFINITION_OVERLAP chip on a DIFFERENT weekday must apply on that new weekday."""
+    from smartschedule.api.chat.handlers import process_chat_turn
+    from smartschedule.nlp import chat_brain
+
+    def _no_llm(*args, **kwargs):
+        raise AssertionError("Conflict chip fast-path must complete with 0 LLM calls")
+
+    monkeypatch.setattr(chat_brain, "plan_chat_turn_with_llm", _no_llm)
+
+    prof = {
+        "planning_week_start": "2026-11-30T00:00:00+07:00",
+        "now": "2026-11-30T07:00:00+07:00",
+        "horizon_days": 7,
+        "sleep_schedule": {"daily_start_time": "23:00", "daily_end_time": "06:00", "is_hard_lock": True},
+        "fixed_events": [
+            {
+                "event_id": "CLS_MON",
+                "title": "Lớp sáng thứ 2",
+                "day_of_week": "Monday",
+                "start_time": "09:00",
+                "end_time": "11:00",
+                "category": "ACADEMIC_CLASS",
+            }
+        ],
+    }
+
+    # 1. ADD_TASK pending_draft (Monday) -> chip clicked for Thứ 4 (Wednesday)
+    r_add = process_chat_turn(
+        {
+            "prompt": "Ôn Giải Tích Thứ 4 14:00 - 15:30",
+            "commitments": prof,
+            "tasks": [],
+            "pinned_blocks": [],
+            "pending_draft": {
+                "intent": "LLM_FOLLOWUP",
+                "partial_task": {
+                    "title": "Ôn Giải Tích",
+                    "duration_min": 90,
+                    "deadline_day": "Monday",
+                    "category": "ASSIGNMENT",
+                    "priority": 3,
+                    "cognitive_load": 2,
+                },
+            },
+        }
+    )
+    assert r_add["intent"] == "ADD_TASK", r_add
+    assert len(r_add["updated_tasks"]) == 1
+    added_t = r_add["updated_tasks"][0]
+    assert added_t["deadline_day"] == "Wednesday"
+    assert added_t["duration_min"] == 90
+    assert any(b["task_id"] == added_t["task_id"] and b["day"] == "Wednesday" for b in r_add["schedule"]["blocks"])
+
+    # 2. UPDATE_TASK pending_draft -> chip clicked for Thứ 5 (Thursday)
+    r_upd = process_chat_turn(
+        {
+            "prompt": "Học Toán Thứ 5 14:00 - 15:30",
+            "commitments": prof,
+            "tasks": [
+                {
+                    "task_id": "T_MATH",
+                    "title": "Học Toán",
+                    "duration_min": 90,
+                    "deadline_day": "Monday",
+                    "deadline_time": "23:00",
+                    "category": "ASSIGNMENT",
+                    "priority": 3,
+                    "cognitive_load": 2,
+                }
+            ],
+            "pinned_blocks": [],
+            "pending_draft": {
+                "intent": "LLM_FOLLOWUP",
+                "action": "UPDATE_TASK",
+                "pending_task_update": {
+                    "target_task_id": "T_MATH",
+                    "target_title_hint": "Học Toán",
+                    "new_deadline_day": "Monday",
+                    "new_start_after_day": "Monday",
+                    "new_start_after_time": "09:00",
+                },
+            },
+        }
+    )
+    assert r_upd["intent"] in ("ADJUST_DEADLINE", "UPDATE_TASK"), r_upd
+    upd_t = next(t for t in r_upd["updated_tasks"] if t["task_id"] == "T_MATH")
+    assert upd_t["deadline_day"] == "Thursday"
+    assert "2026-12-03T14:00" in str(upd_t.get("start_after") or "")
+    assert any(b["task_id"] == "T_MATH" and b["day"] == "Thursday" for b in r_upd["schedule"]["blocks"])
+
+    # 3. ADD_FIXED_EVENT pending_draft -> chip clicked for Thứ 6 (Friday)
+    r_fe = process_chat_turn(
+        {
+            "prompt": "Lịch lặp Tiếng Anh hằng tuần Thứ 6 19:00 - 20:30",
+            "commitments": prof,
+            "tasks": [],
+            "pinned_blocks": [],
+            "pending_draft": {
+                "intent": "LLM_FOLLOWUP",
+                "target_kind": "FIXED_EVENT",
+                "partial_fixed_event": {
+                    "title": "Tiếng Anh",
+                    "day_of_week": "Monday",
+                    "category": "ACADEMIC_CLASS",
+                },
+            },
+        }
+    )
+    assert r_fe["intent"] in ("ADD_FIXED_EVENT", "ADD_RECURRING"), r_fe
+    added_fe = next(
+        (ev for ev in (r_fe["updated_commitments"].get("fixed_events") or []) if ev.get("title") == "Tiếng Anh"),
+        None,
+    )
+    assert added_fe is not None
+    assert added_fe["day_of_week"] in ("Friday", ["Friday"])
+    assert added_fe["start_time"] == "19:00" and added_fe["end_time"] == "20:30"
+
+
+def test_conflict_check_rearranges_multiple_unhighlighted_blocks_before_failing():
+    """
+    When an interval overlaps UNHIGHLIGHTED blocks, both validator and workbench drop
+    must first try rearranging multiple unhighlighted blocks before reporting conflict;
+    if the overlapped block is HIGHLIGHTED (PINNED), it must reject with DEFINITION_OVERLAP.
+    """
+    import time
+    from smartschedule.core.models import CommitmentsProfile, SleepSchedule, FixedEvent, Task, ScheduleBlock
+    from smartschedule.api.chat.brain_executor import validate_fixed_interval_against_definition
+    from smartschedule.api.chat.schedule_options import execute_workbench_drop_place
+
+    prof = CommitmentsProfile(
+        student_id="UNHI_MULTI",
+        planning_week_start="2026-11-30T00:00:00+07:00",
+        now="2026-12-02T08:00:00+07:00",
+        horizon_days=7,
+        sleep_schedule=SleepSchedule(daily_start_time="23:00", daily_end_time="06:00", is_hard_lock=True),
+        fixed_events=[
+            # Leave Thursday open 08:00-14:00 (6h) and busy 14:00-23:00, so Thu 08:00-14:00 fits 2h+2h+2h,
+            # forcing B1(08-10) -> moving shifts B2(10-12) or vice versa, and Friday open.
+            FixedEvent(event_id="THU_BUSY", title="Thực hành", day_of_week="Thursday", start_time="14:00", end_time="23:00", category="ACADEMIC_CLASS"),
+        ],
+    )
+    t1 = Task(task_id="T_U1", title="Đọc chương 1", duration_min=120, deadline_day="Friday", deadline_time="23:00")
+    t2 = Task(task_id="T_U2", title="Làm lab 2", duration_min=120, deadline_day="Friday", deadline_time="23:00")
+    t_tray = Task(task_id="T_NEW", title="Họp nhóm", duration_min=120, deadline_day="Thursday", deadline_time="14:00")
+    # Thursday = day 3 -> slots 3*96 = 288. 08:00 = +32 = 320..328 (2h), 10:00 = 328..336 (2h)
+    b1 = ScheduleBlock(
+        block_id="T_U1_P1", task_id="T_U1", title="Đọc chương 1", day="Thursday",
+        start_time="08:00", end_time="10:00", start_slot=320, end_slot=328, duration_min=120, state="ACCEPTED"
+    )
+    b2 = ScheduleBlock(
+        block_id="T_U2_P1", task_id="T_U2", title="Làm lab 2", day="Thursday",
+        start_time="10:00", end_time="12:00", start_slot=328, end_slot=336, duration_min=120, state="ACCEPTED"
+    )
+
+    tasks_raw = [t1.model_dump(mode="json"), t2.model_dump(mode="json")]
+    blocks_raw = [b1.model_dump(mode="json"), b2.model_dump(mode="json")]
+
+    # Case 1: Overlap with UNHIGHLIGHTED B1 when B1+B2 can rearrange cleanly -> allowed (returns None)
+    resp_unhi = validate_fixed_interval_against_definition(
+        title="Họp nhóm",
+        days_to_check=["Thursday"],
+        start_time="08:00",
+        end_time="10:00",
+        duration_min=120,
+        profile=prof,
+        pinned_raw=[],
+        now_day="Wednesday",
+        intent="ADD_TASK",
+        t0=time.perf_counter(),
+        meta=None,
+        blocks_raw=blocks_raw,
+        tasks_raw=tasks_raw,
+    )
+    assert resp_unhi is None, f"Expected movable unhighlighted rearrangement to pass, got {resp_unhi}"
+
+    # Case 2: Overlap with HIGHLIGHTED (PINNED) B1 -> rejected with DEFINITION_OVERLAP
+    resp_pin = validate_fixed_interval_against_definition(
+        title="Họp nhóm",
+        days_to_check=["Thursday"],
+        start_time="08:00",
+        end_time="10:00",
+        duration_min=120,
+        profile=prof,
+        pinned_raw=[b1.model_copy(update={"state": "PINNED"}).model_dump(mode="json")],
+        now_day="Wednesday",
+        intent="ADD_TASK",
+        t0=time.perf_counter(),
+        meta=None,
+        blocks_raw=blocks_raw,
+        tasks_raw=tasks_raw,
+    )
+    assert resp_pin is not None and resp_pin.get("conflict") == "DEFINITION_OVERLAP"
+
+    # Case 3: Workbench drop onto B1 (08:00) while Thursday has 06:00-08:00 + 10:00-14:00 (forcing multi-unhighlighted repack)
+    b_early = ScheduleBlock(
+        block_id="T_U2_P1", task_id="T_U2", title="Làm lab 2", day="Thursday",
+        start_time="10:00", end_time="14:00", start_slot=328, end_slot=344, duration_min=240, state="ACCEPTED"
+    )
+    t2_4h = Task(task_id="T_U2", title="Làm lab 2", duration_min=240, deadline_day="Friday", deadline_time="23:00")
+    drop_res = execute_workbench_drop_place(
+        {
+            "commitments": prof.model_dump(mode="json"),
+            "tasks": [t1.model_dump(mode="json"), t2_4h.model_dump(mode="json"), t_tray.model_dump(mode="json")],
+            "scheduled_blocks": [b1.model_dump(mode="json"), b_early.model_dump(mode="json")],
+            "tray_cells": [
+                {"cell_id": "T_NEW_P1", "task_id": "T_NEW", "title": "Họp nhóm", "duration_min": 120, "category": "DEADLINE"}
+            ],
+            "highlighted_block_ids": [],
+            "source": "TRAY",
+            "item_id": "T_NEW_P1",
+            "target_day": 3,
+            "target_start_slot": 320,
+        }
+    )
+    assert drop_res["ok"] is True, drop_res
+    assert drop_res["tray_cells"] == [], f"Expected multi-unhighlighted repack to keep tray empty: {drop_res['tray_cells']}"
+    placed_ids = {b["task_id"] for b in drop_res["scheduled_blocks"]}
+    assert placed_ids == {"T_NEW", "T_U1", "T_U2"}
+
+
+def test_suggest_block_moves_tier2_unpinned_and_overload_preserves_pins():
+    """
+    When all within-deadline slots are occupied by unhighlighted blocks, suggest_block_moves
+    should suggest Tier-2 moves (rearranging unhighlighted blocks) while respecting PINNED blocks;
+    and preview_overload_resolution must preserve PINNED block slots.
+    """
+    from smartschedule.core.models import CommitmentsProfile, SleepSchedule, FixedEvent, Task, ScheduleBlock
+    from smartschedule.core.controller import ScheduleController
+
+    # Thursday open only 08:00-14:00 (08-10 = T_MOVE, 10-12 = T_U1 unpinned, 12-14 = T_PINNED pinned), Friday open.
+    # T_MOVE deadline is Thursday 14:00, so zero Tier-1 within-deadline slots exist,
+    # whereas moving T_MOVE to 10:00-12:00 (displacing T_U1 to Friday) stays within Thursday 14:00!
+    prof = CommitmentsProfile(
+        student_id="MOVE_T2",
+        planning_week_start="2026-11-30T00:00:00+07:00",
+        now="2026-12-03T06:30:00+07:00",  # Thursday morning
+        horizon_days=7,
+        sleep_schedule=SleepSchedule(daily_start_time="23:00", daily_end_time="06:00", is_hard_lock=True),
+        fixed_events=[
+            FixedEvent(event_id="THU_PM", title="Chiều bận", day_of_week="Thursday", start_time="14:00", end_time="23:00", category="ACADEMIC_CLASS"),
+            FixedEvent(event_id="THU_AM_EARLY", title="Sáng sớm bận", day_of_week="Thursday", start_time="06:00", end_time="08:00", category="ACADEMIC_CLASS"),
+        ],
+    )
+    t_move = Task(task_id="T_MOVE", title="Báo cáo", duration_min=120, deadline_day="Thursday", deadline_time="14:00")
+    t_u1 = Task(task_id="T_U1", title="Đọc sách", duration_min=120, deadline_day="Friday", deadline_time="23:00")
+    t_pin = Task(task_id="T_PIN", title="Họp chốt", duration_min=120, deadline_day="Thursday", deadline_time="14:00")
+
+    b_move = ScheduleBlock(
+        block_id="T_MOVE_P1", task_id="T_MOVE", title="Báo cáo", day="Thursday",
+        start_time="08:00", end_time="10:00", start_slot=320, end_slot=328, duration_min=120,
+        deadline_slot=344, state="ACCEPTED",
+    )
+    b_u1 = ScheduleBlock(
+        block_id="T_U1_P1", task_id="T_U1", title="Đọc sách", day="Thursday",
+        start_time="10:00", end_time="12:00", start_slot=328, end_slot=336, duration_min=120,
+        deadline_slot=476, state="ACCEPTED",
+    )
+    b_pin = ScheduleBlock(
+        block_id="T_PIN_P1", task_id="T_PIN", title="Họp chốt", day="Thursday",
+        start_time="12:00", end_time="14:00", start_slot=336, end_slot=344, duration_min=120,
+        deadline_slot=344, state="PINNED",
+    )
+
+    res = ScheduleController.suggest_block_moves(
+        profile=prof,
+        tasks=[t_move, t_u1, t_pin],
+        current_blocks=[b_move, b_u1, b_pin],
+        block_id="T_MOVE_P1",
+        max_suggestions=3,
+        pinned_blocks=[b_pin],
+    )
+    assert res["ok"] is True
+    sugs = res["suggestions"]
+    assert len(sugs) >= 1
+    assert any(
+        s["day"] == "Thursday"
+        and 320 < s["start_slot"] < 336
+        and s["end_slot"] <= 336
+        and not s["extends_deadline"]
+        and s.get("displaces_unpinned") is True
+        for s in sugs
+    ), f"Expected Tier-2 Thursday within-deadline move displacing unpinned T_U1, got: {sugs}"
+    assert all(s["start_slot"] != 336 for s in sugs), f"Must never overwrite PINNED slot 336: {sugs}"
+
+    # Verify preview_overload_resolution preserves pinned_blocks
+    t_huge = Task(task_id="T_HUGE", title="Đề án lớn", duration_min=600, deadline_day="Thursday", deadline_time="14:00")
+    sched_pre, _ = ScheduleController.solve_schedule(prof, [t_move, t_pin, t_huge], algorithm="SCORED_GREEDY", pinned_blocks=[b_pin])
+    if sched_pre.overload and sched_pre.overload.options:
+        opt = sched_pre.overload.options[0]
+        prev = ScheduleController.preview_overload_resolution(
+            profile=prof,
+            tasks=[t_move, t_pin, t_huge],
+            algorithm="SCORED_GREEDY",
+            option_id=opt["id"],
+            option_code=opt["code"],
+            target_task_id=opt["task"],
+            pinned_blocks=[b_pin],
+        )
+        pin_after = next((b for b in prev["blocks"] if b["task_id"] == "T_PIN"), None)
+        if pin_after is not None:
+            assert pin_after["start_slot"] == 336 and pin_after["end_slot"] == 344
+
+
+def test_weekend_multitask_with_order_and_habit_does_not_hijack_or_wipe_schedule(monkeypatch):
+    """
+    Regression test for multi-task + habit creation containing phrases like
+    '(phải làm đúng thứ tự)', 'cái này phải làm liền một mạch', and 'Với mình muốn duy trì thói quen...':
+      - Must NOT be misclassified by is_schedule_modification_prompt / _NEG_DAY_EXCLUSION_RE ('đúng thứ tự' != 'đừng Thứ Tư')
+      - Must NOT overwrite existing tasks or lose existing fixed_events
+      - Must wire sequential dependency (Làm slide -> Tập thuyết trình), avoid duplicate tasks, and add PersonalHabit cleanly
+    """
+    from smartschedule.api.chat import handlers
+    from smartschedule.api.chat.schedule_edit_handler import _extract_excluded_days, is_schedule_modification_prompt
+    from smartschedule.api.chat.schedule_options import intercept_chat_turn_for_options
+    from smartschedule.nlp.chat_brain import BrainProfileSpec, BrainTaskSpec, ChatBrainPlan
+
+    prompt = (
+        "Cuối tuần mình có thêm 2 việc: Nhóm Tin học phải làm slide 1 tiếng rưỡi rồi xong mới tập thuyết trình 1 tiếng "
+        "(phải làm đúng thứ tự), hạn 21h tối Chủ Nhật. Làm 1 đề thi thử Lý 2 tiếng, cái này phải làm liền một mạch "
+        "không cắt nhỏ nhé, hạn 22h Chủ Nhật. Với mình muốn duy trì thói quen học flashcard từ vựng 30 phút, 5 buổi một tuần."
+    )
+    existing_tasks = [
+        {"task_id": "T_MATH", "title": "Làm đề cương ôn thi Toán", "duration_min": 180, "deadline_day": "Wednesday", "deadline_time": "23:00", "priority": 4, "cognitive_load": 3, "is_splittable": True, "min_chunk_min": 45, "max_chunk_min": 60},
+        {"task_id": "T_PHYS", "title": "Làm bài tập Vật Lý", "duration_min": 120, "deadline_day": "Thursday", "deadline_time": "17:00", "priority": 3, "cognitive_load": 2, "is_splittable": True, "min_chunk_min": 45, "max_chunk_min": 60},
+        {"task_id": "T_LIT", "title": "Viết bài nghị luận Văn", "duration_min": 120, "deadline_day": "Friday", "deadline_time": "06:30", "priority": 3, "cognitive_load": 2, "is_splittable": True, "min_chunk_min": 45, "max_chunk_min": 60},
+        {"task_id": "T_ENG", "title": "Làm đề Tiếng Anh", "duration_min": 90, "deadline_day": "Friday", "deadline_time": "22:00", "priority": 3, "cognitive_load": 2, "is_splittable": True, "min_chunk_min": 30, "max_chunk_min": 45},
+        {"task_id": "T_HIST", "title": "Học bài kiểm tra 15 phút Lịch Sử", "duration_min": 45, "deadline_day": "Friday", "deadline_time": "23:59", "priority": 3, "cognitive_load": 2},
+    ]
+
+    assert _extract_excluded_days(prompt, "Wednesday") == []
+    assert is_schedule_modification_prompt(prompt, has_tasks_or_proposal=True, tasks_raw=existing_tasks, last_task_id="T_MATH") is False
+
+    fake_plan = ChatBrainPlan(
+        action="ADD_TASKS",
+        additional_actions=["UPDATE_PROFILE"],
+        reply_vi="Đã thêm 2 việc cuối tuần và thói quen học flashcard.",
+        tasks_to_add=[
+            BrainTaskSpec(title="Làm slide Tin học", duration_min=90, deadline_day="Sunday", deadline_time="21:00", category="PROJECT", cognitive_load=2, is_splittable=True),
+            BrainTaskSpec(title="Tập thuyết trình", duration_min=60, deadline_day="Sunday", deadline_time="21:00", category="PROJECT", cognitive_load=2, is_splittable=True),
+            BrainTaskSpec(title="Làm đề thi thử Lý", duration_min=120, deadline_day="Sunday", deadline_time="22:00", category="EXAM", cognitive_load=3, is_splittable=False),
+        ],
+        profile_update=BrainProfileSpec(add_habit_name="Học flashcard từ vựng", add_habit_window="ANYTIME", add_habit_freq=5, add_habit_dur=30),
+    )
+    monkeypatch.setattr(handlers, "plan_chat_turn_with_llm", lambda **kwargs: (fake_plan, {"model_used": "fake-deepseek", "provider": "deepseek", "parse_ms": 1.0}))
+
+    prof = {
+        "planning_week_start": "2026-11-30T00:00:00+07:00",
+        "now": "2026-12-02T11:41:00+07:00",
+        "horizon_days": 7,
+        "sleep_schedule": {"daily_start_time": "23:00", "daily_end_time": "06:00", "is_hard_lock": True},
+        "fixed_events": [
+            {"event_id": "CK1", "title": "Học chính khóa", "day_of_week": ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"], "start_time": "07:00", "end_time": "11:30", "category": "ACADEMIC_CLASS"},
+            {"event_id": "CK2", "title": "Học chính khóa", "day_of_week": ["Monday","Wednesday"], "start_time": "13:30", "end_time": "16:30", "category": "ACADEMIC_CLASS"},
+            {"event_id": "FE_TOAN", "title": "Học thêm Toán", "day_of_week": ["Monday","Thursday"], "start_time": "18:00", "end_time": "20:00", "category": "ACADEMIC_CLASS"},
+            {"event_id": "FE_LY", "title": "Học thêm Lý", "day_of_week": ["Tuesday","Friday"], "start_time": "14:00", "end_time": "16:00", "category": "ACADEMIC_CLASS"},
+            {"event_id": "FE_ENG1", "title": "Học thêm Tiếng Anh", "day_of_week": ["Tuesday","Friday"], "start_time": "18:30", "end_time": "20:30", "category": "ACADEMIC_CLASS"},
+            {"event_id": "FE_ENG2", "title": "Học thêm Tiếng Anh", "day_of_week": ["Sunday"], "start_time": "08:00", "end_time": "10:30", "category": "ACADEMIC_CLASS"},
+            {"event_id": "FE_BALL", "title": "Đá bóng với lớp", "day_of_week": ["Saturday"], "start_time": "16:00", "end_time": "17:30", "category": "CLUB_ACTIVITY"},
+        ],
+    }
+    cur_sched = {
+        "blocks": [
+            {"block_id": "B1", "task_id": "T_MATH", "title": "Làm đề cương ôn thi Toán", "day": "Wednesday", "start_time": "12:00", "end_time": "12:45", "start_slot": 240, "end_slot": 243},
+            {"block_id": "B2", "task_id": "T_PHYS", "title": "Làm bài tập Vật Lý", "day": "Wednesday", "start_time": "16:45", "end_time": "17:30", "start_slot": 259, "end_slot": 262},
+        ]
+    }
+    res = intercept_chat_turn_for_options(
+        {
+            "prompt": prompt,
+            "commitments": prof,
+            "tasks": existing_tasks,
+            "pinned_blocks": [],
+            "current_schedule": cur_sched,
+            "last_task_id": "T_MATH",
+            "auto_save": False,
+            "propose_options": True,
+        },
+        run_inner_turn=handlers.process_chat_turn,
+    )
+    assert res["status"] == "PROPOSED_OPTIONS"
+    pb = res["proposal_bundle"]
+    assert len(pb["candidate_commitments"]["fixed_events"]) == 7  # exact 7 fixed events preserved, no bogus 21h habit FixedEvent
+    habits = pb["candidate_commitments"]["personal_habits"]
+    assert any(h["name"] == "Học flashcard từ vựng" and h["frequency_per_week"] == 5 and h["duration_min"] == 30 for h in habits)
+    cand_tasks = pb["candidate_tasks"]
+    assert len(cand_tasks) == 8  # 5 existing + 3 new, zero duplicate recovery specs
+    slide_t = next(t for t in cand_tasks if t["title"] == "Làm slide Tin học")
+    pres_t = next(t for t in cand_tasks if t["title"] == "Tập thuyết trình")
+    exam_t = next(t for t in cand_tasks if t["title"] == "Làm đề thi thử Lý")
+    assert pres_t["depends_on"] == [slide_t["task_id"]]
+    assert exam_t["is_splittable"] is False
+    # Existing tasks untouched
+    math_t = next(t for t in cand_tasks if t["task_id"] == "T_MATH")
+    assert math_t["duration_min"] == 180 and math_t["deadline_day"] == "Wednesday" and not math_t.get("avoid_days")
+    assert pb["options"] and pb["options"][0]["unplaced_target_ids"] == []
+
+
+def test_conflict_resolution_chip_previews_before_saving_even_for_add_recurring():
+    """Clicking a DEFINITION_OVERLAP chip must open preview options instead of saving immediately."""
+    ws_id = "test_conflict_preview_before_commit"
+    client.delete(f"/api/state?workspace_id={ws_id}")
+    comm = {
+        "planning_week_start": "2026-11-30T00:00:00+07:00",
+        "now": "2026-11-30T08:00:00+07:00",
+        "horizon_days": 7,
+        "sleep_schedule": {
+            "daily_start_time": "23:30",
+            "daily_end_time": "06:30",
+            "is_hard_lock": True,
+        },
+        "fixed_events": [
+            {
+                "event_id": "FE_CLASS",
+                "title": "Học chính khóa",
+                "days": ["Monday", "Wednesday"],
+                "start_time": "07:00",
+                "end_time": "11:30",
+                "category": "CLASS",
+            }
+        ],
+        "personal_habits": [],
+    }
+
+    # Case A: Fixed-clock task overlaps FE_CLASS -> conflict chips carry is_conflict_fix=True
+    r_task_conflict = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Học giải tích từ 08:00 đến 10:00 Thứ Hai",
+            "mode_hint": "ADD_TASK",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_id,
+            "propose_options": "SMART",
+            "auto_save": True,
+        },
+    ).json()
+    assert r_task_conflict["status"] == "NEEDS_CLARIFICATION"
+    assert r_task_conflict.get("conflict") == "DEFINITION_OVERLAP"
+    chips_a = r_task_conflict.get("quick_chips") or []
+    assert len(chips_a) >= 1
+    assert all(ch.get("is_conflict_fix") is True for ch in chips_a)
+
+    # Replaying chip with preview_conflict_resolution=True must NOT auto-apply even under SMART mode
+    r_task_preview = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": chips_a[0]["prompt"],
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_id,
+            "propose_options": "SMART",
+            "preview_conflict_resolution": True,
+            "auto_save": True,
+        },
+    ).json()
+    assert r_task_preview["status"] == "PROPOSED_OPTIONS"
+    assert r_task_preview.get("open_preview_modal") is True
+    assert len(r_task_preview["proposal_bundle"]["options"]) >= 1
+    assert client.get(f"/api/state?workspace_id={ws_id}").json()["exists"] is False
+
+    # Case B: Fixed recurring event overlaps FE_CLASS -> chip replay stays PROPOSED_OPTIONS with highlight_fixed_ids
+    r_fe_conflict = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": "Thêm lịch cố định Học thêm Anh từ 08:00 đến 10:00 Thứ Hai",
+            "mode_hint": "ADD_RECURRING",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_id,
+            "propose_options": "SMART",
+            "auto_save": True,
+        },
+    ).json()
+    assert r_fe_conflict["status"] == "NEEDS_CLARIFICATION"
+    assert r_fe_conflict.get("conflict") == "DEFINITION_OVERLAP"
+    chips_b = r_fe_conflict.get("quick_chips") or []
+    assert len(chips_b) >= 1
+    assert all(ch.get("is_conflict_fix") is True for ch in chips_b)
+
+    r_fe_preview = client.post(
+        "/api/chat/turn",
+        json={
+            "prompt": chips_b[0]["prompt"],
+            "mode_hint": "ADD_RECURRING",
+            "commitments": comm,
+            "tasks": [],
+            "pinned_blocks": [],
+            "workspace_id": ws_id,
+            "propose_options": "SMART",
+            "preview_conflict_resolution": True,
+            "auto_save": True,
+        },
+    ).json()
+    assert r_fe_preview["status"] == "PROPOSED_OPTIONS"
+    assert r_fe_preview.get("open_preview_modal") is True
+    assert len(r_fe_preview["updated_commitments"]["fixed_events"]) == 1  # baseline preserved
+    fe_opts = r_fe_preview["proposal_bundle"]["options"]
+    assert len(fe_opts) >= 1
+    assert len(fe_opts[0].get("highlight_fixed_ids") or []) >= 1
+    assert len(r_fe_preview["proposal_bundle"]["candidate_commitments"]["fixed_events"]) == 2
+    assert client.get(f"/api/state?workspace_id={ws_id}").json()["exists"] is False
+
+
+
+
+
+
 
 
 

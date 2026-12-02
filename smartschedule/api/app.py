@@ -712,12 +712,15 @@ def api_suggest_block_moves(payload: Dict[str, Any] = Body(...)):
 
         block_id = str(payload.get("block_id") or "")
         max_suggestions = max(1, min(6, int(payload.get("max_suggestions") or 3)))
+        raw_pins = payload.get("pinned_blocks") or []
+        pinned_blocks = [ScheduleBlock.model_validate(b) for b in raw_pins] if raw_pins else None
         return ScheduleController.suggest_block_moves(
             profile=profile,
             tasks=tasks,
             current_blocks=current_blocks,
             block_id=block_id,
             max_suggestions=max_suggestions,
+            pinned_blocks=pinned_blocks,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1242,7 +1245,7 @@ def api_overload_preview(payload: Dict[str, Any] = Body(...)):
 
         raw_tasks = payload.get("tasks")
         if isinstance(raw_tasks, list) and len(raw_tasks) > 0:
-            profile, tasks, algorithm, _ = _extract_profile_and_tasks(payload)
+            profile, tasks, algorithm, pinned_blocks = _extract_profile_and_tasks(payload)
             current_schedule: Optional[ScheduleOutput] = None
             raw_sched = payload.get("schedule")
             if isinstance(raw_sched, dict) and "summary" in raw_sched and "solver_used" in raw_sched:
@@ -1259,6 +1262,7 @@ def api_overload_preview(payload: Dict[str, Any] = Body(...)):
                 target_task_id=str(target_task_id) if target_task_id else None,
                 algorithm=algorithm,
                 current_schedule=current_schedule,
+                pinned_blocks=pinned_blocks,
             )
             return {
                 "status": "OK",

@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from smartschedule.api.chat.lifecycle_intents import (
@@ -42,12 +43,13 @@ from smartschedule.core.models import (
     CommitmentsProfile,
     FixedEvent,
     PersonalHabit,
+    ScheduleBlock,
     SleepSchedule,
     Task,
 )
 from smartschedule.core.solvers.base_solver import BaseScheduler
 from smartschedule.core.storage import load_workspace_state
-from smartschedule.core.task_tracer import enrich_task_trace_metadata, resolve_target_task_from_prompt
+from smartschedule.core.task_tracer import canonicalize_keywords, enrich_task_trace_metadata, resolve_target_task_from_prompt
 from smartschedule.core.utils import (
     SLOTS_PER_DAY,
     parse_day_to_index,
@@ -55,7 +57,7 @@ from smartschedule.core.utils import (
     parse_time_to_slot_offset,
     round_up_to_15,
 )
-from smartschedule.nlp.chat_brain import ChatBrainPlan
+from smartschedule.nlp.chat_brain import BrainTaskSpec, ChatBrainPlan
 from smartschedule.nlp.clause_condenser import (
     _WEEKDAY_VI_MAP,
     _clean_conversational_title,
@@ -201,7 +203,7 @@ def _slot_offset_to_hhmm(slot_off: int) -> str:
     return f"{mins // 60:02d}:{mins % 60:02d}"
 
 
-def _normalize_day_label(raw: Optional[str], now_day: str) -> str:
+def _normalize_day_label(raw: Optional[str], now_day: str, *, allow_wrap_past: bool = True) -> str:
     txt = str(raw or "").strip()
     if not txt:
         return now_day
@@ -212,9 +214,198 @@ def _normalize_day_label(raw: Optional[str], now_day: str) -> str:
         return now_day
     label = f"Next {matched}" if is_next else matched
     now_idx = WEEKDAYS.index(now_day) if now_day in WEEKDAYS else 0
-    if label in WEEKDAYS and WEEKDAYS.index(label) < now_idx:
+    if allow_wrap_past and label in WEEKDAYS and WEEKDAYS.index(label) < now_idx:
         label = f"Next {label}"
     return label
+
+
+def _fold_1to1(text: str) -> str:
+    """Fold Vietnamese accents character-by-character so regex match indices match `text`."""
+    return "".join((_strip_accents(ch)[:1] or " ").lower() for ch in text)
+
+
+_BATCH_LEAD_IN_RE = re.compile(
+    r"^(?:(?:trong\s+)?tuan\s+nay\s+can\s+(?:co\s+thoi\s+gian\s+)?(?:cho|de)?\s*(?:nhung|cac)?\s*(?:viec|cong\s+viec)\s*(?:sau)?|"
+    r"can\s+(?:co\s+thoi\s+gian\s+)?(?:cho|lam)?\s*(?:nhung|cac)?\s*(?:viec|cong\s+viec)\s*(?:sau)?|"
+    r"danh\s+sach(?:\s+cong\s+viec|\s+viec)?)\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def _split_raw_batch_clauses(raw_prompt: str) -> List[str]:
+    if not raw_prompt:
+        return []
+    parts = re.split(r"(?<!\d)\.(?!\d)|;|\r?\n", raw_prompt)
+    out: List[str] = []
+    for p in parts:
+        c = p.strip()
+        if not c:
+            continue
+        folded = _fold_1to1(c)
+        m_lead = _BATCH_LEAD_IN_RE.match(folded)
+        if m_lead:
+            c = c[m_lead.end() :].strip()
+        c = re.sub(r"^(?:[-•*]|\d+[.)])\s*", "", c).strip()
+        if c:
+            out.append(c)
+    return out
+
+
+_BATCH_CONTENT_STOP = frozenset(
+    {
+        "lam", "bai", "tap", "hoc", "soan", "viet", "on", "thi", "kiem", "tra", "mon",
+        "han", "den", "toi", "truoc", "tu", "luc", "vao", "thu", "ngay", "tuan", "nay",
+        "tieng", "gio", "phut", "ruoi", "sang", "chieu", "dem", "khuya", "cho", "va",
+    }
+)
+
+
+def _subject_tokens(text: str) -> set[str]:
+    toks = [t for t in re.findall(r"[a-z0-9]+", _strip_accents(text or "").lower()) if len(t) >= 2]
+    core = {t for t in toks if t not in _BATCH_CONTENT_STOP}
+    return core or set(toks)
+
+
+def _find_matching_batch_clause(clauses: List[str], title: str) -> Optional[str]:
+    if not clauses or not title:
+        return None
+    t_core = _subject_tokens(title)
+    best_clause: Optional[str] = None
+    best_score = 0.0
+    for c in clauses:
+        if _names_match_loosely(c, title):
+            return c
+        c_core = _subject_tokens(c)
+        if not t_core or not c_core:
+            continue
+        inter = len(t_core & c_core)
+        score = inter / float(max(1, min(len(t_core), len(c_core))))
+        if inter >= 1 and score > best_score and score >= 0.5:
+            best_score = score
+            best_clause = c
+    return best_clause
+
+
+def _extract_clause_duration_and_title(clause: str) -> Tuple[Optional[int], str]:
+    folded = _fold_1to1(clause)
+    m_dl = re.search(r"(?:,\s*)?\b(?:han|deadline|truoc|before|by|nop)\b", folded)
+    body = clause[: m_dl.start()].strip() if m_dl else clause.strip()
+    body_fold = _fold_1to1(body)
+    # Mask exam labels such as "kiem tra 15 phut" when scanning for task duration
+    scan = re.sub(
+        r"\b(?:kiem\s*tra|kt|bai\s*test|test)\s+\d{1,2}\s*(?:phut|p)\b",
+        lambda m: " " * len(m.group(0)),
+        body_fold,
+    )
+    dur_pat = re.compile(
+        r"\b(?:(\d+)\s*(?:tieng|gio|h)\s*ruoi|"
+        r"(\d+)\s*(?:tieng|gio|h)\s*(\d{1,2})\s*(?:phut|p)?|"
+        r"(\d+(?:[.,]\d+)?)\s*(tieng|gio|phut|h\b|p\b))",
+        re.IGNORECASE,
+    )
+    matches = list(dur_pat.finditer(scan))
+    if not matches:
+        return None, ""
+    m = matches[-1]
+    dur_min: Optional[int] = None
+    if m.group(1) is not None:
+        dur_min = int(m.group(1)) * 60 + 30
+    elif m.group(2) is not None:
+        dur_min = int(m.group(2)) * 60 + int(m.group(3) or 0)
+    elif m.group(4) is not None and m.group(5) is not None:
+        val = float(m.group(4).replace(",", "."))
+        unit = m.group(5).lower()
+        dur_min = int(round(val * 60.0)) if unit.startswith(("t", "g", "h")) else int(round(val))
+    if dur_min is None or dur_min < 15:
+        return None, ""
+    raw_title = (body[: m.start()] + " " + body[m.end() :]).strip()
+    raw_title = re.sub(r"\b(?:trong|khoang|mat|tam|keo\s*dai)\s*$", "", raw_title, flags=re.IGNORECASE).strip(" ,:-")
+    clean_t = _clean_conversational_title(raw_title) or raw_title
+    return max(15, round_up_to_15(dur_min)), clean_t.strip()
+
+
+def _extract_clause_deadline_fields(clause: str, now_day: str) -> Tuple[Optional[str], Optional[str]]:
+    folded = _fold_1to1(clause)
+    m_dl = re.search(r"\b(?:han|deadline|truoc|before|by|nop)\b(.*)$", folded)
+    if not m_dl:
+        return None, None
+    tail = m_dl.group(1)
+    dl_day = _resolve_day_token(tail, now_day)
+    tod_hint = ""
+    if re.search(r"\bsang\b", tail):
+        tod_hint = "sang"
+    elif re.search(r"\bchieu\b", tail):
+        tod_hint = "chieu"
+    elif re.search(r"\btoi\b|\bkhuya\b", tail):
+        tod_hint = "toi"
+    elif re.search(r"\btrua\b", tail):
+        tod_hint = "trua"
+    dl_time: Optional[str] = None
+    m_clk = re.search(
+        r"(\d{1,2})\s*(?::|h|gio)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?",
+        tail,
+    )
+    if m_clk:
+        dl_time = _parse_clock_token(m_clk.group(1), m_clk.group(2), m_clk.group(3), m_clk.group(4) or tod_hint)
+    elif tod_hint == "sang":
+        dl_time = "11:30"
+    elif tod_hint == "chieu":
+        dl_time = "17:30"
+    elif tod_hint == "toi":
+        dl_time = "22:00"
+    return dl_day, dl_time or "23:59"
+
+
+def _extract_missing_batch_specs(
+    raw_prompt: str,
+    existing_specs: Sequence[BrainTaskSpec],
+    now_day: str,
+    this_week_framed: bool,
+    extra_known_titles: Sequence[str] = (),
+) -> List[BrainTaskSpec]:
+    clauses = _split_raw_batch_clauses(raw_prompt)
+    if len(clauses) < 2:
+        return []
+    recovered: List[BrainTaskSpec] = []
+    known_titles = [str(getattr(s, "title", "") or "") for s in existing_specs] + [
+        str(t or "") for t in (extra_known_titles or ()) if t
+    ]
+    for cl in clauses:
+        cl_norm = _strip_accents(cl).lower()
+        if extra_known_titles and re.search(
+            r"\b(?:thoi\s*quen|duy\s+tri|\d+\s*buoi\s*(?:/|moi|mot|1)?\s*tuan)\b",
+            cl_norm,
+        ):
+            continue
+        dur_min, cand_title = _extract_clause_duration_and_title(cl)
+        if dur_min is None or len(cand_title) < 3:
+            continue
+        if any(
+            _names_match_loosely(cand_title, kt)
+            or _names_match_loosely(cl, kt)
+            or _find_matching_batch_clause([cl], kt) is not None
+            or (
+                len(_subject_tokens(cand_title) & _subject_tokens(kt))
+                >= max(1, min(len(_subject_tokens(cand_title)), len(_subject_tokens(kt))))
+            )
+            for kt in known_titles
+            if kt
+        ):
+            continue
+        dl_day, dl_time = _extract_clause_deadline_fields(cl, now_day)
+        if dl_day is None and this_week_framed:
+            dl_day = "Sunday"
+            dl_time = dl_time or "23:59"
+        recovered.append(
+            BrainTaskSpec(
+                title=cand_title,
+                duration_min=dur_min,
+                deadline_day=dl_day,
+                deadline_time=dl_time or "23:59",
+            )
+        )
+        known_titles.append(cand_title)
+    return recovered
 
 
 def _chips_to_dicts(plan: ChatBrainPlan) -> List[Dict[str, str]]:
@@ -484,6 +675,23 @@ def sanitize_ai_quick_chips(
             min_dur_min,
             max_chips=max(1, 2 - len(kept)),
         )
+        # Tier 2 fallback: if truly empty slots are scarce, allow slots touching movable unhighlighted blocks
+        if len(kept) + len(replacements) < 2 and blocks_raw:
+            gm_pins, _, _ = _build_grid_with_pins(
+                profile,
+                pinned_raw,
+                horizon_days=horizon_days,
+                blocks_raw=None,
+            )
+            seen_tier1 = {c["prompt"] for c in replacements}
+            tier2 = find_free_slot_chips(
+                gm_pins,
+                now_slot,
+                [now_idx, (now_idx + 1) % 7],
+                min_dur_min,
+                max_chips=max(1, 2 - len(kept) - len(replacements)),
+            )
+            replacements.extend(c for c in tier2 if c["prompt"] not in seen_tier1)
         seen_prompts = {c["prompt"] for c in kept}
         for rep in replacements:
             if rep["prompt"] not in seen_prompts:
@@ -593,6 +801,11 @@ def guard_advisory_reply_times(
     rng_txt, reason, day_lbl, d_idx, dur_min = dropped[0]
     now_idx = parse_day_to_index(now_day) if now_day in WEEKDAYS else 0
     chips = find_free_slot_chips(gm, now_slot, [d_idx, now_idx], dur_min, max_chips=2)
+    if len(chips) < 2 and blocks_raw:
+        gm_pins, _, _ = _build_grid_with_pins(profile, pinned_raw, horizon_days=horizon_days, blocks_raw=None)
+        seen_c = {c["prompt"] for c in chips}
+        tier2_c = find_free_slot_chips(gm_pins, now_slot, [d_idx, now_idx], dur_min, max_chips=2 - len(chips))
+        chips.extend(c for c in tier2_c if c["prompt"] not in seen_c)
     day_vi = _WEEKDAY_VI_MAP.get(day_lbl, day_lbl)
     note = f"⚠️ Mình bỏ gợi ý **{rng_txt} ({day_vi})** vì trùng **{reason}** (không xếp đè giờ ngủ, bữa ăn, lịch cố định hay việc đã xếp)."
     if chips:
@@ -617,10 +830,14 @@ def validate_fixed_interval_against_definition(
     exclude_task_id: Optional[str] = None,
     pending_draft: Optional[Dict[str, Any]] = None,
     prompt_prefix: str = "",
+    blocks_raw: Optional[List[Dict[str, Any]]] = None,
+    tasks_raw: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     DEF-2: Strictly prevent explicit fixed intervals or fixed recurring events from overlapping
     SLEEP (`H2`), MEAL/ACADEMIC_CLASS/OCCUPIED (`H1`), or PINNED blocks (`H3`).
+    When overlapping only UNHIGHLIGHTED blocks, verify whether rearranging unhighlighted blocks
+    keeps them feasible before ever reporting a conflict.
     """
     eff_days = 14 if (any(d.startswith("Next ") for d in days_to_check) or int(getattr(profile, "horizon_days", 7) or 7) >= 14) else 7
     gm, reason_by_slot, now_slot = _build_grid_with_pins(
@@ -640,6 +857,7 @@ def validate_fixed_interval_against_definition(
     conflict_day_idx: Optional[int] = None
     conflict_day_label: Optional[str] = None
     conflict_reason: Optional[str] = None
+    req_slot_ranges: List[Tuple[str, int, List[range]]] = []
 
     for day_lbl in days_to_check:
         try:
@@ -657,6 +875,7 @@ def validate_fixed_interval_against_definition(
             slot_ranges = [range(base + s_off, base + SLOTS_PER_DAY)]
             if next_base < gm.total_slots:
                 slot_ranges.append(range(next_base, min(gm.total_slots, next_base + e_off)))
+        req_slot_ranges.append((day_lbl, d_idx, slot_ranges))
         for s_rng in slot_ranges:
             for abs_s in s_rng:
                 if gm.grid[abs_s] != gm.STATE_FREE:
@@ -669,6 +888,90 @@ def validate_fixed_interval_against_definition(
         if conflict_reason:
             break
 
+    # Tier 2 check: if free of Sleep/Fixed/PINNED, check if overlapping unhighlighted blocks can relocate
+    if not conflict_reason and blocks_raw and tasks_raw and e_off > s_off:
+        pinned_bids = {str(pb.get("block_id") or "") for pb in (pinned_raw or []) if isinstance(pb, dict) and pb.get("block_id")}
+        pinned_tids = {str(pb.get("task_id") or "") for pb in (pinned_raw or []) if isinstance(pb, dict) and pb.get("task_id")}
+        overlapped_unhi_tids: set[str] = set()
+        placed_unhi_tids: set[str] = set()
+        overlapped_titles: Dict[str, str] = {}
+        overlapped_day_meta: Optional[Tuple[int, str]] = None
+        for blk in blocks_raw:
+            if not isinstance(blk, dict):
+                continue
+            bid = str(blk.get("block_id") or "")
+            tid = str(blk.get("task_id") or "")
+            if not tid or (exclude_task_id and tid == str(exclude_task_id)):
+                continue
+            if bid in pinned_bids or tid in pinned_tids or str(blk.get("state") or "").upper() == "PINNED":
+                continue
+            placed_unhi_tids.add(tid)
+            overlapped_titles.setdefault(tid, str(blk.get("title") or tid))
+            b_s = blk.get("start_slot")
+            b_e = blk.get("end_slot")
+            if b_s is None or b_e is None:
+                continue
+            b_s_int, b_e_int = int(b_s), int(b_e)
+            for day_lbl, d_idx, slot_ranges in req_slot_ranges:
+                for s_rng in slot_ranges:
+                    if b_e_int > s_rng.start and b_s_int < s_rng.stop:
+                        overlapped_unhi_tids.add(tid)
+                        overlapped_titles[tid] = str(blk.get("title") or tid)
+                        if overlapped_day_meta is None:
+                            overlapped_day_meta = (d_idx, day_lbl)
+
+        if overlapped_unhi_tids:
+            try:
+                from smartschedule.core.controller import ScheduleController
+
+                test_prof = profile.model_copy(deep=True)
+                for idx_d, d_lbl in enumerate(days_to_check):
+                    test_prof.fixed_events.append(
+                        FixedEvent(
+                            event_id=f"_DEF2_PROBE_{idx_d}",
+                            title=title,
+                            day_of_week=d_lbl,
+                            start_time=start_time,
+                            end_time=end_time,
+                            category="DISRUPTION",
+                        )
+                    )
+                task_models: List[Task] = []
+                for tr in tasks_raw:
+                    if not isinstance(tr, dict):
+                        continue
+                    if exclude_task_id and str(tr.get("task_id") or "") == str(exclude_task_id):
+                        continue
+                    task_models.append(Task.model_validate(tr))
+                pin_models: List[ScheduleBlock] = []
+                for pb in pinned_raw or []:
+                    if not isinstance(pb, dict):
+                        continue
+                    if exclude_task_id and str(pb.get("task_id") or "") == str(exclude_task_id):
+                        continue
+                    pin_models.append(ScheduleBlock.model_validate(pb))
+                test_out, _, _ = ScheduleController.solve_adaptive(
+                    profile=test_prof,
+                    tasks=task_models,
+                    algorithm="SCORED_GREEDY",
+                    pinned_blocks=pin_models,
+                )
+                unplaced_after = {
+                    str(u.get("task_id") or "")
+                    for u in (test_out.unplaced_tasks or [])
+                    if isinstance(u, dict) and u.get("task_id")
+                }
+                stuck_overlapped = sorted((overlapped_unhi_tids | placed_unhi_tids) & unplaced_after)
+                if stuck_overlapped:
+                    stuck_names = ", ".join(overlapped_titles.get(tid, tid) for tid in stuck_overlapped[:2])
+                    if overlapped_day_meta:
+                        conflict_day_idx, conflict_day_label = overlapped_day_meta
+                    conflict_reason = (
+                        f"các ô chưa khóa ({stuck_names}) và đã thử dời những ô chưa khóa khác nhưng không còn giờ trống hợp lệ trước hạn"
+                    )
+            except Exception:
+                pass
+
     if not conflict_reason:
         return None
 
@@ -676,14 +979,36 @@ def validate_fixed_interval_against_definition(
     pref_days = [conflict_day_idx] if conflict_day_idx is not None else [now_idx]
     if (now_idx + 1) < eff_days and (now_idx + 1) not in pref_days:
         pref_days.append(now_idx + 1)
+
+    gm_empty, _, _ = _build_grid_with_pins(
+        profile,
+        pinned_raw,
+        horizon_days=eff_days,
+        exclude_task_id=exclude_task_id,
+        blocks_raw=blocks_raw,
+    )
     safe_chips = find_free_slot_chips(
-        gm,
+        gm_empty,
         now_slot,
         pref_days,
         duration_min,
         prompt_prefix=prompt_prefix,
         max_chips=3,
     )
+    if len(safe_chips) < 3 and blocks_raw:
+        seen_c = {c["prompt"] for c in safe_chips}
+        tier2_chips = find_free_slot_chips(
+            gm,
+            now_slot,
+            pref_days,
+            duration_min,
+            prompt_prefix=prompt_prefix,
+            max_chips=3 - len(safe_chips),
+        )
+        safe_chips.extend(c for c in tier2_chips if c["prompt"] not in seen_c)
+    for ch in safe_chips:
+        if isinstance(ch, dict):
+            ch["is_conflict_fix"] = True
     day_vi = _WEEKDAY_VI_MAP.get(conflict_day_label or now_day, conflict_day_label or now_day)
     reply_vi = (
         f"Không thể xếp **{title}** vào **{start_time}–{end_time} ({day_vi})** vì trùng với **{conflict_reason}**. "
@@ -1787,6 +2112,7 @@ def _execute_brain_plan_inner(
             tid = str(updated.get("task_id"))
             if has_win and raw_ns and raw_ne:
                 dur_win = max(15, round_up_to_15(_hhmm_to_min(raw_ne) - _hhmm_to_min(raw_ns)))
+                cur_blks_u = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                 overlap_resp = validate_fixed_interval_against_definition(
                     title=str(upd.new_title or updated.get("title") or "công việc"),
                     days_to_check=[cand_day],
@@ -1800,6 +2126,8 @@ def _execute_brain_plan_inner(
                     t0=t0,
                     meta=meta,
                     exclude_task_id=tid,
+                    blocks_raw=cur_blks_u,
+                    tasks_raw=work_tasks,
                     pending_draft={
                         "intent": "LLM_FOLLOWUP",
                         "action": "UPDATE_TASK",
@@ -1837,6 +2165,7 @@ def _execute_brain_plan_inner(
                             new_end_min = min(23 * 60 + 59, sa_min + new_dur)
                             new_end_hhmm = f"{new_end_min // 60:02d}:{new_end_min % 60:02d}"
                             if updated.get("buffer_mode") == "NONE":
+                                cur_blks_ext = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                                 ext_overlap = validate_fixed_interval_against_definition(
                                     title=str(updated.get("title") or "công việc"),
                                     days_to_check=[cand_day],
@@ -1850,6 +2179,8 @@ def _execute_brain_plan_inner(
                                     t0=t0,
                                     meta=meta,
                                     exclude_task_id=tid,
+                                    blocks_raw=cur_blks_ext,
+                                    tasks_raw=work_tasks,
                                     pending_draft={
                                         "intent": "LLM_FOLLOWUP",
                                         "action": "UPDATE_TASK",
@@ -2115,6 +2446,7 @@ def _execute_brain_plan_inner(
             temp_comm["fixed_events"] = [e.model_dump(mode="json") for e in existing_events if e.event_id != target_ev.event_id]
             temp_profile = CommitmentsProfile.model_validate(temp_comm)
             dur_ev_upd = max(15, round_up_to_15(_hhmm_to_min(new_end) - _hhmm_to_min(new_start)))
+            cur_blks_fe_u = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
             overlap_upd = validate_fixed_interval_against_definition(
                 title=new_title,
                 days_to_check=days_to_check,
@@ -2127,6 +2459,8 @@ def _execute_brain_plan_inner(
                 intent="ADD_RECURRING",
                 t0=t0,
                 meta=meta,
+                blocks_raw=cur_blks_fe_u,
+                tasks_raw=work_tasks,
                 prompt_prefix=f"Lịch lặp {new_title} hằng tuần ",
             )
             if overlap_upd is not None:
@@ -2239,6 +2573,7 @@ def _execute_brain_plan_inner(
 
                 span_ev = (_hhmm_to_min(e_t) - _hhmm_to_min(s_t)) % 1440
                 dur_ev = max(15, round_up_to_15(span_ev or 60))
+                cur_blocks_raw = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                 overlap_resp = validate_fixed_interval_against_definition(
                     title=ev.title.strip(),
                     days_to_check=days_to_check,
@@ -2251,7 +2586,18 @@ def _execute_brain_plan_inner(
                     intent="ADD_RECURRING",
                     t0=t0,
                     meta=meta,
+                    pending_draft={
+                        "intent": "LLM_FOLLOWUP",
+                        "target_kind": "FIXED_EVENT",
+                        "partial_fixed_event": {
+                            "title": ev.title.strip(),
+                            "day_of_week": day_val,
+                            "category": cat,
+                        },
+                    },
                     prompt_prefix=f"Lịch lặp {ev.title.strip()} hằng tuần ",
+                    blocks_raw=cur_blocks_raw,
+                    tasks_raw=work_tasks,
                 )
                 if overlap_resp is not None:
                     return _rollback(overlap_resp)
@@ -2272,7 +2618,7 @@ def _execute_brain_plan_inner(
                     )
 
                 new_event = FixedEvent(
-                    event_id=f"FE_CHAT_{(int(time.time() * 1000) + idx_ev) % 100000}",
+                    event_id=f"FE_CHAT_{uuid.uuid4().hex[:6].upper()}_{idx_ev}",
                     title=ev.title.strip(),
                     day_of_week=day_val,
                     start_time=s_t,
@@ -2360,6 +2706,34 @@ def _execute_brain_plan_inner(
                 )
                 return edit_res
 
+            has_next_week_kw = bool(re.search(r"\btuan\s+(?:sau|toi)\b|\bsang\s+tuan\b|\bnext\s+week\b", norm_add_prompt))
+            this_week_framed = bool(
+                raw_prompt
+                and re.search(r"\btuan\s+nay\b|\bthis\s+week\b", norm_add_prompt)
+                and not has_next_week_kw
+            )
+            raw_batch_clauses = _split_raw_batch_clauses(raw_prompt or "")
+            if raw_prompt and len(raw_batch_clauses) >= 2 and not pending_draft and not raw_payload_atts:
+                extra_known: List[str] = []
+                if getattr(plan, "profile_update", None) and getattr(plan.profile_update, "add_habit_name", None):
+                    extra_known.append(str(plan.profile_update.add_habit_name))
+                if getattr(plan, "fixed_event_to_add", None) and getattr(plan.fixed_event_to_add, "title", None):
+                    extra_known.append(str(plan.fixed_event_to_add.title))
+                for fe_ex in getattr(plan, "fixed_events_to_add", None) or []:
+                    if getattr(fe_ex, "title", None):
+                        extra_known.append(str(fe_ex.title))
+                recovered_specs = _extract_missing_batch_specs(
+                    raw_prompt,
+                    specs,
+                    now_day=now_day,
+                    this_week_framed=this_week_framed,
+                    extra_known_titles=extra_known,
+                )
+                if recovered_specs:
+                    specs = specs + recovered_specs
+            skipped_past_tasks: List[Dict[str, str]] = []
+            first_past_resp: Optional[Dict[str, Any]] = None
+
             base_ts = int(time.time() * 1000) % 100000
             start_work_idx = len(work_tasks)
             newly_added_tasks: List[Dict[str, Any]] = []
@@ -2444,7 +2818,29 @@ def _execute_brain_plan_inner(
                             default_replies.append(f"Đã cập nhật **{t_upd.get('title')}**: tránh {days_vi}.")
                         continue
 
-                target_day = _normalize_day_label(spec.deadline_day, now_day)
+                item_clause = _find_matching_batch_clause(raw_batch_clauses, title) or ""
+                clause_has_next = bool(
+                    item_clause
+                    and re.search(
+                        r"\b(?:tuan\s*(?:sau|toi)|sang\s*tuan|next)\b",
+                        _strip_accents(item_clause).lower(),
+                    )
+                )
+                raw_dl_day = spec.deadline_day
+                raw_dl_time_override: Optional[str] = None
+                if this_week_framed and not clause_has_next:
+                    if isinstance(raw_dl_day, str) and raw_dl_day.lower().startswith("next "):
+                        raw_dl_day = raw_dl_day[5:].strip()
+                    if item_clause:
+                        cl_dl_day, cl_dl_time = _extract_clause_deadline_fields(item_clause, now_day)
+                        if cl_dl_day:
+                            raw_dl_day = cl_dl_day
+                            if cl_dl_time and cl_dl_time != "23:59":
+                                raw_dl_time_override = cl_dl_time
+                allow_wrap_past_dl = not (this_week_framed and not clause_has_next)
+                if raw_dl_day is None and this_week_framed and len(specs) >= 2:
+                    raw_dl_day = "Sunday"
+                target_day = _normalize_day_label(raw_dl_day, now_day, allow_wrap_past=allow_wrap_past_dl)
                 sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None
                 max_days_span_val: Optional[int] = getattr(spec, "max_days_span", None)
                 target_chunks_val: Optional[int] = getattr(spec, "target_chunk_count", None)
@@ -2496,7 +2892,11 @@ def _execute_brain_plan_inner(
                         if sh_c * 60 + sm_c < e_min_c <= 23 * 60 + 59:
                             e_time = f"{e_min_c // 60:02d}:{e_min_c % 60:02d}"
                 has_explicit_window = bool(s_time and e_time and _hhmm_to_min(e_time) > _hhmm_to_min(s_time))
-                dl_time = e_time if has_explicit_window else (_normalize_hhmm(spec.deadline_time, "23:59") or "23:59")
+                dl_time = (
+                    e_time
+                    if has_explicit_window
+                    else (raw_dl_time_override or _normalize_hhmm(spec.deadline_time, "23:59") or "23:59")
+                )
 
                 past_resp = past_time_checker(
                     intent="ADD_TASK",
@@ -2519,6 +2919,14 @@ def _execute_brain_plan_inner(
                     t0=t0,
                 )
                 if past_resp is not None:
+                    if len(specs) >= 2:
+                        if first_past_resp is None:
+                            first_past_resp = past_resp
+                        day_vi_p = _WEEKDAY_VI_MAP.get(str(target_day), str(target_day))
+                        skipped_past_tasks.append(
+                            {"title": title, "deadline_label": f"{dl_time} {day_vi_p}"}
+                        )
+                        continue
                     return _rollback(past_resp)
 
                 cat = str(spec.category or "ASSIGNMENT").upper()
@@ -2545,6 +2953,7 @@ def _execute_brain_plan_inner(
                     # Overnight window (e.g. "23h đến 1h sáng"): previously dropped silently and the task was
                     # re-placed elsewhere. Check it against sleep/fixed events (H2/H1) and explain instead.
                     over_dur = max(15, round_up_to_15(24 * 60 - _hhmm_to_min(s_time) + _hhmm_to_min(e_time)))
+                    cur_blocks_raw = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                     over_resp = validate_fixed_interval_against_definition(
                         title=title,
                         days_to_check=[target_day],
@@ -2569,12 +2978,15 @@ def _execute_brain_plan_inner(
                             },
                         },
                         prompt_prefix=f"{title} ",
+                        blocks_raw=cur_blocks_raw,
+                        tasks_raw=work_tasks,
                     )
                     if over_resp is not None:
                         return _rollback(over_resp)
 
                 if has_explicit_window and s_time and e_time:
                     dur_min = max(15, round_up_to_15(_hhmm_to_min(e_time) - _hhmm_to_min(s_time)))
+                    cur_blocks_raw = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                     overlap_resp = validate_fixed_interval_against_definition(
                         title=title,
                         days_to_check=[target_day],
@@ -2599,6 +3011,8 @@ def _execute_brain_plan_inner(
                             },
                         },
                         prompt_prefix=f"{title} ",
+                        blocks_raw=cur_blocks_raw,
+                        tasks_raw=work_tasks,
                     )
                     if overlap_resp is not None:
                         return _rollback(overlap_resp)
@@ -2748,8 +3162,37 @@ def _execute_brain_plan_inner(
                         tr_dep = resolve_target_task_from_prompt(dep_raw, work_tasks, last_task_id=last_task_id)
                         if tr_dep.get("matched") and float(tr_dep.get("confidence") or 0.0) >= 0.50:
                             deps = [str(tr_dep["task_id"])]
-                    if deps:
-                        has_any_dag = True
+                elif newly_added_tasks and raw_prompt and len(specs) >= 2:
+                    norm_seq_raw = re.sub(r"\s+", " ", _strip_accents(raw_prompt).lower())
+                    prev_t = newly_added_tasks[-1]
+                    prev_kw = [w for w in canonicalize_keywords(str(prev_t.get("title") or "")) if len(w) >= 3]
+                    prev_kw_set = set(prev_kw)
+                    cur_kw = [w for w in canonicalize_keywords(title) if len(w) >= 3]
+                    uniq_cur_kw = [w for w in cur_kw if w not in prev_kw_set] or cur_kw
+                    prev_pos = min((norm_seq_raw.find(w) for w in prev_kw if w in norm_seq_raw), default=-1)
+                    if prev_pos >= 0:
+                        tail = norm_seq_raw[prev_pos + 1 :]
+                        cur_rel = min((tail.find(w) for w in uniq_cur_kw if w in tail), default=-1)
+                        if cur_rel > 0:
+                            cur_pos = prev_pos + 1 + cur_rel
+                            between = norm_seq_raw[prev_pos:cur_pos]
+                            after_cur = norm_seq_raw[cur_pos : cur_pos + 100]
+                            if (
+                                re.search(
+                                    r"\b(?:roi\s+(?:xong\s+)?moi|xong\s+(?:thi\s+)?moi|truoc\s+roi|sau\s+do\s+moi|tiep\s+theo\s+moi|then\s+(?:do|after))\b",
+                                    between,
+                                )
+                                or (
+                                    not re.search(r"[.;!?]", between)
+                                    and re.search(
+                                        r"\b(?:dung\s+thu\s+tu|theo\s+thu\s+tu|lien\s+tiep|in\s+(?:this|that)\s+order)\b",
+                                        between + " " + after_cur,
+                                    )
+                                )
+                            ):
+                                deps = [str(prev_t["task_id"])]
+                if deps:
+                    has_any_dag = True
 
                 explicit_atomic_exec = bool(
                     has_explicit_window
@@ -2890,11 +3333,20 @@ def _execute_brain_plan_inner(
                     "keyword_hashes": last_lt.get("keyword_hashes"),
                 }
             if not created_ids:
+                if skipped_past_tasks and first_past_resp is not None:
+                    return _rollback(first_past_resp)
                 if redirected_avoid_update:
                     continue
                 return None
             if created_ids:
                 extra_fields["created_task_ids"] = list(created_ids)
+            if skipped_past_tasks:
+                extra_fields["skipped_past_tasks"] = skipped_past_tasks
+                past_str = "; ".join(
+                    f"**{x['title']}** (hạn {x['deadline_label']} đã qua)" for x in skipped_past_tasks
+                )
+                notes_vi.append(f"Đã bỏ qua việc quá hạn: {past_str}.")
+                default_replies.insert(0, f"⚠️ Đã bỏ qua vì quá hạn: {past_str}.")
             if (
                 spec_forced_clock_flags
                 and all(spec_forced_clock_flags)
@@ -3151,12 +3603,19 @@ def _execute_brain_plan_inner(
                 rem_norm = _strip_accents(pu.remove_habit_name).lower()
                 habits_list = [h for h in habits_list if rem_norm not in _strip_accents(h.get("name", "")).lower()]
             if pu.add_habit_name:
-                # If the user gave an explicit clock hour (e.g. "Học bài mỗi ngày vào 21h, kéo dài 2 tiếng"),
+                # If the user gave an explicit clock hour (e.g. "Học bài mỗi ngày vào 21h, kéo dài 2 tiếng")
+                # on the habit clause itself (never borrowing deadlines from other tasks in multi-item prompts),
                 # store it as a FixedEvent at that exact clock interval instead of a flexible PersonalHabit!
-                norm_raw = _strip_accents(raw_prompt).lower()
-                cleaned_raw = _strip_duration_h_tokens(norm_raw)
+                habit_clauses = _split_raw_batch_clauses(raw_prompt or "")
+                if len(habit_clauses) >= 2:
+                    habit_src_raw = _find_matching_batch_clause(habit_clauses, pu.add_habit_name) or ""
+                else:
+                    habit_src_raw = raw_prompt or ""
+                norm_raw = _strip_accents(habit_src_raw).lower()
+                norm_no_dl = re.sub(r"\b(?:han|deadline|truoc|before|by|nop)\b[^.;\n]*", " ", norm_raw)
+                cleaned_raw = _strip_duration_h_tokens(norm_no_dl)
                 ev_s, ev_e = _extract_time_range(cleaned_raw)
-                if not (ev_s and ev_e):
+                if not (ev_s and ev_e) and cleaned_raw.strip():
                     m_clk = re.search(
                         r"\b(\d{1,2})\s*(?::|h|gio|g)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
                         cleaned_raw,
@@ -3181,6 +3640,7 @@ def _execute_brain_plan_inner(
                     days_to_check = list(WEEKDAYS) if day_val == "ALL" else list(day_val)
                     tmp_prof = CommitmentsProfile.model_validate(comm)
                     dur_ev_chk = max(15, round_up_to_15(_hhmm_to_min(ev_e) - _hhmm_to_min(ev_s)))
+                    cur_blocks_raw = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
                     overlap_resp = validate_fixed_interval_against_definition(
                         profile=tmp_prof,
                         pinned_raw=work_pins,
@@ -3193,13 +3653,24 @@ def _execute_brain_plan_inner(
                         intent="ADD_RECURRING",
                         t0=t0,
                         meta=meta,
-                        prompt_prefix=f"Thêm lịch lặp {pu.add_habit_name.strip()}",
+                        pending_draft={
+                            "intent": "LLM_FOLLOWUP",
+                            "target_kind": "FIXED_EVENT",
+                            "partial_fixed_event": {
+                                "title": pu.add_habit_name.strip(),
+                                "day_of_week": day_val,
+                                "category": "ACADEMIC_CLASS",
+                            },
+                        },
+                        prompt_prefix=f"Thêm lịch lặp {pu.add_habit_name.strip()} ",
+                        blocks_raw=cur_blocks_raw,
+                        tasks_raw=work_tasks,
                     )
                     if overlap_resp is not None:
                         overlap_resp["updated_tasks"] = tasks_raw
                         return _rollback(overlap_resp)
                     new_ev = FixedEvent(
-                        event_id=f"EV_{int(time.time() * 1000) % 100000}",
+                        event_id=f"EV_{uuid.uuid4().hex[:6].upper()}",
                         title=pu.add_habit_name.strip(),
                         day_of_week=day_val,
                         start_time=ev_s,
@@ -3245,7 +3716,7 @@ def _execute_brain_plan_inner(
                         if win not in _VALID_WINDOWS:
                             win = "ANYTIME"
                         new_h = PersonalHabit(
-                            habit_id=f"HABIT_{int(time.time() * 1000) % 10000}",
+                            habit_id=f"HABIT_{uuid.uuid4().hex[:6].upper()}",
                             name=h_name_clean,
                             preferred_window=win,
                             frequency_per_week=max(1, min(7, int(pu.add_habit_freq or 3))),

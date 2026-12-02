@@ -942,3 +942,328 @@ def test_clear_chat_dynamic_sleep_highlight_persistence_and_help_tooltip_contrac
     )
     assert proc.returncode == 0, f"Node UI contract test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
+
+def test_conflict_preview_modal_and_workbench_rename():
+    """Conflict quick-chips & edge-case PROMPT buttons defer resolution until preview confirm,
+    preview modal highlights changed fixed events, and Manual Workbench supports renaming everywhere."""
+    import subprocess
+
+    node_script = r"""
+    const noop = () => {};
+    const makeEl = () => {
+      const listeners = {};
+      const attrs = {};
+      const el = {
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        hidden: false,
+        style: {},
+        _listeners: listeners,
+        _children: {},
+        classList: {
+          _set: new Set(),
+          add(...cls) { cls.forEach((c) => this._set.add(c)); },
+          remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+          toggle(c, force) {
+            if (force === undefined) {
+              if (this._set.has(c)) this._set.delete(c); else this._set.add(c);
+            } else if (force) this._set.add(c); else this._set.delete(c);
+          },
+          contains(c) { return this._set.has(c); },
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] ?? null; },
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+        removeAttribute(k) { delete attrs[k]; },
+        focus: noop,
+        select: noop,
+        scrollIntoView: noop,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 100, top: 100, bottom: 120, right: 200 }),
+        addEventListener(ev, fn) {
+          listeners[ev] = listeners[ev] || [];
+          listeners[ev].push(fn);
+        },
+        querySelector(sel) {
+          if (!el._children[sel]) el._children[sel] = makeEl();
+          return el._children[sel];
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+          if (attrMatch && el.innerHTML) {
+            const attrName = attrMatch[1];
+            const tagRe = new RegExp('<[^>]+' + attrName + '="[^"]+"[^>]*>', 'g');
+            const oneAttrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+            let tm;
+            while ((tm = tagRe.exec(el.innerHTML)) !== null) {
+              const child = makeEl();
+              let am;
+              while ((am = oneAttrRe.exec(tm[0])) !== null) {
+                child.setAttribute(am[1], am[2]);
+              }
+              out.push(child);
+            }
+            el._lastAll = el._lastAll || {};
+            el._lastAll[sel] = out;
+          }
+          return out;
+        },
+      };
+      return el;
+    };
+
+    const chatFull = makeEl();
+    const copilotBox = makeEl();
+    const previewModal = makeEl();
+    const previewBody = makeEl();
+    const previewTitle = makeEl();
+    const wbModal = makeEl();
+    const wbRoot = makeEl();
+    const ctxMenu = makeEl();
+    const blockModal = makeEl();
+
+    globalThis.document = {
+      getElementById(id) {
+        if (id === 'viewChat') return chatFull;
+        if (id === 'calendarCopilotDrawer') return copilotBox;
+        if (id === 'optionPreviewModal') return previewModal;
+        if (id === 'optionPreviewModalBody') return previewBody;
+        if (id === 'optionPreviewModalTitle') return previewTitle;
+        if (id === 'manualWorkbenchModal') return wbModal;
+        if (id === 'manualWorkbenchBody') return wbRoot;
+        if (id === 'wbContextMenu') return ctxMenu;
+        if (id === 'blockModal') return blockModal;
+        return null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: noop,
+      removeEventListener: noop,
+      body: { classList: { toggle: noop }, setAttribute: noop },
+    };
+    globalThis.window = { innerWidth: 1280, addEventListener: noop, removeEventListener: noop, setTimeout: () => 1 };
+    globalThis.localStorage = { getItem: () => null, setItem: noop };
+
+    const { state } = await import('./smartschedule/ui/js/state.js');
+    const { renderChatWorkspaces } = await import('./smartschedule/ui/js/chat-assistant.js');
+    const { openOptionPreviewModal, openManualWorkbenchModal } = await import('./smartschedule/ui/js/chat-options-workbench.js');
+
+    // 1) Chat quick-chips for DEFINITION_OVERLAP & PROMPT edge-case actions pass isConflictFix & wait for confirmation
+    let sentPrompts = [];
+    const originMsg = {
+      id: 'MSG_CONF',
+      role: 'ai',
+      text: 'Khung giờ bị trùng.',
+      conflict: 'DEFINITION_OVERLAP',
+      quickChips: [
+        { label: 'Thứ 3 08:00-10:00', prompt: 'Học Anh từ 08:00 đến 10:00 Thứ 3', is_conflict_fix: true },
+      ],
+      edgeCase: {
+        type: 'DEADLOCK',
+        message_vi: 'Kẹt lịch',
+        suggestions: [{ action: 'PROMPT', label: 'Nới hạn', prompt: 'Dời hạn sang Chủ Nhật' }],
+      },
+    };
+    state.chatMessages = [originMsg];
+    state.copilotMessages = [];
+    renderChatWorkspaces({
+      onSendChatPrompt: (prompt, modeHint, _atts, _ch, meta) => sentPrompts.push({ prompt, modeHint, meta }),
+    });
+    if (!chatFull.innerHTML.includes('data-chat-chip-conflict="1"')) {
+      throw new Error('Conflict chip must render data-chat-chip-conflict="1"');
+    }
+    const chipStub = (chatFull._lastAll['[data-chat-chip-prompt]'] || [])[0];
+    if (!chipStub) throw new Error('Expected conflict chip element');
+    (chipStub._listeners.click || [])[0]?.({ preventDefault: noop });
+    if (sentPrompts.length !== 1 || !sentPrompts[0].meta?.isConflictFix || sentPrompts[0].meta?.sourceMsgId !== 'MSG_CONF') {
+      throw new Error('Conflict chip must pass isConflictFix & sourceMsgId: ' + JSON.stringify(sentPrompts));
+    }
+    if (originMsg.conflictResolved) {
+      throw new Error('conflictResolved must stay false before user confirms preview');
+    }
+
+    originMsg.conflictResolved = true;
+    renderChatWorkspaces({});
+    if (!chatFull.innerHTML.includes('Đã áp dụng phương án xử lý xung đột') || chatFull.innerHTML.includes('data-chat-chip-conflict="1"')) {
+      throw new Error('Resolved conflict message should hide conflict chips and show resolved badge');
+    }
+
+    // 2) openOptionPreviewModal highlights fixed events & executes custom onAccept only upon confirm click
+    let customAccepted = 0;
+    const customCfg = {
+      modalTitle: 'Xem trước đề xuất gỡ xung đột',
+      confirmLabel: '✅ Đồng ý & Cập nhật vào lịch',
+      hideManualBtn: true,
+      bundle: {
+        baseline_commitments: {
+          planning_week_start: '2026-11-30T00:00:00+07:00',
+          sleep_schedule: { daily_start_time: '23:30', daily_end_time: '06:30' },
+          fixed_events: [],
+        },
+        baseline_blocks: [],
+        options: [],
+      },
+      opt: {
+        option_id: 'CUSTOM_FE',
+        label: 'Phương án gỡ xung đột',
+        highlight_fixed_ids: ['FE_NEW'],
+        commitments: {
+          planning_week_start: '2026-11-30T00:00:00+07:00',
+          sleep_schedule: { daily_start_time: '23:30', daily_end_time: '06:30' },
+          fixed_events: [
+            {
+              event_id: 'FE_NEW',
+              title: 'Học thêm Anh',
+              day_of_week: ['Tuesday'],
+              start_time: '08:00',
+              end_time: '10:00',
+              category: 'CLASS',
+            },
+          ],
+        },
+        schedule: { blocks: [] },
+      },
+      onAccept: () => { customAccepted += 1; },
+    };
+    openOptionPreviewModal(null, null, {}, customCfg);
+    if (!previewBody.innerHTML.includes('prev-cell-new') || !previewBody.innerHTML.includes('Học thêm Anh')) {
+      throw new Error('Preview modal failed to highlight new fixed event FE_NEW');
+    }
+    const backBtn = previewBody.querySelector('#btnPreviewBackToChat');
+    (backBtn._listeners.click || [])[0]?.();
+    if (customAccepted !== 0) {
+      throw new Error('Canceling preview modal must not run onAccept');
+    }
+    openOptionPreviewModal(null, null, {}, customCfg);
+    const acceptBtn = previewBody.querySelector('#btnPreviewAcceptOption');
+    (acceptBtn._listeners.click || [])[0]?.();
+    if (customAccepted !== 1) {
+      throw new Error('Confirming preview modal must invoke custom onAccept once');
+    }
+
+    // 3) Manual Workbench rename across + Ô việc, Tray card, and Split Calendar blocks
+    state.commitments = {
+      planning_week_start: '2026-11-30T00:00:00+07:00',
+      now: '2026-11-30T08:00:00+07:00',
+      horizon_days: 7,
+      sleep_schedule: { daily_start_time: '23:30', daily_end_time: '06:30', is_hard_lock: true },
+      fixed_events: [],
+      personal_habits: [],
+    };
+    state.tasks = [
+      { task_id: 'T_SPLIT', title: 'Code Lab', duration_min: 120, category: 'ASSIGNMENT', is_splittable: true },
+      { task_id: 'T_TRAY', title: 'Việc Tray Cũ', duration_min: 60, category: 'ASSIGNMENT' },
+    ];
+    state.currentSchedule = {
+      blocks: [
+        {
+          block_id: 'B_S1',
+          task_id: 'T_SPLIT',
+          title: 'Code Lab (Phần 1/2)',
+          day: 'Monday',
+          start_time: '14:00',
+          end_time: '15:00',
+          start_slot: 56,
+          end_slot: 60,
+          duration_min: 60,
+          chunk_index: 1,
+          total_chunks: 2,
+          category: 'ASSIGNMENT',
+          state: 'ACCEPTED',
+        },
+        {
+          block_id: 'B_S2',
+          task_id: 'T_SPLIT',
+          title: 'Code Lab (Phần 2/2)',
+          day: 'Tuesday',
+          start_time: '14:00',
+          end_time: '15:00',
+          start_slot: 96 + 56,
+          end_slot: 96 + 60,
+          duration_min: 60,
+          chunk_index: 2,
+          total_chunks: 2,
+          category: 'ASSIGNMENT',
+          state: 'ACCEPTED',
+        },
+      ],
+      unplaced_tasks: [
+        { task_id: 'T_TRAY', title: 'Việc Tray Cũ', duration_min: 60, category: 'ASSIGNMENT', reason_code: 'NO_FREE_SLOT' },
+      ],
+    };
+    let savedWb = null;
+    openManualWorkbenchModal({}, {
+      onSaveManualWorkbench: (payload) => { savedWb = payload; },
+    });
+
+    // 3a) Click + Ô việc -> opens RENAME inline tool immediately with quick durations
+    const addBlankBtn = wbRoot.querySelector('#btnWbAddBlankCell');
+    (addBlankBtn._listeners.click || [])[0]?.();
+    if (!wbRoot.innerHTML.includes('id="inpWbRenameTitle"') || !wbRoot.innerHTML.includes('id="btnWbSaveRename"')) {
+      throw new Error('+ Ô việc must open inline RENAME tool automatically');
+    }
+    const inpBlank = wbRoot.querySelector('#inpWbRenameTitle');
+    inpBlank.value = 'Ôn Toán Rời Rạc';
+    const dur90 = (wbRoot._lastAll['[data-wb-quick-dur]'] || []).find((b) => b.getAttribute('data-wb-quick-dur') === '90');
+    if (!dur90) throw new Error('Expected 90m quick duration button inside new blank cell rename tool');
+    (dur90._listeners.click || [])[0]?.();
+    wbRoot.querySelector('#inpWbRenameTitle').value = 'Ôn Toán Rời Rạc';
+    const saveRenameBlank = wbRoot.querySelector('#btnWbSaveRename');
+    (saveRenameBlank._listeners.click || [])[0]?.();
+    if (!wbRoot.innerHTML.includes('Ôn Toán Rời Rạc') || !wbRoot.innerHTML.includes('90p')) {
+      throw new Error('Saving new blank cell rename & duration failed');
+    }
+
+    // 3b) Rename existing tray cell via [data-wb-rename-cell]
+    const renameTrayBtn = (wbRoot._lastAll['[data-wb-rename-cell]'] || []).find((b) => b.getAttribute('data-wb-rename-cell') === 'wb_unplaced_T_TRAY');
+    if (!renameTrayBtn) throw new Error('Expected inline rename button on tray cell');
+    (renameTrayBtn._listeners.click || [])[0]?.({ stopPropagation: noop });
+    wbRoot.querySelector('#inpWbRenameTitle').value = 'Đọc Tài Liệu Mới';
+    (wbRoot.querySelector('#btnWbSaveRename')._listeners.click || [])[0]?.();
+    if (!wbRoot.innerHTML.includes('Đọc Tài Liệu Mới') || wbRoot.innerHTML.includes('Việc Tray Cũ')) {
+      throw new Error('Renaming tray cell did not update title');
+    }
+
+    // 3c) Rename placed split block via [data-wb-rename-block] -> syncs all chunks keeping (Phần X/Y)
+    const renameBlkBtn = (wbRoot._lastAll['[data-wb-rename-block]'] || []).find((b) => b.getAttribute('data-wb-rename-block') === 'B_S1');
+    if (!renameBlkBtn) throw new Error('Expected inline rename button on left calendar block');
+    (renameBlkBtn._listeners.click || [])[0]?.({ stopPropagation: noop });
+    if (!wbRoot.innerHTML.includes('value="Code Lab"')) {
+      throw new Error('Block rename input should strip (Phần 1/2) suffix when prefilling');
+    }
+    wbRoot.querySelector('#inpWbRenameTitle').value = 'Viết Báo Cáo';
+    (wbRoot.querySelector('#btnWbSaveRename')._listeners.click || [])[0]?.();
+    if (!wbRoot.innerHTML.includes('Viết Báo Cáo (Phần 1/2)') || !wbRoot.innerHTML.includes('Viết Báo Cáo (Phần 2/2)')) {
+      throw new Error('Renaming split block must update both sibling chunks while preserving (Phần X/Y)');
+    }
+
+    // 3d) Commit save & verify clean persisted task/block/unplaced titles
+    (wbRoot.querySelector('#btnWbSaveCommit')._listeners.click || [])[0]?.();
+    if (!savedWb) throw new Error('Save callback did not fire');
+    const splitTaskSaved = savedWb.tasks.find((t) => t.task_id === 'T_SPLIT');
+    const trayTaskSaved = savedWb.tasks.find((t) => t.task_id === 'T_TRAY');
+    const blankTaskSaved = savedWb.tasks.find((t) => t.title === 'Ôn Toán Rời Rạc');
+    if (!splitTaskSaved || splitTaskSaved.title !== 'Viết Báo Cáo') {
+      throw new Error('Expected renamed split task title in saved.tasks: ' + JSON.stringify(splitTaskSaved));
+    }
+    if (!trayTaskSaved || trayTaskSaved.title !== 'Đọc Tài Liệu Mới') {
+      throw new Error('Expected renamed tray task title in saved.tasks: ' + JSON.stringify(trayTaskSaved));
+    }
+    if (!blankTaskSaved || blankTaskSaved.duration_min !== 90) {
+      throw new Error('Expected new renamed 90m task in saved.tasks: ' + JSON.stringify(blankTaskSaved));
+    }
+    """
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Conflict preview & workbench rename UI test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+

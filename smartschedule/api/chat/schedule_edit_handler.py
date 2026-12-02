@@ -104,12 +104,33 @@ def is_existing_task_placement_edit(
     return bool(trace.get("matched") and float(trace.get("confidence") or 0.0) >= 0.70)
 
 _CRITIQUE_RE = re.compile(
-    r"\b(?:minh\s+(?:noi|bao|muon)(?:\s+la)?|y\s+minh\s+la|sao\s+lai\s+(?:xep|chia|keo)|"
+    r"\b(?:minh\s+(?:noi|bao)(?:\s+la)?|minh\s+muon\s+la|y\s+minh\s+la|sao\s+lai\s+(?:xep|chia|keo)|"
     r"khong\s+phai(?:\s+vay|\s+the)?|chi\s+(?:lam|hoc|xep|chia)\s+trong|chi\s+trong\s+\d+|"
     r"i\s+meant|i\s+said|why\s+did\s+you\s+(?:put|schedule|divide|split)|"
     r"instead\s+of|keep\s+it\s+within|compress\s+into|don'?t\s+(?:put|schedule)\s+(?:on|in))\b",
     re.IGNORECASE,
 )
+
+_ADD_NEW_WORK_CUE_RE = re.compile(
+    r"(?:^\s*(?:them|tao|xep\s+them|dat\s+them|len\s+lich\s+them|bo\s+sung|"
+    r"hay\s+de\s+nghi(?:\s+phuong\s+an)?\s+cho|add|create|schedule\s+(?:a|an|new|another))\b|"
+    r"\b(?:minh|toi|em)?\s*(?:co|dang\s+co|phat\s+sinh)\s+them\s+(?:\d+\s*)?(?:viec|cong\s*viec|task|nhiem\s*vu|bai|de|thoi\s*quen)\b|"
+    r"\b(?:them|bo\s+sung|duy\s+tri)\s+(?:\d+\s*)?(?:viec|cong\s*viec|task|nhiem\s*vu|thoi\s*quen)\b)",
+    re.IGNORECASE,
+)
+
+def _mask_non_day_homographs(raw: str) -> str:
+    """Protect accented 'đúng' (correct) and 'thứ tự' (order) from folding into 'đừng' / 'Thứ Tư'."""
+    safe_raw = re.sub(r"\bđúng\b", " chinh_xac ", str(raw or ""), flags=re.IGNORECASE)
+    safe_raw = re.sub(r"\bthứ\s*tự\b", " trinh_tu ", safe_raw, flags=re.IGNORECASE)
+    out = _strip_accents(safe_raw).lower()
+    out = re.sub(
+        r"\b(?:chinh_xac|lam|xep|sap\s*xep|theo)\s+thu\s+tu\b",
+        " theo trinh_tu ",
+        out,
+        flags=re.IGNORECASE,
+    )
+    return out
 
 _NEG_DAY_EXCLUSION_RE = re.compile(
     rf"\b(?:dung|khong|ko|tranh|ne|bo|tru|don'?t|avoid|skip|not)\b[^.,;\n]{{0,20}}?\b{_DAY_TOKEN_EXPR}\b",
@@ -188,15 +209,22 @@ def _extract_day_labels_in_fragment(frag_norm: str, now_day: str) -> List[str]:
 
 
 def _extract_excluded_days(prompt: str, now_day: str) -> List[str]:
-    norm = _strip_accents(prompt or "").lower()
+    norm = _mask_non_day_homographs(prompt or "")
+    # Ignore non-day constraint negations such as "không cắt nhỏ" / "không chia nhỏ" / "không tách"
+    norm = re.sub(
+        r"\b(?:khong|ko)\s+(?:cat(?:\s+nho)?|chia(?:\s+nho)?|tach(?:\s+nho)?|gian\s*doan|ngat(?:\s+quang)?)\b",
+        " ",
+        norm,
+        flags=re.IGNORECASE,
+    )
     excluded: List[str] = []
     for m in re.finditer(
         r"\b(?:dung|khong(?:\s+(?:xep|lam|hoc|chia))?|ko(?:\s+(?:xep|lam|hoc))?|tranh|ne|bo|tru|don'?t\s+(?:put|schedule)|avoid|skip|not\s+on)\b([^.;\n]{1,55})",
         norm,
     ):
         frag = m.group(1)
-        # Stop at positive destination cues ("trừ thứ 7, xếp sang thứ 5")
-        frag = re.split(r"\b(?:sang|qua|ve|len|de\s+lam|thay\s+vao)\b", frag)[0]
+        # Stop at destination / deadline cues ("hạn 22h Chủ Nhật", "sang thứ 5")
+        frag = re.split(r"\b(?:han|deadline|truoc|before|by|nop|sang|qua|ve|len|de\s+lam|thay\s+vao)\b", frag)[0]
         for lbl in _extract_day_labels_in_fragment(frag, now_day):
             if lbl not in excluded:
                 excluded.append(lbl)
@@ -221,6 +249,22 @@ def _is_distinct_new_task_prompt(
     last_task_id: Optional[str] = None,
 ) -> bool:
     """True when `prompt` clearly introduces a brand-new/different task rather than modifying existing ones."""
+    safe_norm = _mask_non_day_homographs(raw)
+    explicit_existing_ref = bool(
+        re.search(
+            r"\b(?:viec\s*(?:do|nay|vua)|task\s*(?:do|nay|vua)|lich\s*(?:nay|do|vua)|phuong\s*an|buoi\s+thu)\b",
+            safe_norm,
+        )
+    )
+    if (
+        _ADD_NEW_WORK_CUE_RE.search(safe_norm)
+        and not explicit_existing_ref
+        and not _CRITIQUE_RE.search(safe_norm)
+        and not _RELOCATION_RE.search(safe_norm)
+        and not _EDIT_VERB_RE.search(safe_norm)
+    ):
+        return True
+
     if (
         _ANAPHORA_RE.search(norm)
         or _PRONOUN_NO_RAW_RE.search(raw)
@@ -355,9 +399,10 @@ def is_schedule_modification_prompt(
 
     if _CRITIQUE_RE.search(norm):
         return True
-    if _RELOCATION_RE.search(norm):
+    safe_norm = _mask_non_day_homographs(raw)
+    if _RELOCATION_RE.search(safe_norm):
         return True
-    if _NEG_DAY_EXCLUSION_RE.search(norm) and not starts_add:
+    if _NEG_DAY_EXCLUSION_RE.search(safe_norm) and not starts_add:
         return True
     if _EDIT_VERB_RE.search(norm):
         return True
@@ -428,7 +473,7 @@ def resolve_modification_targets(
         }
 
     # Tier 2: Scheduled-block day lookup from relocation source day or mentioned block day
-    norm = _strip_accents(prompt or "").lower()
+    norm = _mask_non_day_homographs(prompt or "")
     blocks = list((current_schedule or {}).get("blocks") or [])
     src_days: List[str] = []
     m_reloc = _RELOCATION_RE.search(norm)
@@ -436,7 +481,10 @@ def resolve_modification_targets(
         src_tok = _resolve_day_token(m_reloc.group("src"), now_day)
         if src_tok:
             src_days.append(src_tok)
-    if not src_days and re.search(r"\b(?:buoi|phan|ca|block|session)\b", norm):
+    if not src_days and re.search(
+        r"\b(?:buoi|phan|ca|block|session)\b(?!\s*(?:/|moi|mot|1)?\s*(?:tuan|ngay|thang)\b)",
+        re.sub(r"\b\d+\s*buoi\s*(?:/|moi|mot|1)?\s*(?:tuan|ngay|thang)\b", " ", norm),
+    ):
         src_days.extend(_extract_day_labels_in_fragment(norm, now_day))
 
     if src_days and blocks:
@@ -808,6 +856,16 @@ def apply_conversational_schedule_edit(
                     t0=t0,
                     meta=None,
                     exclude_task_id=str(upd.get("task_id") or ""),
+                    blocks_raw=(current_schedule or {}).get("blocks") if isinstance(current_schedule, dict) else None,
+                    tasks_raw=tasks_raw,
+                    pending_draft={
+                        "intent": "LLM_FOLLOWUP",
+                        "action": "UPDATE_TASK",
+                        "pending_task_update": {
+                            "target_task_id": str(upd.get("task_id") or ""),
+                            "target_title_hint": str(upd.get("title") or ""),
+                        },
+                    },
                     prompt_prefix=f"Chuyển {upd.get('title') or 'công việc'} sang ",
                 )
                 if overlap_edit is not None:

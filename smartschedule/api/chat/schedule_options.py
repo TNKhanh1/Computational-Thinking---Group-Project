@@ -114,6 +114,7 @@ def _identify_target_task_ids(
     candidate_tasks: List[Dict[str, Any]],
     mutated_task_id: Optional[str] = None,
     explicit_target_ids: Optional[List[str]] = None,
+    has_changed_fixed: bool = False,
 ) -> List[str]:
     cand_id_set = {str(t.get("task_id")) for t in (candidate_tasks or []) if isinstance(t, dict) and t.get("task_id")}
     if explicit_target_ids:
@@ -142,6 +143,8 @@ def _identify_target_task_ids(
         return added_ids
     if changed_ids:
         return changed_ids
+    if has_changed_fixed:
+        return []
     return [str(candidate_tasks[-1]["task_id"])] if candidate_tasks else []
 
 
@@ -149,6 +152,7 @@ def _compute_placement_signature_and_summary(
     blocks: List[Dict[str, Any]],
     target_ids: Set[str],
     baseline_blocks: List[Dict[str, Any]],
+    changed_fixed_events: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, str, List[str]]:
     base_map = {
         str(b.get("block_id")): (b.get("day"), b.get("start_time"), b.get("end_time"))
@@ -175,6 +179,26 @@ def _compute_placement_signature_and_summary(
                 )
             )
 
+    if not target_spans and changed_fixed_events:
+        fe_sigs: List[str] = []
+        fe_parts: List[str] = []
+        for fe in changed_fixed_events:
+            if not isinstance(fe, dict):
+                continue
+            raw_days = fe.get("day_of_week")
+            days = (
+                list(raw_days)
+                if isinstance(raw_days, list)
+                else (["Hằng ngày"] if str(raw_days or "").upper() == "ALL" else [str(raw_days or "")])
+            )
+            st = str(fe.get("start_time") or "")
+            en = str(fe.get("end_time") or "")
+            fe_sigs.append(f"FE:{fe.get('event_id', fe.get('title', 'EV'))}@{','.join(days)}:{st}-{en}")
+            d_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in days[:3] if d)
+            fe_parts.append(f"{d_vi} {st}–{en}".strip())
+        if fe_sigs:
+            return "|".join(fe_sigs), " · ".join(fe_parts[:3]), highlighted_ids
+
     if not target_spans:
         return "", "Giữ nguyên cấu trúc lịch hiện tại", highlighted_ids
 
@@ -196,8 +220,10 @@ def _compute_option_changes_vi(
     blocks: List[Dict[str, Any]],
     baseline_blocks: List[Dict[str, Any]],
     target_ids: Set[str],
+    unplaced_tasks: Optional[List[Dict[str, Any]]] = None,
+    changed_fixed_events: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Build concise per-task lines showing exactly which tasks this option adds or moves."""
+    """Build concise per-task lines showing placed times and any unplaced target warnings."""
     def _group(blks: List[Dict[str, Any]]) -> Tuple[Dict[str, List[Tuple[int, str, str, str]]], Dict[str, str]]:
         grouped: Dict[str, List[Tuple[int, str, str, str]]] = {}
         titles: Dict[str, str] = {}
@@ -229,19 +255,49 @@ def _compute_option_changes_vi(
         return prefix + ", ".join(parts)
 
     target_lines: List[str] = []
+    for fe in changed_fixed_events or []:
+        if not isinstance(fe, dict):
+            continue
+        raw_days = fe.get("day_of_week")
+        days = (
+            ["Hằng ngày"]
+            if str(raw_days or "").upper() == "ALL"
+            else (list(raw_days) if isinstance(raw_days, list) else [str(raw_days or "")])
+        )
+        d_vi = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in days[:3] if d)
+        target_lines.append(
+            f"• **{fe.get('title') or 'Lịch cố định'}** (Lịch cố định): {d_vi} {fe.get('start_time', '')}–{fe.get('end_time', '')}".strip()
+        )
     for tid, new_spans in new_grp.items():
         if target_ids:
             if tid not in target_ids:
                 continue
         else:
-            if tid in base_grp:
+            if tid in base_grp and new_spans == base_grp[tid]:
                 continue
         title = new_titles.get(tid) or base_titles.get(tid) or tid
-        target_lines.append(f"• **{title}**: {_fmt_spans(new_spans)}")
+        label_suffix = " (dời chỗ)" if (not target_ids and tid in base_grp) else ""
+        target_lines.append(f"• **{title}**{label_suffix}: {_fmt_spans(new_spans)}")
 
-    if len(target_lines) > 6:
-        shown = target_lines[:5]
-        shown.append(f"• và {len(target_lines) - 5} buổi/việc khác")
+    seen_unplaced: Set[str] = set()
+    for u in unplaced_tasks or []:
+        if not isinstance(u, dict):
+            continue
+        tid = str(u.get("task_id") or "")
+        if not tid or tid in new_grp or tid in seen_unplaced:
+            continue
+        if target_ids and tid not in target_ids:
+            continue
+        seen_unplaced.add(tid)
+        u_title = str(u.get("title") or tid)
+        u_reason = str(u.get("reason") or "Thiếu giờ trống trước hạn").strip()
+        if len(u_reason) > 68:
+            u_reason = u_reason[:65].rstrip() + "..."
+        target_lines.append(f"• ⚠️ **Chưa xếp được — {u_title}**: {u_reason}")
+
+    if len(target_lines) > 8:
+        shown = target_lines[:7]
+        shown.append(f"• và {len(target_lines) - 7} buổi/việc khác")
         return shown
     return target_lines
 
@@ -400,6 +456,7 @@ def generate_schedule_proposal_options(
     rearrange_mode: str = "",
     primary_schedule_dict: Optional[Dict[str, Any]] = None,
     excluded_signatures: Optional[List[str]] = None,
+    changed_fixed_events: Optional[List[Dict[str, Any]]] = None,
     algorithm: str = "SCORED_GREEDY",
     max_options: int = 3,
     enrich_fn: Optional[Callable[..., Dict[str, Any]]] = None,
@@ -413,6 +470,7 @@ def generate_schedule_proposal_options(
         candidate_tasks_raw,
         mutated_task_id,
         explicit_target_ids=explicit_target_ids,
+        has_changed_fixed=bool(changed_fixed_events),
     )
     target_ids = set(target_id_list)
     excl_list = [s for s in (excluded_signatures or []) if s]
@@ -431,6 +489,16 @@ def generate_schedule_proposal_options(
 
     options: List[Dict[str, Any]] = []
 
+    def _unplaced_target_count(sched_dict: Dict[str, Any], t_set: Set[str]) -> int:
+        unplaced_list = sched_dict.get("unplaced_tasks") or []
+        if not t_set:
+            return len(unplaced_list)
+        return sum(
+            1
+            for u in unplaced_list
+            if isinstance(u, dict) and str(u.get("task_id") or "") in t_set
+        )
+
     def _try_register_option(
         sched_dict: Dict[str, Any],
         tasks_models_used: List[Task],
@@ -441,7 +509,8 @@ def generate_schedule_proposal_options(
         extra_target_ids: Optional[List[str]] = None,
     ) -> bool:
         blocks = sched_dict.get("blocks") or []
-        unplaced_ids = {str(u.get("task_id")) for u in (sched_dict.get("unplaced_tasks") or [])}
+        unplaced_list = sched_dict.get("unplaced_tasks") or []
+        unplaced_ids = {str(u.get("task_id")) for u in unplaced_list if isinstance(u, dict)}
         eff_target_list = list(dict.fromkeys(list(target_id_list) + list(extra_target_ids or [])))
         for tm_u in tasks_models_used:
             if tm_u.task_id not in cand_id_set and tm_u.task_id not in baseline_id_set and tm_u.task_id not in eff_target_list:
@@ -452,17 +521,48 @@ def generate_schedule_proposal_options(
         # Require at least all newly decomposed parts when registering a multi-session split option
         if extra_target_ids and any(tid in unplaced_ids for tid in extra_target_ids):
             return False
+
+        unplaced_targets_cnt = _unplaced_target_count(sched_dict, eff_target_set)
+        if options:
+            best_u = min(int(o.get("_unplaced_targets_cnt", 0)) for o in options)
+            if unplaced_targets_cnt > best_u:
+                return False
+
         sig, summary_vi, hi_ids = _compute_placement_signature_and_summary(
-            blocks, eff_target_set, baseline_blocks_raw
+            blocks,
+            eff_target_set,
+            baseline_blocks_raw,
+            changed_fixed_events=changed_fixed_events,
         )
         if not sig or sig in seen_sigs:
             return False
         seen_sigs.add(sig)
+
+        # If this option places strictly MORE target tasks (e.g. SPLIT_PACED achieves 0 unplaced),
+        # prune dominated incomplete candidates so partial options never crowd out complete ones.
+        if options:
+            best_u = min(int(o.get("_unplaced_targets_cnt", 0)) for o in options)
+            if unplaced_targets_cnt < best_u:
+                options[:] = [
+                    o for o in options if int(o.get("_unplaced_targets_cnt", 0)) <= unplaced_targets_cnt
+                ]
+
         opt_num = len(options) + 1
-        changes_vi = _compute_option_changes_vi(blocks, baseline_blocks_raw, eff_target_set)
+        changes_vi = _compute_option_changes_vi(
+            blocks,
+            baseline_blocks_raw,
+            eff_target_set,
+            unplaced_tasks=unplaced_list,
+            changed_fixed_events=changed_fixed_events,
+        )
         is_single_task = len(eff_target_list) <= 1
         eff_diff_tag = summary_vi if is_single_task else (diff_tag_vi or title_vi)
         eff_badge = badge_vi
+        hi_fixed_ids = [
+            str(fe["event_id"])
+            for fe in (changed_fixed_events or [])
+            if isinstance(fe, dict) and fe.get("event_id")
+        ]
         options.append(
             {
                 "option_id": f"OPT_{opt_num}_{uuid.uuid4().hex[:4].upper()}",
@@ -475,7 +575,10 @@ def generate_schedule_proposal_options(
                 "description_vi": summary_vi if is_single_task else desc_vi,
                 "slot_signature": sig,
                 "highlight_block_ids": hi_ids,
+                "highlight_fixed_ids": hi_fixed_ids,
                 "target_task_ids": eff_target_list,
+                "unplaced_target_ids": sorted(eff_target_set & unplaced_ids),
+                "_unplaced_targets_cnt": unplaced_targets_cnt,
                 "commitments": clean_comm_dump,
                 "tasks": [t.model_dump(mode="json") for t in tasks_models_used],
                 "pinned_blocks": clean_pins_dump,
@@ -572,12 +675,23 @@ def generate_schedule_proposal_options(
         if rearrange_mode:
             pins_try = [pb for pb in base_pin_models if pb.task_id not in target_ids]
 
-        mask_batches = [list(seen_sigs)] if (mask_mode != "NONE" and seen_sigs) else [[]]
-        if len(seen_sigs) > 1 and (len(target_ids) >= 2 or excl_list or extra_target_ids):
-            latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
-            mask_batches.append([latest_sig])
-        if len(seen_sigs) >= 1 and mask_mode == "ALLOW_UNMASKED":
-            mask_batches.append([])
+        is_multi_target = len(target_ids) >= 2
+        if mask_mode == "NONE" or not seen_sigs:
+            mask_batches = [[]]
+        elif is_multi_target:
+            # For multi-task batches, solve UNMASKED first so tight-deadline slots aren't stolen
+            # by hard mask events; only try masking if unmasked duplicated an existing option.
+            mask_batches = [[]]
+            if mask_mode == "ALLOW_UNMASKED":
+                latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
+                mask_batches.append([latest_sig])
+        else:
+            mask_batches = [list(seen_sigs)]
+            if len(seen_sigs) > 1 and (excl_list or extra_target_ids):
+                latest_sig = excl_list[-1] if excl_list else next(iter(seen_sigs))
+                mask_batches.append([latest_sig])
+            if mask_mode == "ALLOW_UNMASKED":
+                mask_batches.append([])
 
         for sig_batch in mask_batches:
             mask_events = _parse_signature_masks(sig_batch) if sig_batch else []
@@ -650,10 +764,17 @@ def generate_schedule_proposal_options(
         and int(single_target_tm.duration_min or 0) >= 150
     )
 
+    primary_has_unplaced = bool(
+        options and int(options[0].get("_unplaced_targets_cnt", 0)) > 0
+    )
     strategy_templates: List[Tuple[str, str, str, str, str]] = []
     if not options:
         strategy_templates.append(
             ("Khung giờ phù hợp nhất", "", "Xếp vào khung giờ phù hợp và có khoảng nghỉ.", "REGULAR", "Xếp vào khung giờ phù hợp nhất")
+        )
+    if primary_has_unplaced:
+        strategy_templates.append(
+            ("Chia thành các phiên ngắn", "", "Tách việc dài thành nhiều phiên ngắn để xếp trọn vẹn mọi đầu việc.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn")
         )
     strategy_templates.append(
         ("Đổi sang buổi trống khác", "", "Dời sang buổi trống hợp lệ tiếp theo.", "ALTERNATE_1", "Đổi sang buổi trống khác trong tuần")
@@ -663,12 +784,11 @@ def generate_schedule_proposal_options(
         strategy_templates.append(
             ("Tách thành nhiều buổi riêng", "✂️ Tách nhiều buổi", "Chia việc dài thành nhiều buổi nối tiếp để dễ theo dõi.", "MULTI_TASK_SESSIONS", "Tách nhỏ thành nhiều buổi riêng")
         )
-    strategy_templates.extend(
-        [
-            ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn"),
-            (alt2_title, "", alt2_desc, "ALTERNATE_2", alt2_diff),
-        ]
-    )
+    if not primary_has_unplaced:
+        strategy_templates.append(
+            ("Chia thành các phiên ngắn", "", "Tách thành các phiên ngắn cho đỡ căng.", "SPLIT_PACED", "Chia thành các phiên ngắn hơn")
+        )
+    strategy_templates.append((alt2_title, "", alt2_desc, "ALTERNATE_2", alt2_diff))
 
     for s_title, s_badge, s_desc, s_kind, s_diff in strategy_templates:
         if len(options) >= max_options:
@@ -768,6 +888,9 @@ def generate_schedule_proposal_options(
             ("ANYTIME", "EARLY_FINISH", "EDF", "Ưu tiên hoàn thành sớm", None),
             ("ANYTIME", "EVEN_SPREAD", "LST", "Phương án dự phòng linh hoạt", (30, 60)),
             ("ANYTIME", None, "WSPT", "Khung giờ trống tiếp theo", (45, 75)),
+            ("ANYTIME", "EARLY_FINISH", "SCORED_GREEDY", "Chia phiên hoàn thành sớm", (45, 60)),
+            ("ANYTIME", "EVEN_SPREAD", "HYBRID_ALNS", "Chia phiên tối ưu toàn tuần", (45, 60)),
+            ("ANYTIME", "DEADLINE_DRIVEN", "EDF", "Chia phiên ưu tiên sát hạn", (45, 75)),
         ]
         for win_fb, pace_fb, algo_fb, lbl_fb, split_bounds in fallback_attempts:
             if len(options) >= max_options:
@@ -825,6 +948,10 @@ def generate_schedule_proposal_options(
                     extra_target_ids=[p.task_id for p in parts],
                 )
 
+    for idx_opt, opt in enumerate(options, start=1):
+        opt.pop("_unplaced_targets_cnt", None)
+        opt["option_number"] = idx_opt
+        opt["title_vi"] = f"Phương án {idx_opt}"
     return options
 
 
@@ -1099,6 +1226,7 @@ def intercept_chat_turn_for_options(
                 clean_payload["last_task_id"] = None
             res = run_inner_turn(clean_payload)
 
+    preview_conflict = bool(payload.get("preview_conflict_resolution"))
     status = str(res.get("status") or "")
     intent = str(res.get("intent") or "")
     cand_tasks = res.get("updated_tasks") if isinstance(res.get("updated_tasks"), list) else (inner_payload.get("tasks") if hydrated_from_pending else baseline_tasks)
@@ -1107,21 +1235,42 @@ def intercept_chat_turn_for_options(
         res.get("updated_pinned_blocks") if isinstance(res.get("updated_pinned_blocks"), list) else baseline_pinned
     )
 
+    base_fe_map = {
+        str(fe.get("event_id") or ""): fe
+        for fe in (baseline_comm.get("fixed_events") or [])
+        if isinstance(fe, dict) and fe.get("event_id")
+    }
+    changed_fixed_events = [
+        fe
+        for fe in (cand_comm.get("fixed_events") or [])
+        if isinstance(fe, dict)
+        and (
+            str(fe.get("event_id") or "") not in base_fe_map
+            or fe != base_fe_map.get(str(fe.get("event_id") or ""))
+        )
+    ]
+
     added_task_count = max(0, len(cand_tasks) - len(baseline_tasks))
     added_habit_count = max(
         0,
         len(cand_comm.get("personal_habits") or []) - len(baseline_comm.get("personal_habits") or []),
     )
     is_pure_profile_without_new_work = (
-        intent == "UPDATE_PROFILE_HABIT" and added_task_count == 0 and added_habit_count == 0
+        intent == "UPDATE_PROFILE_HABIT" and added_task_count == 0 and added_habit_count == 0 and not changed_fixed_events
     )
 
-    # Non-proposal turns execute immediately & persist if requested (Q1)
-    if (
+    # Non-proposal turns execute immediately & persist if requested (Q1), unless previewing a conflict fix
+    should_bypass_options = (
         status != "APPLIED"
-        or (intent in _IMMEDIATE_EXEC_INTENTS and added_task_count == 0)
-        or is_pure_profile_without_new_work
-    ):
+        or (
+            not preview_conflict
+            and (
+                (intent in _IMMEDIATE_EXEC_INTENTS and added_task_count == 0)
+                or is_pure_profile_without_new_work
+            )
+        )
+    )
+    if should_bypass_options:
         if orig_auto_save and status == "APPLIED":
             next_state = dict(saved_state)
             next_state.update(
@@ -1164,6 +1313,7 @@ def intercept_chat_turn_for_options(
         rearrange_mode=rearrange_mode,
         primary_schedule_dict=res.get("schedule") if isinstance(res.get("schedule"), dict) else None,
         excluded_signatures=excl_for_gen,
+        changed_fixed_events=changed_fixed_events or None,
         algorithm=algo,
         max_options=3,
         enrich_fn=enrich_fn,
@@ -1198,6 +1348,32 @@ def intercept_chat_turn_for_options(
     else:
         proposal_reply = f"Đã chuẩn bị {opt_count} phương án xếp lịch phù hợp."
 
+    best_unplaced_titles: List[str] = []
+    if options:
+        top_sched = options[0].get("schedule") or {}
+        top_tids = set(options[0].get("target_task_ids") or [])
+        for u in top_sched.get("unplaced_tasks") or []:
+            if isinstance(u, dict) and (not top_tids or str(u.get("task_id") or "") in top_tids):
+                u_title = str(u.get("title") or u.get("task_id") or "").strip()
+                if u_title and u_title not in best_unplaced_titles:
+                    best_unplaced_titles.append(u_title)
+    if best_unplaced_titles:
+        missing_str = ", ".join(f"**{t}**" for t in best_unplaced_titles)
+        proposal_reply = (
+            f"Đã chuẩn bị {opt_count} phương án khả thi nhất "
+            f"(lưu ý: chưa xếp được {missing_str} do thiếu giờ trống trước hạn)."
+        )
+
+    skipped_past = res.get("skipped_past_tasks") or []
+    if isinstance(skipped_past, list) and skipped_past:
+        past_notes = "; ".join(
+            f"**{x.get('title')}** (hạn {x.get('deadline_label')} đã qua)"
+            for x in skipped_past
+            if isinstance(x, dict) and x.get("title")
+        )
+        if past_notes:
+            proposal_reply = f"⚠️ Đã bỏ qua vì quá hạn: {past_notes}.\n\n{proposal_reply}"
+
     proposal_bundle = {
         "bundle_id": f"PROP_{uuid.uuid4().hex[:8].upper()}",
         "status": "PENDING",
@@ -1216,9 +1392,15 @@ def intercept_chat_turn_for_options(
         "algorithm": algo,
     }
 
+    if preview_conflict:
+        proposal_reply = (
+            f"Mình đã chuẩn bị bảng xem trước phương án xử lý xung đột ({opt_count} phương án). "
+            "Bạn kiểm tra trên lịch nháp và bấm **Xác nhận cập nhật vào lịch** nếu đồng ý nhé."
+        )
     has_forced_clock = _has_forced_clock_slot(res, cand_tasks, cand_profile, explicit_tids)
     force_propose = (
         bool(payload.get("attachments"))
+        or preview_conflict
         or (len(explicit_tids) >= 2 and not has_forced_clock)
         or (added_task_count >= 2 and not has_forced_clock)
         or intent == "REARRANGE_TASKS"
@@ -1273,6 +1455,7 @@ def intercept_chat_turn_for_options(
             "status": "PROPOSED_OPTIONS",
             "finalized": False,
             "finalized_message_vi": "",
+            "open_preview_modal": bool(preview_conflict),
             "reply_vi": proposal_reply,
             "original_ai_reply_vi": res.get("reply_vi") or "",
             "proposal_bundle": proposal_bundle,
@@ -1556,19 +1739,33 @@ def _repack_workbench_calendar(
             placed_synth_ids.add(synth_tid)
             accumulated_blocks.append(ScheduleBlock.model_validate({**hi_entry, "task_id": synth_tid}))
 
-    def _run_unhi_rescue_pass(missing_tids: List[str], *, allow_next_week: bool, allow_split: bool) -> None:
+    def _run_unhi_rescue_pass(
+        missing_tids: List[str],
+        *,
+        allow_next_week: bool,
+        allow_split: bool,
+        unlock_other_unhi: bool = False,
+    ) -> None:
         if not missing_tids:
             return
         missing_set = set(missing_tids)
         pass_tasks: List[Task] = []
         pass_pins: List[ScheduleBlock] = []
-        seen_locked_tids: Set[str] = set()
+        seen_task_ids: Set[str] = set()
+        rearranged_tids: List[str] = list(missing_tids)
+
         for b_idx, pb_blk in enumerate(accumulated_blocks):
             b_tid = pb_blk.task_id
+            t_meta = meta_by_synth_tid.get(b_tid, {})
+            orig_bid = str(t_meta.get("block_id") or pb_blk.block_id)
+            is_true_hi = orig_bid in highlighted_ids
+            if unlock_other_unhi and not is_true_hi:
+                if b_tid not in missing_set and b_tid not in rearranged_tids:
+                    rearranged_tids.append(b_tid)
+                continue
             b_dur = max(15, (pb_blk.end_slot - pb_blk.start_slot) * MINUTES_PER_SLOT)
-            if b_tid not in seen_locked_tids:
-                seen_locked_tids.add(b_tid)
-                t_meta = meta_by_synth_tid.get(b_tid, {})
+            if b_tid not in seen_task_ids:
+                seen_task_ids.add(b_tid)
                 pass_tasks.append(
                     Task(
                         task_id=b_tid,
@@ -1606,15 +1803,23 @@ def _repack_workbench_calendar(
             if dur_by_locked_tid.get(t_l.task_id, 0) > t_l.duration_min:
                 t_l.duration_min = dur_by_locked_tid[t_l.task_id]
 
-        for sid in missing_tids:
+        for sid in rearranged_tids:
+            if sid in seen_task_ids:
+                continue
+            seen_task_ids.add(sid)
             m_meta = meta_by_synth_tid[sid]
             m_dur = _snap_15(m_meta.get("duration_min") or 60)
             orig_s_slot = int(m_meta.get("start_slot") or 0)
             dl_day_rescue = (
                 None
                 if allow_next_week
-                else ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday")
+                else (
+                    m_meta.get("deadline_day")
+                    or ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday")
+                )
             )
+            dl_time_rescue = "23:59" if allow_next_week else str(m_meta.get("deadline_time") or "23:59")
+            due_rescue = None if allow_next_week else m_meta.get("due")
             can_split_here = bool(allow_split and m_dur >= 30)
             pass_tasks.append(
                 Task(
@@ -1625,8 +1830,8 @@ def _repack_workbench_calendar(
                     priority=int(m_meta.get("priority") or 3),
                     cognitive_load=int(m_meta.get("cognitive_load") or 2),
                     deadline_day=dl_day_rescue,
-                    deadline_time="23:59",
-                    due=None,
+                    deadline_time=dl_time_rescue,
+                    due=due_rescue,
                     is_splittable=can_split_here,
                     min_chunk_min=15 if can_split_here else m_dur,
                     max_chunk_min=max(30, m_dur // 2) if can_split_here else max(180, m_dur),
@@ -1641,10 +1846,20 @@ def _repack_workbench_calendar(
             algorithm=algorithm,
             pinned_blocks=pass_pins,
         )
-        for rb in rescue_out.blocks:
-            if rb.task_id in missing_set:
-                accumulated_blocks.append(rb)
-                placed_synth_ids.add(rb.task_id)
+        if unlock_other_unhi:
+            # Accept global unhighlighted rearrangement only if strictly fewer tasks remain missing
+            next_placed = {rb.task_id for rb in rescue_out.blocks}
+            prev_missing = sum(1 for sid in meta_by_synth_tid if sid not in placed_synth_ids)
+            next_missing = sum(1 for sid in meta_by_synth_tid if sid not in next_placed)
+            if next_missing < prev_missing:
+                accumulated_blocks[:] = list(rescue_out.blocks)
+                placed_synth_ids.clear()
+                placed_synth_ids.update(next_placed)
+        else:
+            for rb in rescue_out.blocks:
+                if rb.task_id in missing_set:
+                    accumulated_blocks.append(rb)
+                    placed_synth_ids.add(rb.task_id)
 
     missing_unhi = [
         sid
@@ -1652,13 +1867,16 @@ def _repack_workbench_calendar(
         if sid not in placed_synth_ids and str(orig_meta.get("block_id") or "") not in highlighted_ids
     ]
     if missing_unhi:
-        _run_unhi_rescue_pass(missing_unhi, allow_next_week=False, allow_split=False)
+        _run_unhi_rescue_pass(missing_unhi, allow_next_week=False, allow_split=False, unlock_other_unhi=False)
         still_missing_unhi = [sid for sid in missing_unhi if sid not in placed_synth_ids]
         if still_missing_unhi:
-            _run_unhi_rescue_pass(still_missing_unhi, allow_next_week=True, allow_split=False)
+            _run_unhi_rescue_pass(still_missing_unhi, allow_next_week=False, allow_split=False, unlock_other_unhi=True)
+        still_missing_next = [sid for sid in missing_unhi if sid not in placed_synth_ids]
+        if still_missing_next:
+            _run_unhi_rescue_pass(still_missing_next, allow_next_week=True, allow_split=False, unlock_other_unhi=False)
         still_missing_split = [sid for sid in missing_unhi if sid not in placed_synth_ids]
         if still_missing_split:
-            _run_unhi_rescue_pass(still_missing_split, allow_next_week=True, allow_split=True)
+            _run_unhi_rescue_pass(still_missing_split, allow_next_week=True, allow_split=True, unlock_other_unhi=False)
 
     new_blocks: List[Dict[str, Any]] = []
     reserved_bids = {str(orig_meta.get("block_id") or "") for orig_meta in meta_by_synth_tid.values()}

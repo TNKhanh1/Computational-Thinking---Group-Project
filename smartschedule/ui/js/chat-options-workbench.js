@@ -153,6 +153,7 @@ function _buildCompactGridHtml({
   commitments,
   blocks,
   highlightSet,
+  highlightFixedSet = new Set(),
   interactive = false,
   showSleep = false,
   windowStartDay = 0,
@@ -248,14 +249,27 @@ function _buildCompactGridHtml({
       const height = Math.max(20, (e - s) * pxPerMin - 2);
       const evEndSlot = d * 96 + Math.floor(e / 15);
       const pastDim = evEndSlot <= nowSlot ? "opacity:0.38;pointer-events:none;" : "";
-      cellItems.push(`
-        <div class="wb-cal-block prev-cell-fixed"
-             data-wb-fixed-id="${esc(ev.event_id)}"
-             style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
-             title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
-          ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
-        </div>`);
+      const isNewFixed = !interactive && highlightFixedSet.has(String(ev.event_id || ""));
+      if (isNewFixed) {
+        cellItems.push(`
+          <div class="wb-cal-block prev-cell-new"
+               data-wb-fixed-id="${esc(ev.event_id)}"
+               style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}${pastDim}"
+               title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định [Mới]">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📌 ${esc(ev.title)}</div>
+            ${height >= 32 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+            ${height >= 50 ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
+          </div>`);
+      } else {
+        cellItems.push(`
+          <div class="wb-cal-block prev-cell-fixed"
+               data-wb-fixed-id="${esc(ev.event_id)}"
+               style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
+               title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
+            ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+          </div>`);
+      }
     }
 
     for (const { b, durMin, s, e, laneId } of dayStudy) {
@@ -286,6 +300,7 @@ function _buildCompactGridHtml({
               <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${isHi ? "📌 " : ""}${esc(b.title)}</span>
               <span style="display:inline-flex;align-items:center;gap:2px;">
                 <span class="mono" style="font-size:9.5px;opacity:.8;">${durMin}p</span>
+                <button type="button" class="wb-pin-toggle-btn" data-wb-rename-block="${esc(b.block_id)}" title="Đổi tên công việc">✏️</button>
                 <button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>
               </span>
             </div>
@@ -312,25 +327,25 @@ function _buildCompactGridHtml({
     </div>`;
 }
 
-export function openOptionPreviewModal(msgId, optionId, callbacks) {
+export function openOptionPreviewModal(msgId, optionId, callbacks, customCfg = null) {
   const modal = document.getElementById("optionPreviewModal");
   const body = document.getElementById("optionPreviewModalBody");
   const titleEl = document.getElementById("optionPreviewModalTitle");
   if (!modal || !body) return;
 
-  const msg = findChatMessageById(msgId);
-  const bundle = msg?.proposalBundle;
-  const opt = (bundle?.options || []).find((o) => o.option_id === optionId);
-  if (!bundle || !opt) return;
+  const msg = msgId ? findChatMessageById(msgId) : null;
+  const bundle = customCfg?.bundle || msg?.proposalBundle;
+  const opt = customCfg?.opt || (bundle?.options || []).find((o) => o.option_id === optionId);
+  if (!opt) return;
 
   if (titleEl) {
-    titleEl.textContent = `Xem trước lịch nháp — ${opt.title_vi}`;
+    titleEl.textContent = customCfg?.modalTitle || `Xem trước lịch nháp — ${opt.title_vi || "Phương án"}`;
   }
 
   const targetTidList =
     Array.isArray(opt.target_task_ids) && opt.target_task_ids.length
       ? opt.target_task_ids
-      : Array.isArray(bundle.target_task_ids)
+      : Array.isArray(bundle?.target_task_ids)
         ? bundle.target_task_ids
         : [];
   const targetTidSet = new Set(targetTidList.map((x) => String(x || "")).filter(Boolean));
@@ -344,28 +359,54 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
             .map((b) => b.block_id)
         )
       : rawHiSet;
+
+  const hiFixedSet = new Set((opt.highlight_fixed_ids || []).map((x) => String(x || "")).filter(Boolean));
+  const previewComm = opt.commitments || state.commitments;
+  if (hiFixedSet.size === 0 && bundle?.baseline_commitments?.fixed_events && previewComm?.fixed_events) {
+    const baseEvMap = new Map(
+      (bundle.baseline_commitments.fixed_events || []).map((fe) => [String(fe?.event_id || ""), JSON.stringify(fe)])
+    );
+    for (const fe of previewComm.fixed_events || []) {
+      const eid = String(fe?.event_id || "");
+      if (eid && (!baseEvMap.has(eid) || baseEvMap.get(eid) !== JSON.stringify(fe))) {
+        hiFixedSet.add(eid);
+      }
+    }
+  }
+
   const firstHiBlk = blocks.find((b) => hiSet.has(b.block_id)) || null;
-  const firstHiDay = firstHiBlk ? slotToDayIndex(firstHiBlk.start_slot) : 0;
+  let firstHiDay = firstHiBlk ? slotToDayIndex(firstHiBlk.start_slot) : 0;
+  if (!firstHiBlk && hiFixedSet.size > 0) {
+    const feHi = (previewComm?.fixed_events || []).find((fe) => hiFixedSet.has(String(fe?.event_id || "")));
+    const daysArr = Array.isArray(feHi?.day_of_week) ? feHi.day_of_week : [feHi?.day_of_week];
+    if (daysArr.some((d) => String(d || "").startsWith("Next "))) {
+      firstHiDay = 7;
+    }
+  }
   const previewWindowStart = firstHiDay >= 7 ? 7 : 0;
   const gridHtml = _buildCompactGridHtml({
-    commitments: opt.commitments || state.commitments,
+    commitments: previewComm,
     blocks,
     highlightSet: hiSet,
+    highlightFixedSet: hiFixedSet,
     interactive: false,
     showSleep: false,
     windowStartDay: previewWindowStart,
   });
 
+  const confirmLabel = customCfg?.confirmLabel || "✅ Xác nhận cập nhật vào lịch";
+  const showManualBtn = !customCfg?.hideManualBtn && Boolean(bundle && msgId);
+
   body.innerHTML = `
     <div class="preview-legend-bar">
-      <div><strong>📍 Vị trí đề xuất:</strong> <span class="mono" style="color:var(--p-accent);font-weight:700;">${esc(opt.placement_summary_vi)}</span></div>
+      <div><strong>📍 Vị trí đề xuất:</strong> <span class="mono" style="color:var(--p-accent);font-weight:700;">${esc(opt.placement_summary_vi || opt.title_vi || "")}</span></div>
       <div style="margin-left:auto;display:flex;gap:14px;flex-wrap:wrap;">
         <span><i class="preview-legend-dot is-old"></i>Lịch có sẵn (tô dịu theo theme)</span>
-        <span><i class="preview-legend-dot is-new"></i>Công việc mới thêm (Highlight)</span>
+        <span><i class="preview-legend-dot is-new"></i>${customCfg?.newLegendLabel || "Thay đổi / Mới thêm (Highlight)"}</span>
       </div>
     </div>
     <p style="font-size:12.5px;color:var(--p-muted);margin:0 0 8px;">
-      💡 <em>Lịch hiện tại của bạn chưa thay đổi. Chỉ khi bấm <strong>Xác nhận cập nhật</strong> bên dưới thì phương án này mới được lưu vào lịch.</em>
+      💡 <em>Lịch hiện tại của bạn chưa thay đổi. Chỉ khi bấm <strong>${esc(confirmLabel.replace(/^✅\s*/, ""))}</strong> bên dưới thì phương án này mới được lưu vào lịch.</em>
     </p>
     <div class="preview-mini-cal-scroll">
       ${gridHtml}
@@ -373,8 +414,8 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
     <div class="modal-footer" style="padding:12px 0 0;border-top:none;justify-content:space-between;">
       <button type="button" class="btn" id="btnPreviewBackToChat">← Quay lại Chatbot</button>
       <div style="display:flex;gap:8px;">
-        <button type="button" class="btn btn-tonal" id="btnPreviewOpenManual">🛠️ Chuyển sang Tự chỉnh thủ công</button>
-        <button type="button" class="btn btn-primary" id="btnPreviewAcceptOption">✅ Xác nhận cập nhật vào lịch</button>
+        ${showManualBtn ? `<button type="button" class="btn btn-tonal" id="btnPreviewOpenManual">🛠️ Chuyển sang Tự chỉnh thủ công</button>` : ""}
+        <button type="button" class="btn btn-primary" id="btnPreviewAcceptOption">${esc(confirmLabel)}</button>
       </div>
     </div>
   `;
@@ -386,9 +427,13 @@ export function openOptionPreviewModal(msgId, optionId, callbacks) {
     modal.classList.remove("open");
     openManualWorkbenchModal({ msgId, bundle }, callbacks);
   });
-  body.querySelector("#btnPreviewAcceptOption")?.addEventListener("click", () => {
+  body.querySelector("#btnPreviewAcceptOption")?.addEventListener("click", async () => {
     modal.classList.remove("open");
-    callbacks.onAcceptChatOption?.(msgId, opt);
+    if (typeof customCfg?.onAccept === "function") {
+      await customCfg.onAccept();
+    } else {
+      callbacks.onAcceptChatOption?.(msgId, opt);
+    }
   });
 
   modal.classList.add("open");
@@ -606,7 +651,31 @@ function _renderWorkbench(root, modal, callbacks) {
   if (wbState.inlineTool) {
     const it = wbState.inlineTool;
     const cell = wbState.trayCells.find((c) => c.cell_id === it.targetCellId);
-    if (it.mode === "SPLIT" && cell) {
+    const calBlk = it.targetBlockId ? wbState.scheduledBlocks.find((b) => b.block_id === it.targetBlockId) : null;
+    if (it.mode === "RENAME" && (cell || calBlk)) {
+      const targetItem = cell || calBlk;
+      const rawT = String(targetItem.title || "").replace(/\s*\(Phần\s*\d+\/\d+\)\s*$/, "").trim();
+      const durVal = Number(targetItem.duration_min || 60);
+      inlineToolHtml = `
+        <div class="wb-inline-tool-bar" style="display:flex;flex-direction:column;gap:6px;">
+          <div><strong>✏️ Đổi tên công việc "${esc(targetItem.title)}":</strong></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input type="text" id="inpWbRenameTitle" class="input" value="${esc(rawT)}" placeholder="Nhập tên công việc mới..." style="flex:1;min-width:140px;min-height:30px;padding:4px 8px;font-size:12.5px;" />
+            <button type="button" class="btn btn-sm btn-primary" id="btnWbSaveRename">Lưu tên</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-wb-cancel-tool>Hủy</button>
+          </div>
+          ${
+            cell && it.showDurQuick
+              ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                   <span style="font-size:11.5px;color:var(--p-muted);">Thời lượng:</span>
+                   ${[15, 30, 45, 60, 90, 120]
+                     .map((m) => `<button type="button" class="btn btn-sm ${durVal === m ? "btn-primary" : ""}" data-wb-quick-dur="${m}">${m}p</button>`)
+                     .join("")}
+                 </div>`
+              : ""
+          }
+        </div>`;
+    } else if (it.mode === "SPLIT" && cell) {
       const maxParts = Math.max(2, Math.min(6, Math.floor(cell.duration_min / 15)));
       const partBtns = [];
       for (let k = 2; k <= maxParts; k++) {
@@ -743,8 +812,9 @@ function _renderWorkbench(root, modal, callbacks) {
                   <input type="checkbox" data-wb-select-tray="${esc(c.cell_id)}" ${isSel ? "checked" : ""} />
                   <span style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.title)}</span>
                 </label>
-                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
                   <span class="badge badge-info mono">${c.duration_min}p</span>
+                  <button type="button" class="btn btn-ghost btn-icon btn-sm" data-wb-rename-cell="${esc(c.cell_id)}" title="Đổi tên công việc">✏️</button>
                   <button type="button" class="btn btn-ghost btn-icon btn-sm" data-wb-cell-menu-btn="${esc(c.cell_id)}" title="Công cụ">⋮</button>
                 </div>
               </div>
@@ -852,6 +922,15 @@ function _renderWorkbench(root, modal, callbacks) {
     restoredScroll.scrollTop = prevScrollTop;
     restoredScroll.scrollLeft = prevScrollLeft;
   }
+
+  if (wbState.inlineTool?.mode === "RENAME" && wbState.inlineTool?.autoFocus) {
+    wbState.inlineTool.autoFocus = false;
+    const renameInp = root.querySelector("#inpWbRenameTitle");
+    if (renameInp) {
+      renameInp.focus();
+      renameInp.select();
+    }
+  }
 }
 
 function _openTrayCellContextMenu(x, y, cellId, root, modal, callbacks) {
@@ -866,6 +945,7 @@ function _openTrayCellContextMenu(x, y, cellId, root, modal, callbacks) {
   const canMerge = wbState.selectedTrayIds.size >= 2;
 
   menu.innerHTML = `
+    <button type="button" class="wb-context-item" data-ctx-act="RENAME">✏️ Đổi tên công việc</button>
     <button type="button" class="wb-context-item" data-ctx-act="SPLIT" ${!canSplit ? "disabled" : ""}>✂️ Tách nhỏ ô này (Split)</button>
     <button type="button" class="wb-context-item" data-ctx-act="RESIZE">⏱️ Thay đổi thời lượng (${cell.duration_min}p)</button>
     <button type="button" class="wb-context-item" data-ctx-act="DEADLINE">📅 Đặt hạn chót (${_formatDueShortVi(cell.due)})</button>
@@ -874,7 +954,7 @@ function _openTrayCellContextMenu(x, y, cellId, root, modal, callbacks) {
   `;
   menu.hidden = false;
   const maxLeft = Math.max(12, window.innerWidth - 240);
-  const maxTop = Math.max(12, window.innerHeight - 190);
+  const maxTop = Math.max(12, window.innerHeight - 220);
   menu.style.left = `${Math.min(x, maxLeft)}px`;
   menu.style.top = `${Math.min(y, maxTop)}px`;
 
@@ -882,7 +962,9 @@ function _openTrayCellContextMenu(x, y, cellId, root, modal, callbacks) {
     btn.addEventListener("click", () => {
       const act = btn.getAttribute("data-ctx-act");
       _closeWbContextMenu();
-      if (act === "SPLIT") {
+      if (act === "RENAME") {
+        wbState.inlineTool = { mode: "RENAME", targetCellId: cellId, autoFocus: true };
+      } else if (act === "SPLIT") {
         wbState.inlineTool = { mode: "SPLIT", targetCellId: cellId };
       } else if (act === "RESIZE") {
         wbState.inlineTool = { mode: "RESIZE", targetCellId: cellId };
@@ -925,7 +1007,17 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
   let activeWbDrag = null;
   const clearWbGhosts = () => root.querySelectorAll(".wb-snap-ghost").forEach((g) => g.remove());
 
-  // Inline pin toggle buttons & Right-click on Left Calendar block -> Toggle Highlight Lock (Q2)
+  // Inline pin toggle & rename buttons on Left Calendar blocks -> Highlight Lock / Rename
+  root.querySelectorAll("[data-wb-rename-block]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const bid = btn.getAttribute("data-wb-rename-block");
+      if (!bid) return;
+      wbState.inlineTool = { mode: "RENAME", targetBlockId: bid, autoFocus: true };
+      _renderWorkbench(root, modal, callbacks);
+    });
+  });
+
   root.querySelectorAll("[data-wb-pin-btn]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1002,6 +1094,16 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     });
   });
 
+  root.querySelectorAll("[data-wb-rename-cell]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const cid = btn.getAttribute("data-wb-rename-cell");
+      if (!cid) return;
+      wbState.inlineTool = { mode: "RENAME", targetCellId: cid, autoFocus: true };
+      _renderWorkbench(root, modal, callbacks);
+    });
+  });
+
   root.querySelectorAll("[data-wb-cell-menu-btn]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1026,7 +1128,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       deadline_time: "23:59",
       due: _defaultRollingDueIso(wbState.commitments, wbState.windowStartDay || 0),
     });
-    wbState.inlineTool = { mode: "RESIZE", targetCellId: newId };
+    wbState.inlineTool = { mode: "RENAME", targetCellId: newId, showDurQuick: true, autoFocus: true };
     _renderWorkbench(root, modal, callbacks);
   });
 
@@ -1212,10 +1314,65 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     });
   });
 
+  const _applyWbRename = () => {
+    const rawName = root.querySelector("#inpWbRenameTitle")?.value.trim();
+    if (!rawName) return;
+    const it = wbState.inlineTool || {};
+    const applySplitSafeTitle = (origTitle, nextBase) => {
+      const mPart = String(origTitle || "").match(/\s*(\(Phần\s*\d+\/\d+\))\s*$/);
+      return mPart ? `${nextBase} ${mPart[1]}` : nextBase;
+    };
+    if (it.targetCellId) {
+      const cell = wbState.trayCells.find((c) => c.cell_id === it.targetCellId);
+      if (cell) {
+        cell.title = applySplitSafeTitle(cell.title, rawName);
+      }
+    } else if (it.targetBlockId) {
+      const blk = wbState.scheduledBlocks.find((b) => b.block_id === it.targetBlockId);
+      if (blk) {
+        const targetTid = String(blk.task_id || "");
+        blk.title = applySplitSafeTitle(blk.title, rawName);
+        if (targetTid) {
+          for (const sib of wbState.scheduledBlocks) {
+            if (String(sib.task_id || "") === targetTid) {
+              sib.title = applySplitSafeTitle(sib.title, rawName);
+            }
+          }
+          for (const tc of wbState.trayCells) {
+            if (String(tc.task_id || "") === targetTid) {
+              tc.title = applySplitSafeTitle(tc.title, rawName);
+            }
+          }
+        }
+      }
+    }
+    wbState.inlineTool = null;
+    _renderWorkbench(root, modal, callbacks);
+  };
+  root.querySelector("#btnWbSaveRename")?.addEventListener("click", _applyWbRename);
+  root.querySelector("#inpWbRenameTitle")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      _applyWbRename();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      wbState.inlineTool = null;
+      _renderWorkbench(root, modal, callbacks);
+    }
+  });
+
   const applyDur = (mins) => {
     const cid = wbState.inlineTool?.targetCellId;
     const cell = wbState.trayCells.find((c) => c.cell_id === cid);
     if (!cell) return;
+    if (wbState.inlineTool?.mode === "RENAME") {
+      const typed = root.querySelector("#inpWbRenameTitle")?.value.trim();
+      if (typed) cell.title = typed;
+      cell.duration_min = snap15(mins);
+      wbState.inlineTool.autoFocus = true;
+      _renderWorkbench(root, modal, callbacks);
+      return;
+    }
     cell.duration_min = snap15(mins);
     wbState.inlineTool = null;
     _renderWorkbench(root, modal, callbacks);

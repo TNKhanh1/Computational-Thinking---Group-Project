@@ -817,6 +817,55 @@ def handle_disruption_chat_turn(
             for b in rep_out.schedule.blocks
             if b.task_id not in non_pin_unplaced_tids
         ]
+        # Tier 2: Try rearranging ALL unhighlighted blocks cleanly (keeping only PINNED locked) before relaxing deadlines
+        multi_unhi_out, _, _ = ScheduleController.solve_adaptive(
+            profile=rescue_profile,
+            tasks=buffered_tasks,
+            algorithm=eff_algo,
+            pinned_blocks=list(pinned_models),
+        )
+        if len(multi_unhi_out.unplaced_tasks) < len(rep_out.schedule.unplaced_tasks):
+            from smartschedule.core.solvers.base_solver import BaseScheduler as _BS_M
+            from smartschedule.core.grid_manager import TimeGridManager as _TGM_M
+
+            for b in multi_unhi_out.blocks:
+                if b.block_id not in orig_pin_bids and b.state == "PINNED":
+                    b.state = "ACCEPTED"
+            m_total_slots = _BS_M.resolve_horizon_slots(
+                buffered_tasks,
+                week_start_iso=rescue_profile.planning_week_start,
+                horizon_days=getattr(rescue_profile, "horizon_days", 7),
+            )
+            m_grid = _TGM_M(total_slots=m_total_slots)
+            m_grid.initialize_from_profile(rescue_profile)
+            for rb in multi_unhi_out.blocks:
+                rb_len = rb.end_slot - rb.start_slot
+                if rb_len > 0 and m_grid.is_range_free(rb.start_slot, rb_len):
+                    m_grid.place_block(rb.start_slot, rb_len, rb.task_id, rb.title)
+            orig_map_m = {b.block_id: b for b in (base_schedule.blocks if base_schedule else [])}
+            m_changes: Dict[str, Any] = {}
+            for rb in multi_unhi_out.blocks:
+                LocalRepairEngine._record_move_change(m_changes, orig_map_m, rb)
+            rep_out = LocalRepairEngine._build_repair_output(
+                mode_name="LOCAL_INSERTION",
+                profile=rescue_profile,
+                grid=m_grid,
+                tasks=buffered_tasks,
+                original_blocks=list(base_schedule.blocks) if base_schedule else [],
+                repaired_blocks=multi_unhi_out.blocks,
+                unplaced_tasks=multi_unhi_out.unplaced_tasks,
+                changes=list(m_changes.values()),
+                d_start=d_start_slot,
+                d_end=d_end_slot,
+                exec_ms=rep_out.schedule.execution_time_ms,
+                week_start_iso=eff_profile.planning_week_start,
+            )
+            non_pin_unplaced_tids = {
+                str(u.get("task_id") or "")
+                for u in (rep_out.schedule.unplaced_tasks or [])
+                if str(u.get("task_id") or "") and str(u.get("reason_code") or "") != "PIN_CONFLICT"
+            }
+
         base_colliding_tids = {
             b.task_id
             for b in (base_schedule.blocks if base_schedule else [])
