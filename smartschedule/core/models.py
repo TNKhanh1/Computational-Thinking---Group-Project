@@ -9,7 +9,11 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
+from smartschedule.core.config import (
+    ALPHA_HEAVY_DEFAULT,
+    ALPHA_LIGHT_DEFAULT,
+    WAKE_UP_BUFFER_MIN,
+)
 from smartschedule.core.estimate_buffer import (
     normalize_habit,
     planned_duration_for_task_mode,
@@ -56,6 +60,12 @@ class SleepSchedule(BaseModel):
     daily_start_time: str = Field(default="23:30", description="Nightly sleep start time HH:MM")
     daily_end_time: str = Field(default="06:30", description="Morning wake-up time HH:MM")
     is_hard_lock: bool = Field(default=True, description="Hard constraint H2/H5: never schedule over sleep")
+    wake_up_buffer_min: int = Field(
+        default=WAKE_UP_BUFFER_MIN,
+        ge=0,
+        le=60,
+        description="Post-wake-up recovery buffer in minutes (default 15m; no study/task work scheduled)",
+    )
 
     @model_validator(mode="before")
     @classmethod

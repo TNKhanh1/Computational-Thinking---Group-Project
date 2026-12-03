@@ -22,6 +22,7 @@ import {
   fmtDDMM,
   fmtISODate,
   getSleepSegmentsForDay,
+  getWakeBufferSegmentsForDay,
   minToHHMM,
   parseHHMMToMin,
   parseWeekStartDate,
@@ -210,6 +211,23 @@ function _buildCompactGridHtml({
              style="top:${top}px;height:${height}px;${pastDim}"
              title="${esc(seg.label)} (Cố định)">
           <span>💤 ${esc(seg.label)}</span>
+        </div>`);
+    }
+
+    for (const wSeg of getWakeBufferSegmentsForDay(commitments?.sleep_schedule)) {
+      const s = Math.max(startHour * 60, wSeg.startMin);
+      const e = Math.min(endHour * 60, wSeg.endMin);
+      if (e <= s) continue;
+      const top = (s - startHour * 60) * pxPerMin;
+      const height = Math.max(13, (e - s) * pxPerMin - 1);
+      const segEndSlot = d * 96 + Math.floor(e / 15);
+      const pastDim = segEndSlot <= nowSlot ? "opacity:0.35;pointer-events:none;" : "";
+      cellItems.push(`
+        <div class="wb-cal-block prev-cell-wake-buffer"
+             data-wb-fixed-id="WAKE_BUFFER_DAY_${d}"
+             style="top:${top}px;height:${height}px;${pastDim}"
+             title="${esc(wSeg.label)} — Không xếp công việc trong 15 phút đầu sau khi thức dậy">
+          <span>☀️ ${esc(wSeg.shortLabel || wSeg.label)}</span>
         </div>`);
     }
 
@@ -518,7 +536,12 @@ function _flashCollisionElement(container, collision) {
   let el = null;
   if (collision.target_type === "HIGHLIGHTED_BLOCK" && collision.target_id) {
     el = container.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`);
-  } else if ((collision.target_type === "FIXED_EVENT" || collision.target_type === "SLEEP") && collision.target_id) {
+  } else if (
+    (collision.target_type === "FIXED_EVENT" ||
+      collision.target_type === "SLEEP" ||
+      collision.target_type === "WAKE_BUFFER") &&
+    collision.target_id
+  ) {
     el = container.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`);
   }
   if (!el && Number.isInteger(collision.day_index)) {
@@ -1145,6 +1168,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
   const _evictCollidingBlocksToTray = () => {
     const movedBack = [];
     const sleepSegs = getSleepSegmentsForDay(wbState.commitments?.sleep_schedule);
+    const wakeSegs = getWakeBufferSegmentsForDay(wbState.commitments?.sleep_schedule);
     const kept = [];
     for (const blk of wbState.scheduledBlocks || []) {
       const dIdx = slotToDayIndex(blk.start_slot);
@@ -1153,8 +1177,9 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       const bEndMin = bStartMin + bDurMin;
       const fixedEvs = expandFixedEventsForDay(wbState.commitments?.fixed_events || [], dIdx >= 0 ? dIdx : ((dIdx % 7) + 7) % 7);
       const hitsSleep = sleepSegs.some((seg) => bStartMin < seg.endMin && bEndMin > seg.startMin);
+      const hitsWake = wakeSegs.some((seg) => bStartMin < seg.endMin && bEndMin > seg.startMin);
       const hitsFixed = fixedEvs.some((ev) => bStartMin < ev.endMin && bEndMin > ev.startMin);
-      if (hitsSleep || hitsFixed) {
+      if (hitsSleep || hitsWake || hitsFixed) {
         wbState.highlightedIds.delete(blk.block_id);
         wbState.trayCells.push({
           cell_id: `CELL_${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
@@ -1189,7 +1214,12 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       callbacks.onToast?.("Giờ ngủ cần ít nhất 6 tiếng mỗi đêm.", "danger");
       return;
     }
-    wbState.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+    wbState.commitments.sleep_schedule = {
+      ...(wbState.commitments.sleep_schedule || {}),
+      daily_start_time: s,
+      daily_end_time: e,
+      is_hard_lock: true,
+    };
     const evicted = _evictCollidingBlocksToTray();
     wbState.inlineTool = null;
     callbacks.onToast?.(

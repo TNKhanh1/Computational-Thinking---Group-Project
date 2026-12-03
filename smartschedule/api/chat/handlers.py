@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import functools
 import inspect
+import os
 import re
 import time
 import uuid
@@ -93,6 +94,7 @@ from smartschedule.nlp.chat_brain import (
     BrainTaskSpec,
     BrainTaskUpdateSpec,
     ChatBrainPlan,
+    assess_prompt_complexity,
     get_chat_brain_status,
     plan_chat_turn_with_llm,
 )
@@ -483,6 +485,12 @@ def _finalize_solve_and_package(
 
     insights = ScheduleController.compute_schedule_insights(profile, out)
     sched_dict = out.model_dump()
+    deferred_conflicts = (extra_fields or {}).get("deferred_conflicts") if isinstance(extra_fields, dict) else None
+    deferred_unplaced = (extra_fields or {}).get("deferred_unplaced_items") if isinstance(extra_fields, dict) else None
+    if isinstance(deferred_unplaced, list) and deferred_unplaced:
+        existing_unp = list(sched_dict.get("unplaced_tasks") or [])
+        existing_unp.extend(item for item in deferred_unplaced if isinstance(item, dict))
+        sched_dict["unplaced_tasks"] = existing_unp
     sched_dict["unplaced"] = sched_dict["unplaced_tasks"]
     b_energies = insights.get("block_energies", {})
     for blk in sched_dict.get("blocks", []):
@@ -556,6 +564,17 @@ def _finalize_solve_and_package(
             else:
                 item_lines.append(f"• **{it_title}**: chưa xếp được")
         reply_vi = "Đã xếp lịch:\n" + "\n".join(item_lines)
+        if isinstance(deferred_conflicts, list) and deferred_conflicts and "Chưa xếp được" not in reply_vi:
+            def_lines = [
+                f"• **{d.get('title')}** ({d.get('start_time')}–{d.get('end_time')} · {d.get('days_vi')}) — trùng **{d.get('reason')}**"
+                for d in deferred_conflicts
+                if isinstance(d, dict) and d.get("title")
+            ]
+            if def_lines:
+                reply_vi += (
+                    f"\n\n⚠️ Chưa xếp được **{len(def_lines)}** lịch bị trùng (đã đưa vào mục **Chưa xếp được**):\n"
+                    + "\n".join(def_lines)
+                )
     elif len(multi_items) == 1 and multi_items[0]["kind"] == "habit":
         h_it = multi_items[0]
         h_blks = sorted(
@@ -660,6 +679,10 @@ def _finalize_solve_and_package(
         parse_ms=parse_ms,
     )
 
+    eff_quick_chips = list(quick_chips or [])
+    if not eff_quick_chips and isinstance(extra_fields, dict):
+        eff_quick_chips = list(extra_fields.get("deferred_quick_chips") or [])
+
     response = {
         "status": "APPLIED",
         "intent": intent,
@@ -675,7 +698,7 @@ def _finalize_solve_and_package(
         "thinking_summary": thinking_summary,
         "pending_draft": None,
         "missing_fields": [],
-        "quick_chips": list(quick_chips or []),
+        "quick_chips": eff_quick_chips,
         "mutated_task_id": mutated_task_id,
         "traced_task": traced_task,
         "remaining_estimation": remaining_estimation,
@@ -1191,6 +1214,127 @@ def _try_fast_path_draft_completion(
     )
 
 
+_PREFER_LLM_ADVISORY_RE = re.compile(
+    r"\b(?:nen\s|tai\s*sao|vi\s*sao|so\s*sanh|khac\s*(?:nhau|gi)|qua\s*tai|tu\s*van|goi\s*y)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_prefer_llm_over_regex(
+    prompt: str,
+    pending_draft: Optional[Dict[str, Any]],
+    llm_is_active: bool,
+) -> bool:
+    """Let the LLM handle complex, multi-intent, or advisory/comparison queries before rigid regex interceptors."""
+    if not llm_is_active:
+        return False
+    raw = str(prompt or "")
+    if "?" in raw:
+        return True
+    if assess_prompt_complexity(raw, pending_draft) == "COMPLEX":
+        return True
+    return bool(_PREFER_LLM_ADVISORY_RE.search(_strip_accents(raw).lower()))
+
+
+def _try_deterministic_rearrange_or_edit(
+    *,
+    prompt: str,
+    mode_hint: str,
+    pending_draft: Optional[Dict[str, Any]],
+    allow_chat_brain: bool,
+    payload: Dict[str, Any],
+    profile: CommitmentsProfile,
+    tasks_raw: List[Dict[str, Any]],
+    pinned_raw: List[Dict[str, Any]],
+    completed_blocks: Dict[str, Any],
+    now_day: str,
+    t0: float,
+    last_task_id: Optional[str],
+    finalize: Any,
+) -> Optional[Dict[str, Any]]:
+    if not (pending_draft and pending_draft.get("doc_conflict")) and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN"):
+        rearrange_req = detect_rearrange_request(
+            prompt,
+            has_tasks=bool(tasks_raw),
+            has_new_attachments=bool(payload.get("attachments")),
+        )
+        if rearrange_req is not None:
+            r_mode = rearrange_req["mode"]
+            hint_tids = payload.get("target_task_ids_hint") if isinstance(payload.get("target_task_ids_hint"), list) else None
+            reordered_tasks, ordered_ids, r_summary_vi = apply_task_ordering_transform(
+                tasks_raw,
+                mode=r_mode,
+                target_ids=hint_tids,
+            )
+            ordered_set = set(ordered_ids)
+            unpinned_raw = [
+                p
+                for p in (pinned_raw or [])
+                if not isinstance(p, dict) or str(p.get("task_id") or "") not in ordered_set
+            ]
+            has_re_dag = any(bool(t.get("depends_on")) for t in reordered_tasks if str(t.get("task_id") or "") in ordered_set)
+            return finalize(
+                intent="REARRANGE_TASKS",
+                profile=profile,
+                tasks_raw=reordered_tasks,
+                pinned_raw=unpinned_raw,
+                completed_blocks=completed_blocks,
+                mutated_task_id=None,
+                context_note_vi=f"Sắp xếp lại {len(ordered_ids)} công việc theo chế độ `{r_mode}` mà không tạo task trùng.",
+                reply_vi=r_summary_vi,
+                pattern_rules=([P10_RULE] if has_re_dag else None),
+                has_dag=has_re_dag,
+                extra_fields={
+                    "rearrange_mode": r_mode,
+                    "target_task_ids": ordered_ids,
+                    "created_task_ids": ordered_ids,
+                },
+            )
+
+    if (
+        not pending_draft
+        and not payload.get("attachments")
+        and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
+        and (tasks_raw or payload.get("is_pending_proposal_edit"))
+        and (
+            is_schedule_modification_prompt(
+                prompt,
+                has_tasks_or_proposal=True,
+                tasks_raw=tasks_raw,
+                last_task_id=last_task_id,
+            )
+            or is_existing_task_placement_edit(prompt, tasks_raw, last_task_id=last_task_id)
+        )
+    ):
+        conv_edit = apply_conversational_schedule_edit(
+            prompt=prompt,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            completed_blocks=completed_blocks,
+            now_day=now_day,
+            t0=t0,
+            finalize_fn=finalize,
+            current_schedule=payload.get("current_schedule") if isinstance(payload, dict) else None,
+            pending_target_ids=(
+                payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint")
+                if isinstance(payload, dict)
+                else None
+            ),
+            last_task_id=last_task_id,
+            is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
+            past_time_checker=_build_past_time_clarification,
+            parser_engine_used="deterministic_edit",
+            parse_ms=0.0,
+        )
+        if conv_edit.get("status") != "NEEDS_CLARIFICATION" or not allow_chat_brain or len(tasks_raw) >= 2:
+            if conv_edit.get("status") == "NEEDS_CLARIFICATION" and conv_edit.get("new_task_suspected"):
+                conv_edit = None
+            if conv_edit is not None:
+                return conv_edit
+    return None
+
+
 def process_chat_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a single conversational scheduling turn cleanly in < 10s SLA."""
     llm_error: Dict[str, Any] = {}
@@ -1502,106 +1646,49 @@ def _process_chat_turn_impl(
     if progress_fast is not None:
         return progress_fast
 
-    # Context-aware follow-up rearrangement & difficulty/priority/duration sorting (0ms, no LLM needed)
-    if not (pending_draft and pending_draft.get("doc_conflict")) and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN"):
-        rearrange_req = detect_rearrange_request(
-            prompt,
-            has_tasks=bool(tasks_raw),
-            has_new_attachments=bool(payload.get("attachments")),
-        )
-        if rearrange_req is not None:
-            r_mode = rearrange_req["mode"]
-            hint_tids = payload.get("target_task_ids_hint") if isinstance(payload.get("target_task_ids_hint"), list) else None
-            reordered_tasks, ordered_ids, r_summary_vi = apply_task_ordering_transform(
-                tasks_raw,
-                mode=r_mode,
-                target_ids=hint_tids,
-            )
-            ordered_set = set(ordered_ids)
-            unpinned_raw = [
-                p
-                for p in (pinned_raw or [])
-                if not isinstance(p, dict) or str(p.get("task_id") or "") not in ordered_set
-            ]
-            has_re_dag = any(bool(t.get("depends_on")) for t in reordered_tasks if str(t.get("task_id") or "") in ordered_set)
-            return finalize(
-                intent="REARRANGE_TASKS",
-                profile=profile,
-                tasks_raw=reordered_tasks,
-                pinned_raw=unpinned_raw,
-                completed_blocks=completed_blocks,
-                mutated_task_id=None,
-                context_note_vi=f"Sắp xếp lại {len(ordered_ids)} công việc theo chế độ `{r_mode}` mà không tạo task trùng.",
-                reply_vi=r_summary_vi,
-                pattern_rules=([P10_RULE] if has_re_dag else None),
-                has_dag=has_re_dag,
-                extra_fields={
-                    "rearrange_mode": r_mode,
-                    "target_task_ids": ordered_ids,
-                    "created_task_ids": ordered_ids,
-                },
-            )
-
-    # Conversational schedule modification interceptor (active proposal edits & live schedule tweaks)
     allow_chat_brain = (
         mode_hint in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and not (pending_draft and pending_draft.get("doc_conflict"))
         and not (pending_draft and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP"))
     )
-    if (
-        not pending_draft
-        and not payload.get("attachments")
-        and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
-        and (tasks_raw or payload.get("is_pending_proposal_edit"))
-        and (
-            is_schedule_modification_prompt(
-                prompt,
-                has_tasks_or_proposal=True,
-                tasks_raw=tasks_raw,
-                last_task_id=last_task_id,
-            )
-            or is_existing_task_placement_edit(prompt, tasks_raw, last_task_id=last_task_id)
-        )
-    ):
-        conv_edit = apply_conversational_schedule_edit(
+    api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
+    deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None
+    provider_ov = str(payload.get("llm_provider") or "").strip() or None
+    llm_attempted = False
+    if allow_chat_brain and get_chat_brain_status(
+        api_key_override=api_key_ov,
+        deepseek_api_key_override=deepseek_key_ov,
+        provider_override=provider_ov,
+    ).get("llm_active"):
+        llm_attempted = True
+
+    llm_ready_for_bypass = bool(
+        llm_attempted
+        and not (os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1")
+    )
+    prefer_llm_first = _should_prefer_llm_over_regex(prompt, pending_draft, llm_ready_for_bypass)
+
+    if not prefer_llm_first:
+        pre_det = _try_deterministic_rearrange_or_edit(
             prompt=prompt,
+            mode_hint=mode_hint,
+            pending_draft=pending_draft,
+            allow_chat_brain=allow_chat_brain,
+            payload=payload,
             profile=profile,
             tasks_raw=tasks_raw,
             pinned_raw=pinned_raw,
             completed_blocks=completed_blocks,
             now_day=now_day,
             t0=t0,
-            finalize_fn=finalize,
-            current_schedule=payload.get("current_schedule") if isinstance(payload, dict) else None,
-            pending_target_ids=(
-                payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint")
-                if isinstance(payload, dict)
-                else None
-            ),
             last_task_id=last_task_id,
-            is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
-            past_time_checker=_build_past_time_clarification,
-            parser_engine_used="deterministic_edit",
-            parse_ms=0.0,
+            finalize=finalize,
         )
-        if conv_edit.get("status") != "NEEDS_CLARIFICATION" or not allow_chat_brain or len(tasks_raw) >= 2:
-            if conv_edit.get("status") == "NEEDS_CLARIFICATION" and conv_edit.get("new_task_suspected"):
-                conv_edit = None
-            if conv_edit is not None:
-                return conv_edit
+        if pre_det is not None:
+            return pre_det
 
     # LLM-First Structured Action Planner (Gemini Flash / DeepSeek Chat + full chat memory & live schedule)
-    llm_attempted = False
-    api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
-    deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None
-    provider_ov = str(payload.get("llm_provider") or "").strip() or None
     if allow_chat_brain:
-        if get_chat_brain_status(
-            api_key_override=api_key_ov,
-            deepseek_api_key_override=deepseek_key_ov,
-            provider_override=provider_ov,
-        ).get("llm_active"):
-            llm_attempted = True
         brain_res = plan_chat_turn_with_llm(
             prompt=prompt,
             profile=profile,
@@ -1621,6 +1708,8 @@ def _process_chat_turn_impl(
             completed_blocks=completed_blocks,
             is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")),
             pending_target_task_ids=payload.get("pending_target_task_ids") or payload.get("target_task_ids_hint"),
+            completed_history=payload.get("completed_history"),
+            pending_proposal_bundle=payload.get("pending_proposal_bundle"),
         )
         if brain_res is not None:
             brain_plan, brain_meta = brain_res
@@ -1650,6 +1739,25 @@ def _process_chat_turn_impl(
             )
             if executed is not None:
                 return executed
+
+    if prefer_llm_first:
+        fallback_det = _try_deterministic_rearrange_or_edit(
+            prompt=prompt,
+            mode_hint=mode_hint,
+            pending_draft=pending_draft,
+            allow_chat_brain=allow_chat_brain,
+            payload=payload,
+            profile=profile,
+            tasks_raw=tasks_raw,
+            pinned_raw=pinned_raw,
+            completed_blocks=completed_blocks,
+            now_day=now_day,
+            t0=t0,
+            last_task_id=last_task_id,
+            finalize=finalize,
+        )
+        if fallback_det is not None:
+            return fallback_det
 
     effective_draft = None if (pending_draft and pending_draft.get("intent") == "LLM_FOLLOWUP") else pending_draft
     if not effective_draft and not payload.get("attachments") and mode_hint in ("", "AUTO"):

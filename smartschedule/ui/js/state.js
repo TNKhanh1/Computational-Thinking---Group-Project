@@ -27,6 +27,7 @@ export const state = {
   completedHistory: [], // persisted log of completed tasks
   unconfirmedPastBlocks: [], // past blocks awaiting user confirmation (frozen in past, red highlight)
   incompletePastLogs: [], // missed past windows logged when user clicks 'Chưa hoàn thành'
+  deferredUnplacedItems: [], // deferred conflict items (DEFERRED_FE_* / DEFERRED_TASK_*) pending user adjustment
   pastDrawerExpanded: false, // bottom-left '^' bar expanded state
   pastDueExpanded: false, // collapsible 'Những việc quá hạn' bar state
   unplacedExpanded: false, // collapsible 'Chưa xếp được' bar state

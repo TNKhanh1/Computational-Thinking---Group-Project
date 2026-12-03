@@ -489,6 +489,8 @@ def _build_grid_with_pins(
     for idx, state in enumerate(gm.grid):
         if state == gm.STATE_SLEEP:
             reason_by_slot[idx] = sleep_desc
+        elif state == gm.STATE_WAKE_BUFFER:
+            reason_by_slot[idx] = gm.labels[idx] or "15 phút nghỉ sau khi thức dậy"
         elif state.startswith(f"{gm.STATE_OCCUPIED}:"):
             eid = state.split(":", 1)[1]
             ev = ev_by_id.get(eid)
@@ -716,7 +718,7 @@ def _range_restates_one_item(gm: TimeGridManager, abs_start: int, abs_end: int) 
     if abs_end <= abs_start:
         return False
     tag = gm.grid[abs_start]
-    if tag == gm.STATE_FREE or tag == gm.STATE_SLEEP or tag.startswith(gm.STATE_REST):
+    if tag == gm.STATE_FREE or tag == gm.STATE_SLEEP or tag == gm.STATE_WAKE_BUFFER or tag.startswith(gm.STATE_REST):
         return False
     if any(gm.grid[s] != tag for s in range(abs_start, abs_end)):
         return False
@@ -832,10 +834,13 @@ def validate_fixed_interval_against_definition(
     prompt_prefix: str = "",
     blocks_raw: Optional[List[Dict[str, Any]]] = None,
     tasks_raw: Optional[List[Dict[str, Any]]] = None,
+    allow_wake_buffer: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     DEF-2: Strictly prevent explicit fixed intervals or fixed recurring events from overlapping
     SLEEP (`H2`), MEAL/ACADEMIC_CLASS/OCCUPIED (`H1`), or PINNED blocks (`H3`).
+    Study tasks are also prevented from overlapping `WAKE_BUFFER` (15m after waking up),
+    whereas recurring fixed commitments / official classes (`ADD_RECURRING` / `FIXED_EVENT`) are allowed.
     When overlapping only UNHIGHLIGHTED blocks, verify whether rearranging unhighlighted blocks
     keeps them feasible before ever reporting a conflict.
     """
@@ -854,6 +859,11 @@ def validate_fixed_interval_against_definition(
     if e_off == s_off:
         return None
 
+    is_fixed_commitment = (
+        allow_wake_buffer
+        or str(intent or "").upper() == "ADD_RECURRING"
+        or (isinstance(pending_draft, dict) and pending_draft.get("target_kind") == "FIXED_EVENT")
+    )
     conflict_day_idx: Optional[int] = None
     conflict_day_label: Optional[str] = None
     conflict_reason: Optional[str] = None
@@ -878,10 +888,13 @@ def validate_fixed_interval_against_definition(
         req_slot_ranges.append((day_lbl, d_idx, slot_ranges))
         for s_rng in slot_ranges:
             for abs_s in s_rng:
-                if gm.grid[abs_s] != gm.STATE_FREE:
+                cell_st = gm.grid[abs_s]
+                if cell_st == gm.STATE_WAKE_BUFFER and is_fixed_commitment:
+                    continue
+                if cell_st != gm.STATE_FREE:
                     conflict_day_idx = d_idx
                     conflict_day_label = day_lbl
-                    conflict_reason = reason_by_slot.get(abs_s) or "lịch cố định hoặc giờ ngủ"
+                    conflict_reason = reason_by_slot.get(abs_s) or "lịch cố định, giờ ngủ hoặc 15 phút nghỉ sau khi thức dậy"
                     break
             if conflict_reason:
                 break
@@ -1006,6 +1019,15 @@ def validate_fixed_interval_against_definition(
             max_chips=3 - len(safe_chips),
         )
         safe_chips.extend(c for c in tier2_chips if c["prompt"] not in seen_c)
+    if "bữa ăn" in str(conflict_reason or "").lower() and len(safe_chips) < 4:
+        meal_chip_prompt = f"Dời bữa ăn bị trùng sang khung khác để xếp {title} ({start_time}–{end_time})"
+        if not any(isinstance(c, dict) and c.get("prompt") == meal_chip_prompt for c in safe_chips):
+            safe_chips.append(
+                {
+                    "label": f"🍽️ Dời bữa ăn để xếp {title}",
+                    "prompt": meal_chip_prompt,
+                }
+            )
     for ch in safe_chips:
         if isinstance(ch, dict):
             ch["is_conflict_fix"] = True
@@ -1029,6 +1051,13 @@ def validate_fixed_interval_against_definition(
         plan_summary_vi=f"Chặn DEF-2 do trùng {conflict_reason}.",
     )
     out["conflict"] = "DEFINITION_OVERLAP"
+    out["conflict_detail"] = {
+        "title": title,
+        "start_time": start_time,
+        "end_time": end_time,
+        "day_vi": day_vi,
+        "reason": conflict_reason,
+    }
     return out
 
 
@@ -1173,15 +1202,10 @@ def _normalize_fixed_event_days(raw_days_in: Optional[List[str]]) -> Tuple[Any, 
     return valid_days, list(valid_days)
 
 
-def _prompt_has_duration_or_time_range(raw_prompt: str, pending_draft: Optional[Dict[str, Any]] = None) -> bool:
-    """DEF-1 check for recurring events: ensure user gave either an explicit range, end clock, or duration."""
-    if not str(raw_prompt or "").strip():
-        return True
-    if isinstance(pending_draft, dict):
-        part = pending_draft.get("partial_fixed_event") or pending_draft.get("partial_task") or pending_draft
-        if isinstance(part, dict) and (part.get("end_time") or part.get("duration_min")):
-            return True
-    norm = _strip_accents(raw_prompt).lower().strip()
+def _text_has_duration_or_time_range(raw_text: str) -> bool:
+    norm = _strip_accents(raw_text).lower().strip()
+    if not norm:
+        return False
     s_t, e_t = _extract_time_range(norm)
     if s_t and e_t:
         return True
@@ -1193,6 +1217,59 @@ def _prompt_has_duration_or_time_range(raw_prompt: str, pending_draft: Optional[
     if re.search(r"\b(?:nua\s*(?:tieng|gio)|(?:den|toi|ket\s*thuc|het\s*luc)\s*\d{1,2}(?::\d{2}|h|g)?)\b", norm):
         return True
     return False
+
+
+def _prompt_has_duration_or_time_range(
+    raw_prompt: str,
+    pending_draft: Optional[Dict[str, Any]] = None,
+    *,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
+    has_explicit_end_time: bool = False,
+) -> bool:
+    """DEF-1 check for recurring events: ensure user gave either an explicit range, end clock, or duration."""
+    if not str(raw_prompt or "").strip():
+        return True
+    if isinstance(pending_draft, dict):
+        part = pending_draft.get("partial_fixed_event") or pending_draft.get("partial_task") or pending_draft
+        if isinstance(part, dict) and (part.get("end_time") or part.get("duration_min")):
+            return True
+    if _text_has_duration_or_time_range(raw_prompt):
+        return True
+    if has_explicit_end_time and chat_history:
+        norm_cur = _strip_accents(raw_prompt).lower().strip()
+        has_new_clock = bool(re.search(r"\b\d{1,2}\s*(?::\d{2}|h\d{0,2}|g\d{0,2})\b", norm_cur))
+        if not has_new_clock:
+            user_hist = [
+                str(m.get("text") or m.get("content") or "")
+                for m in list(chat_history)
+                if isinstance(m, dict) and str(m.get("role") or "").lower() == "user"
+            ]
+            for prev_txt in reversed(user_hist[-2:]):
+                if _text_has_duration_or_time_range(prev_txt):
+                    return True
+    return False
+
+
+def _format_deferred_conflicts_vi(deferred_items: List[Dict[str, Any]]) -> str:
+    """Format a concise Vietnamese notice for conflicting items deferred out of a batch."""
+    if not deferred_items:
+        return ""
+    lines = []
+    for item in deferred_items:
+        title = str(item.get("title") or "Công việc")
+        st = str(item.get("start_time") or "")
+        en = str(item.get("end_time") or "")
+        days_vi = str(item.get("days_vi") or "")
+        reason = str(item.get("reason") or "trùng lịch")
+        span = f"{st}–{en}" if (st and en) else ""
+        where = f"{span} · {days_vi}".strip(" ·")
+        loc_part = f" ({where})" if where else ""
+        lines.append(f"• **{title}**{loc_part} — trùng **{reason}**")
+    return (
+        f"⚠️ Chưa xếp được **{len(deferred_items)}** lịch bị trùng (đã đưa vào mục **Chưa xếp được**):\n"
+        + "\n".join(lines)
+        + "\nBạn có thể đổi giờ cho các lịch này hoặc dời khung giờ bị trùng nhé."
+    )
 
 
 def _build_fixed_event_duration_chips(
@@ -2504,6 +2581,10 @@ def _execute_brain_plan_inner(
                         meta=meta,
                     )
                 )
+            added_fixed_events: List[Dict[str, Any]] = []
+            skipped_conflict_events: List[Dict[str, Any]] = []
+            first_fe_overlap_resp: Optional[Dict[str, Any]] = None
+            chat_hist_fe = payload.get("chat_history") if isinstance(payload, dict) else None
             for idx_ev, ev in enumerate(ev_specs):
                 s_t = _normalize_hhmm(ev.start_time)
                 e_t = _normalize_hhmm(ev.end_time)
@@ -2512,7 +2593,16 @@ def _execute_brain_plan_inner(
                 if cat not in _VALID_FIXED_CATEGORIES:
                     cat = "ACADEMIC_CLASS"
 
-                if ev.title and s_t and not _prompt_has_duration_or_time_range(raw_prompt, pending_draft):
+                if (
+                    ev.title
+                    and s_t
+                    and not _prompt_has_duration_or_time_range(
+                        raw_prompt,
+                        pending_draft,
+                        chat_history=chat_hist_fe,
+                        has_explicit_end_time=bool(e_t),
+                    )
+                ):
                     fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins)
                     return _rollback(
                         _non_applied(
@@ -2600,6 +2690,26 @@ def _execute_brain_plan_inner(
                     tasks_raw=work_tasks,
                 )
                 if overlap_resp is not None:
+                    if len(ev_specs) >= 2:
+                        if first_fe_overlap_resp is None:
+                            first_fe_overlap_resp = overlap_resp
+                        c_detail = overlap_resp.get("conflict_detail") or {}
+                        days_vi_str = ", ".join(_WEEKDAY_VI_MAP.get(d, d) for d in days_to_check)
+                        skipped_conflict_events.append(
+                            {
+                                "kind": "FIXED_EVENT",
+                                "title": ev.title.strip(),
+                                "day_of_week": day_val,
+                                "days_vi": str(c_detail.get("day_vi") or days_vi_str),
+                                "start_time": s_t,
+                                "end_time": e_t,
+                                "duration_min": dur_ev,
+                                "category": cat,
+                                "reason": str(c_detail.get("reason") or "lịch cố định"),
+                                "quick_chips": list(overlap_resp.get("quick_chips") or []),
+                            }
+                        )
+                        continue
                     return _rollback(overlap_resp)
 
                 if _hhmm_to_min(e_t) < _hhmm_to_min(s_t):
@@ -2628,6 +2738,7 @@ def _execute_brain_plan_inner(
                 comm_updated = work_profile.model_dump(mode="json")
                 comm_updated.setdefault("fixed_events", []).append(new_event.model_dump(mode="json"))
                 work_profile = CommitmentsProfile.model_validate(comm_updated)
+                added_fixed_events.append(new_event.model_dump(mode="json"))
                 try:
                     s_off_fe = parse_time_to_slot_offset(s_t, is_end_or_deadline=False)
                     e_off_fe = parse_time_to_slot_offset(e_t, is_end_or_deadline=True)
@@ -2642,6 +2753,62 @@ def _execute_brain_plan_inner(
                     pass
                 notes_vi.append(f"Thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
                 default_replies.append(f"Đã thêm lịch lặp **{new_event.title}** ({s_t}–{e_t}).")
+
+            if not added_fixed_events and skipped_conflict_events:
+                if len(skipped_conflict_events) == 1 and first_fe_overlap_resp is not None:
+                    return _rollback(first_fe_overlap_resp)
+                combined_msg = _format_deferred_conflicts_vi(skipped_conflict_events)
+                combined_chips = list(
+                    (first_fe_overlap_resp or {}).get("quick_chips")
+                    or (skipped_conflict_events[0].get("quick_chips") or [])
+                )
+                out_all_fe = _non_applied(
+                    status="NEEDS_CLARIFICATION",
+                    intent="ADD_RECURRING",
+                    reply_vi=combined_msg,
+                    profile=profile,
+                    tasks_raw=tasks_raw,
+                    pinned_raw=pinned_raw,
+                    t0=t0,
+                    pending_draft=(first_fe_overlap_resp or {}).get("pending_draft"),
+                    missing_fields=["time_range"],
+                    quick_chips=combined_chips,
+                    meta=meta,
+                    plan_summary_vi="Chặn DEF-2: toàn bộ lịch lặp đều trùng lịch cố định.",
+                )
+                out_all_fe["conflict"] = "DEFINITION_OVERLAP"
+                out_all_fe["deferred_conflicts"] = list(skipped_conflict_events)
+                return _rollback(out_all_fe)
+
+            if added_fixed_events and skipped_conflict_events:
+                existing_def = list(extra_fields.get("deferred_conflicts") or [])
+                existing_unp = list(extra_fields.get("deferred_unplaced_items") or [])
+                base_idx_fe = len(existing_unp)
+                for off_i, d_item in enumerate(skipped_conflict_events):
+                    existing_def.append(d_item)
+                    existing_unp.append(
+                        {
+                            "task_id": f"DEFERRED_FE_{base_idx_fe + off_i + 1}",
+                            "title": d_item["title"],
+                            "duration_min": d_item["duration_min"],
+                            "reason_code": "CONFLICT_DEFERRED",
+                            "reason": f"Trùng {d_item['reason']} ({d_item['start_time']}–{d_item['end_time']} · {d_item['days_vi']})",
+                            "kind": "FIXED_EVENT",
+                            "start_time": d_item["start_time"],
+                            "end_time": d_item["end_time"],
+                            "days_vi": d_item["days_vi"],
+                            "day_of_week": d_item.get("day_of_week"),
+                            "category": d_item.get("category") or "ACADEMIC_CLASS",
+                        }
+                    )
+                extra_fields["deferred_conflicts"] = existing_def
+                extra_fields["deferred_unplaced_items"] = existing_unp
+                extra_fields["deferred_quick_chips"] = list(
+                    (skipped_conflict_events[0].get("quick_chips") or [])[:4]
+                )
+                def_msg_fe = _format_deferred_conflicts_vi(skipped_conflict_events)
+                notes_vi.append(def_msg_fe)
+                default_replies.append(def_msg_fe)
 
         elif act == "ADD_TASKS":
             specs = list(plan.tasks_to_add or [])
@@ -2733,6 +2900,8 @@ def _execute_brain_plan_inner(
                     specs = specs + recovered_specs
             skipped_past_tasks: List[Dict[str, str]] = []
             first_past_resp: Optional[Dict[str, Any]] = None
+            skipped_conflict_tasks: List[Dict[str, Any]] = []
+            first_task_conflict_resp: Optional[Dict[str, Any]] = None
 
             base_ts = int(time.time() * 1000) % 100000
             start_work_idx = len(work_tasks)
@@ -2982,6 +3151,29 @@ def _execute_brain_plan_inner(
                         tasks_raw=work_tasks,
                     )
                     if over_resp is not None:
+                        if len(specs) >= 2:
+                            if first_task_conflict_resp is None:
+                                first_task_conflict_resp = over_resp
+                            c_det = over_resp.get("conflict_detail") or {}
+                            skipped_conflict_tasks.append(
+                                {
+                                    "kind": "TASK",
+                                    "title": title,
+                                    "day_of_week": target_day,
+                                    "days_vi": str(c_det.get("day_vi") or _WEEKDAY_VI_MAP.get(target_day, target_day)),
+                                    "start_time": s_time,
+                                    "end_time": e_time,
+                                    "duration_min": over_dur,
+                                    "category": cat,
+                                    "priority": max(1, min(5, int(spec.priority or 3))),
+                                    "cognitive_load": max(1, min(3, int(spec.cognitive_load or 2))),
+                                    "deadline_day": target_day,
+                                    "deadline_time": dl_time,
+                                    "reason": str(c_det.get("reason") or "lịch cố định hoặc giờ ngủ"),
+                                    "quick_chips": list(over_resp.get("quick_chips") or []),
+                                }
+                            )
+                            continue
                         return _rollback(over_resp)
 
                 if has_explicit_window and s_time and e_time:
@@ -3015,6 +3207,29 @@ def _execute_brain_plan_inner(
                         tasks_raw=work_tasks,
                     )
                     if overlap_resp is not None:
+                        if len(specs) >= 2:
+                            if first_task_conflict_resp is None:
+                                first_task_conflict_resp = overlap_resp
+                            c_det = overlap_resp.get("conflict_detail") or {}
+                            skipped_conflict_tasks.append(
+                                {
+                                    "kind": "TASK",
+                                    "title": title,
+                                    "day_of_week": target_day,
+                                    "days_vi": str(c_det.get("day_vi") or _WEEKDAY_VI_MAP.get(target_day, target_day)),
+                                    "start_time": s_time,
+                                    "end_time": e_time,
+                                    "duration_min": dur_min,
+                                    "category": cat,
+                                    "priority": max(1, min(5, int(spec.priority or 3))),
+                                    "cognitive_load": max(1, min(3, int(spec.cognitive_load or 2))),
+                                    "deadline_day": target_day,
+                                    "deadline_time": dl_time,
+                                    "reason": str(c_det.get("reason") or "lịch cố định hoặc giờ ngủ"),
+                                    "quick_chips": list(overlap_resp.get("quick_chips") or []),
+                                }
+                            )
+                            continue
                         return _rollback(overlap_resp)
 
                     day_iso = _date_iso_for_weekday(work_profile, target_day)
@@ -3333,6 +3548,31 @@ def _execute_brain_plan_inner(
                     "keyword_hashes": last_lt.get("keyword_hashes"),
                 }
             if not created_ids:
+                if skipped_conflict_tasks:
+                    if len(skipped_conflict_tasks) == 1 and first_task_conflict_resp is not None:
+                        return _rollback(first_task_conflict_resp)
+                    comb_task_msg = _format_deferred_conflicts_vi(skipped_conflict_tasks)
+                    comb_task_chips = list(
+                        (first_task_conflict_resp or {}).get("quick_chips")
+                        or (skipped_conflict_tasks[0].get("quick_chips") or [])
+                    )
+                    out_all_tk = _non_applied(
+                        status="NEEDS_CLARIFICATION",
+                        intent="ADD_TASK",
+                        reply_vi=comb_task_msg,
+                        profile=profile,
+                        tasks_raw=tasks_raw,
+                        pinned_raw=pinned_raw,
+                        t0=t0,
+                        pending_draft=(first_task_conflict_resp or {}).get("pending_draft"),
+                        missing_fields=["time_range"],
+                        quick_chips=comb_task_chips,
+                        meta=meta,
+                        plan_summary_vi="Chặn DEF-2: toàn bộ công việc đều trùng lịch cố định.",
+                    )
+                    out_all_tk["conflict"] = "DEFINITION_OVERLAP"
+                    out_all_tk["deferred_conflicts"] = list(skipped_conflict_tasks)
+                    return _rollback(out_all_tk)
                 if skipped_past_tasks and first_past_resp is not None:
                     return _rollback(first_past_resp)
                 if redirected_avoid_update:
@@ -3347,6 +3587,40 @@ def _execute_brain_plan_inner(
                 )
                 notes_vi.append(f"Đã bỏ qua việc quá hạn: {past_str}.")
                 default_replies.insert(0, f"⚠️ Đã bỏ qua vì quá hạn: {past_str}.")
+            if skipped_conflict_tasks:
+                existing_def = list(extra_fields.get("deferred_conflicts") or [])
+                existing_unp = list(extra_fields.get("deferred_unplaced_items") or [])
+                base_idx_tk = len(existing_unp)
+                for off_i, d_item in enumerate(skipped_conflict_tasks):
+                    existing_def.append(d_item)
+                    existing_unp.append(
+                        {
+                            "task_id": f"DEFERRED_TASK_{base_idx_tk + off_i + 1}",
+                            "title": d_item["title"],
+                            "duration_min": d_item["duration_min"],
+                            "reason_code": "CONFLICT_DEFERRED",
+                            "reason": f"Trùng {d_item['reason']} ({d_item['start_time']}–{d_item['end_time']} · {d_item['days_vi']})",
+                            "kind": "TASK",
+                            "start_time": d_item["start_time"],
+                            "end_time": d_item["end_time"],
+                            "days_vi": d_item["days_vi"],
+                            "day_of_week": d_item.get("day_of_week"),
+                            "category": d_item.get("category") or "ASSIGNMENT",
+                            "priority": d_item.get("priority", 3),
+                            "cognitive_load": d_item.get("cognitive_load", 2),
+                            "deadline_day": d_item.get("deadline_day"),
+                            "deadline_time": d_item.get("deadline_time"),
+                        }
+                    )
+                extra_fields["deferred_conflicts"] = existing_def
+                extra_fields["deferred_unplaced_items"] = existing_unp
+                if not extra_fields.get("deferred_quick_chips"):
+                    extra_fields["deferred_quick_chips"] = list(
+                        (skipped_conflict_tasks[0].get("quick_chips") or [])[:4]
+                    )
+                def_msg_tk = _format_deferred_conflicts_vi(skipped_conflict_tasks)
+                notes_vi.append(def_msg_tk)
+                default_replies.append(def_msg_tk)
             if (
                 spec_forced_clock_flags
                 and all(spec_forced_clock_flags)
@@ -3499,10 +3773,12 @@ def _execute_brain_plan_inner(
                         meta=meta,
                     )
                 )
+            prev_buf = (comm.get("sleep_schedule") or {}).get("wake_up_buffer_min")
             comm["sleep_schedule"] = SleepSchedule(
                 daily_start_time=s_start,
                 daily_end_time=s_end,
                 is_hard_lock=True,
+                **({"wake_up_buffer_min": int(prev_buf)} if prev_buf is not None else {}),
             ).model_dump(mode="json")
 
             focus_updated = False

@@ -27,6 +27,7 @@ import {
   formatDeadlineCountdown,
   getEnergyForHour,
   getSleepSegmentsForDay,
+  getWakeBufferSegmentsForDay,
   minToHHMM,
   parseWeekStartDate,
   resolveNowDayOffset,
@@ -40,7 +41,13 @@ const HOUR_HEIGHT = 58; // px per hour (matches .cal-hour-slot)
 
 export function renderCalendarView(container, callbacks) {
   if (!container) return;
-  const horizonDays = Math.max(7, Math.min(14, Number(state.commitments.horizon_days) || 7));
+  const schedule = state.currentSchedule;
+  const blocks = state.overloadPreview?.blocks || schedule?.blocks || [];
+  const maxBlockDay = blocks.reduce((mx, b) => Math.max(mx, slotToDayIndex(b?.start_slot)), -1);
+  const horizonDays = Math.max(
+    7,
+    Math.min(14, Math.max(Number(state.commitments.horizon_days) || 7, maxBlockDay >= 7 ? 14 : 7))
+  );
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
   const rawNowDayOffset = resolveNowDayOffset(state.commitments);
@@ -65,8 +72,6 @@ export function renderCalendarView(container, callbacks) {
   }
   const endDay = dayIndices[dayIndices.length - 1];
 
-  const schedule = state.currentSchedule;
-  const blocks = state.overloadPreview?.blocks || schedule?.blocks || [];
   const unplaced = schedule?.unplaced_tasks || [];
   const pinnedIds = new Set((state.pinnedBlocks || []).map((b) => b.block_id));
   const taskById = new Map((state.tasks || []).map((t) => [t.task_id, t]));
@@ -77,28 +82,31 @@ export function renderCalendarView(container, callbacks) {
 
   const visibleOccupiedRanges = [];
   if (state.hideSleepHours) {
-    const scheduleBlocks = state.currentSchedule?.blocks || [];
     const pastBlocks = state.unconfirmedPastBlocks || [];
     for (let i = 0; i < visibleCount; i++) {
       const d = startDay + i;
-      if (!inPlan(d)) continue;
-      for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d)) {
+      for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d >= 0 ? d : wd(d))) {
         visibleOccupiedRanges.push({ startMin: fe.startMin, endMin: fe.endMin });
       }
-      for (const blk of scheduleBlocks) {
-        if (blk.day === d) {
-          visibleOccupiedRanges.push({
-            startMin: slotToMinuteInDay(blk.start_slot),
-            endMin: slotToMinuteInDay(blk.end_slot) || 1440,
-          });
+      if (!inPlan(d)) continue;
+      for (const blk of blocks) {
+        if (slotToDayIndex(blk.start_slot) === d) {
+          const bStartMin = slotToMinuteInDay(blk.start_slot);
+          const bDurMin = Number(blk.duration_min || (blk.end_slot - blk.start_slot) * 15);
+          const bEndMin = Math.min(1440, bStartMin + Math.max(15, bDurMin));
+          if (bEndMin > bStartMin) {
+            visibleOccupiedRanges.push({ startMin: bStartMin, endMin: bEndMin });
+          }
         }
       }
       for (const pb of pastBlocks) {
-        if (pb.day === d) {
-          visibleOccupiedRanges.push({
-            startMin: slotToMinuteInDay(pb.start_slot),
-            endMin: slotToMinuteInDay(pb.end_slot) || 1440,
-          });
+        if (slotToDayIndex(pb.start_slot) === d) {
+          const pStartMin = slotToMinuteInDay(pb.start_slot);
+          const pDurMin = Number(pb.duration_min || (pb.end_slot - pb.start_slot) * 15);
+          const pEndMin = Math.min(1440, pStartMin + Math.max(15, pDurMin));
+          if (pEndMin > pStartMin) {
+            visibleOccupiedRanges.push({ startMin: pStartMin, endMin: pEndMin });
+          }
         }
       }
     }
@@ -180,6 +188,33 @@ export function renderCalendarView(container, callbacks) {
           <button type="button" class="btn btn-sm" id="btnBackToPlanWeek">← Về tuần đang lập lịch</button>
           <button type="button" class="btn btn-primary btn-sm" id="btnPlanViewedWeek">Lập kế hoạch cho tuần này</button>
         </div>
+      </div>`;
+  }
+
+  // Informational banner when scheduled blocks exist in the plan outside the currently visible day columns
+  const visibleDaySet = new Set(dayIndices);
+  const offscreenBlocks = blocks.filter((b) => {
+    const d = slotToDayIndex(b?.start_slot);
+    return inPlan(d) && !visibleDaySet.has(d);
+  });
+  let offscreenBlocksHtml = "";
+  if (offscreenBlocks.length > 0 && !outOfPlanHtml) {
+    const offscreenDays = [...new Set(offscreenBlocks.map((b) => slotToDayIndex(b.start_slot)))].sort((a, b) => a - b);
+    const firstOffDay = offscreenDays[0];
+    const firstOffLabel = `${WEEKDAYS_VI_SHORT[wd(firstOffDay)]} ${fmtDDMM(addDays(wsDate, firstOffDay))}`;
+    const whereTxt =
+      firstOffDay >= 7 && startDay < 7
+        ? "tuần sau"
+        : firstOffDay < 7 && startDay >= 7
+          ? "tuần này"
+          : "ngày khác";
+    offscreenBlocksHtml = `
+      <div class="alert-banner info" id="calendarOffscreenBlocksBanner">
+        <div>
+          <strong>Có ${offscreenBlocks.length} phiên học được xếp ở ${whereTxt} (từ ${esc(firstOffLabel)}).</strong>
+          Khung ngày bạn đang xem (${fmtDDMM(viewStartDate)} – ${fmtDDMM(viewEndDate)}) chưa hiển thị các ngày đó.
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btnJumpToOffscreenBlocks" data-jump-day="${firstOffDay}">Xem ngay →</button>
       </div>`;
   }
 
@@ -359,6 +394,20 @@ export function renderCalendarView(container, callbacks) {
               <span style="font-weight:500;font-size:11px;">${esc(seg.label)}</span>
             </div>`);
         }
+      }
+
+      for (const wSeg of getWakeBufferSegmentsForDay(state.commitments.sleep_schedule)) {
+        const s = Math.max(startHour * 60, wSeg.startMin);
+        const e = Math.min(endHour * 60, wSeg.endMin);
+        if (e <= s) continue;
+        const top = (s - startHour * 60) * pxPerMin;
+        const height = Math.max(15, (e - s) * pxPerMin - 1);
+        const segEndSlot = d * 96 + Math.floor(e / 15);
+        const pastRoutineCls = inPlan(d) && segEndSlot <= nowSlot ? "past-routine-dim" : "";
+        eventsLayer.push(`
+          <div class="cal-event wake-buffer ${pastRoutineCls}" data-cal-wake-day="${d}" style="top:${top}px;height:${height}px;" title="${esc(wSeg.label)} — Không xếp công việc tự học trong 15 phút đầu sau khi thức dậy (vẫn tôn trọng lịch cố định)">
+            <span class="cal-wake-label">☀️ ${esc(wSeg.shortLabel || wSeg.label)}</span>
+          </div>`);
       }
 
       const visibleFixedEvents = [];
@@ -547,6 +596,7 @@ export function renderCalendarView(container, callbacks) {
     ${finalizedBannerHtml}
     ${edgeBannerHtml}
     ${outOfPlanHtml}
+    ${offscreenBlocksHtml}
     ${previewBannerHtml}
     ${unplacedHtml}
     ${pastDueHtml}
@@ -606,6 +656,19 @@ export function renderCalendarView(container, callbacks) {
 
   container.querySelector("#btnBackToPlanWeek")?.addEventListener("click", () => callbacks.onSetViewWeek?.(0));
   container.querySelector("#btnPlanViewedWeek")?.addEventListener("click", () => callbacks.onShiftWeek?.(viewWeekOffset * 7));
+  container.querySelector("#btnJumpToOffscreenBlocks")?.addEventListener("click", (e) => {
+    const targetDay = Number(e.currentTarget.getAttribute("data-jump-day"));
+    if (!Number.isFinite(targetDay)) return;
+    if (visibleCount >= 7) {
+      state.viewWeekOffset = Math.floor(targetDay / 7);
+      state.scrubberStartDay = 0;
+    } else {
+      state.viewWeekOffset = 0;
+      state.scrubberStartDay = Math.max(0, Math.min(maxStart, targetDay));
+    }
+    renderCalendarView(container, callbacks);
+    callbacks.onSyncRangeLabel?.();
+  });
 
   container.querySelector("#btnScrubPrev")?.addEventListener("click", () => {
     state.viewWeekOffset = 0;
@@ -726,6 +789,7 @@ export function renderCalendarView(container, callbacks) {
         }
       }
       const sleepSegs = getSleepSegmentsForDay(state.commitments.sleep_schedule);
+      const wakeSegs = getWakeBufferSegmentsForDay(state.commitments.sleep_schedule);
       const primarySleep = sleepSegs[0] || { startMin: 0, endMin: 360 };
       snapMasks = buildSlotOccupancyMasks(
         {
@@ -741,7 +805,7 @@ export function renderCalendarView(container, callbacks) {
             endSlot: blk.end_slot,
           })),
         },
-        { numDays: horizonDays, excludeBlockId: blockId }
+        { numDays: horizonDays, excludeBlockId: blockId, sleepSegments: sleepSegs, wakeBufferSegments: wakeSegs }
       );
       ev.dataTransfer.setData("text/plain", blockId);
       ev.dataTransfer.effectAllowed = "move";

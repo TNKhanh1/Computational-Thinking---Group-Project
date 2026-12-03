@@ -42,7 +42,7 @@ def test_ac1_t06_overload_generates_skip_habit_shorten_and_postpone_options():
     overload = data.get("overload")
     assert overload is not None
     assert overload["error_type"] == "CAPACITY_SHORTAGE"
-    assert overload["shortage_minutes"] == 105
+    assert overload["shortage_minutes"] == 135
 
     options = overload.get("options", [])
     assert len(options) >= 3
@@ -120,8 +120,8 @@ def test_ac2_preview_shorten_task_on_t06_achieves_100_percent_feasibility():
     assert prev["preview_mode"] is True
     assert prev["option_code"] == "SHORTEN_TASK"
     assert prev["option_applied"]["old_duration_min"] == 510
-    assert prev["option_applied"]["new_duration_min"] == 405
-    assert prev["option_applied"]["reduces_min"] == 105
+    assert prev["option_applied"]["new_duration_min"] == 375
+    assert prev["option_applied"]["reduces_min"] == 135
 
     assert prev["before_summary"]["tasks_placed"] == 2
     assert prev["before_summary"]["tasks_unplaced"] == 1

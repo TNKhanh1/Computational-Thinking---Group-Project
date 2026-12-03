@@ -44,9 +44,11 @@ CONTEXT_SWITCH_PENALTY: float = 0.25
 # Pattern 5: Dead-Zones (< 30 minutes)
 DEAD_ZONE_MAX_SLOTS: int = 1  # Gaps < 2 slots (< 30 min) -> STATE_REST
 
-# Pattern 6: Biological Sleep Recovery
+# Pattern 6: Biological Sleep Recovery & Post-Wake-Up Inertia Buffer
 MIN_SLEEP_HOURS: int = 6
 MIN_SLEEP_SLOTS: int = 24  # 6h * 4 slots/h
+WAKE_UP_BUFFER_MIN: int = 15  # First 15 minutes after waking up: no study/task work
+WAKE_UP_BUFFER_SLOTS: int = 1  # 15 minutes = 1 slot immediately after wake-up
 
 # Pattern 7: Procrastination & Hyperbolic Urgency (Presentation2.pdf Slide 8)
 GAMMA_URGENCY_HOURS: float = 24.0

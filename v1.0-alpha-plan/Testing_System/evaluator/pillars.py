@@ -873,7 +873,11 @@ def _simulate_shock_survival(
         else:
             for s in range(b.start_slot, eff_end):
                 locked = base_grid._locked_mask[s]
-                if locked == TimeGridManager.STATE_SLEEP or locked.startswith(TimeGridManager.STATE_OCCUPIED):
+                if (
+                    locked == TimeGridManager.STATE_SLEEP
+                    or locked == TimeGridManager.STATE_WAKE_BUFFER
+                    or locked.startswith(TimeGridManager.STATE_OCCUPIED)
+                ):
                     cascade_collisions += 1
                     failed_task_ids.add(b.task_id)
                     break
@@ -1083,6 +1087,7 @@ def evaluate_p4(
         is_at_deadline = b.deadline_slot is not None and b.end_slot >= b.deadline_slot
         if (
             locked == TimeGridManager.STATE_SLEEP
+            or locked == TimeGridManager.STATE_WAKE_BUFFER
             or locked.startswith(TimeGridManager.STATE_OCCUPIED)
             or b.end_slot in occ_block_starts
             or is_at_deadline

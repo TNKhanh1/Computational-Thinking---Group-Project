@@ -56,6 +56,7 @@ import {
   getAttachmentTypeMeta,
   getCurrentRealWeekAnchors,
   getVerdictBadge,
+  getWakeBufferSegmentsForDay,
   humanizeWeekdaysVi,
   minToHHMM,
   normalizeEvaluation,
@@ -206,6 +207,7 @@ async function initRealTimeEmptyWeek({
   state.completedHistory = [];
   state.unconfirmedPastBlocks = [];
   state.incompletePastLogs = [];
+  state.deferredUnplacedItems = [];
   state.chatMessages = [];
   state.copilotMessages = [];
   state.pendingChatDraft = null;
@@ -309,6 +311,7 @@ function applyLoadedState(savedObj, label) {
   state.completedHistory = Array.isArray(savedObj.completedHistory) ? savedObj.completedHistory.slice(0, 100) : [];
   state.unconfirmedPastBlocks = Array.isArray(savedObj.unconfirmedPastBlocks) ? savedObj.unconfirmedPastBlocks : [];
   state.incompletePastLogs = Array.isArray(savedObj.incompletePastLogs) ? savedObj.incompletePastLogs.slice(0, 60) : [];
+  state.deferredUnplacedItems = Array.isArray(savedObj.deferredUnplacedItems) ? savedObj.deferredUnplacedItems : [];
   if (typeof savedObj.bioQuizCompletedOnce === "boolean") {
     state.bioQuizCompletedOnce = savedObj.bioQuizCompletedOnce;
   }
@@ -342,6 +345,7 @@ async function persistWorkspace(silent = true) {
         completedHistory: state.completedHistory || [],
         unconfirmedPastBlocks: state.unconfirmedPastBlocks || [],
         incompletePastLogs: state.incompletePastLogs || [],
+        deferredUnplacedItems: state.deferredUnplacedItems || [],
         bioQuizCompletedOnce: Boolean(state.bioQuizCompletedOnce),
         weeklyReviewPendingCount: Number(state.weeklyReviewPendingCount || 0),
         countedSundayKeys: state.countedSundayKeys || [],
@@ -377,6 +381,44 @@ function computeScheduleDiff(prevBlocks, nextBlocks) {
   return { added, moved };
 }
 
+function ensureCalendarShowsBlocks(candidateBlocks = []) {
+  const list = Array.isArray(candidateBlocks) ? candidateBlocks : [];
+  if (!list.length) return;
+  const maxBlockDay = (state.currentSchedule?.blocks || []).reduce(
+    (mx, b) => Math.max(mx, slotToDayIndex(b?.start_slot)),
+    -1
+  );
+  const horizonDays = Math.max(
+    7,
+    Math.min(14, Math.max(Number(state.commitments?.horizon_days) || 7, maxBlockDay >= 7 ? 14 : 7))
+  );
+  const validDays = list
+    .map((b) => (b && b.start_slot != null ? slotToDayIndex(b.start_slot) : -1))
+    .filter((d) => d >= 0 && d < horizonDays)
+    .sort((a, b) => a - b);
+  if (!validDays.length) return;
+
+  const isNarrow = window.innerWidth < 768;
+  const requestedDays = Number(state.visibleDaysCount) || 7;
+  const visibleCount = isNarrow ? Math.min(requestedDays, requestedDays === 1 ? 1 : 3) : requestedDays;
+  const maxStart = horizonDays - 1;
+  const clampedScrub = Math.max(0, Math.min(maxStart, Number(state.scrubberStartDay) || 0));
+  const curOffset = Number(state.viewWeekOffset) || 0;
+  const curStart = curOffset !== 0 ? curOffset * 7 : clampedScrub;
+  const curEnd = curStart + visibleCount - 1;
+
+  if (validDays.some((d) => d >= curStart && d <= curEnd)) return;
+
+  const targetDay = validDays[0];
+  if (visibleCount >= 7) {
+    state.viewWeekOffset = Math.floor(targetDay / 7);
+    state.scrubberStartDay = 0;
+  } else {
+    state.viewWeekOffset = 0;
+    state.scrubberStartDay = Math.max(0, Math.min(maxStart, targetDay));
+  }
+}
+
 function _foldViText(txt) {
   return String(txt || "")
     .normalize("NFD")
@@ -384,6 +426,148 @@ function _foldViText(txt) {
     .replace(/[đĐ]/g, "d")
     .toLowerCase()
     .trim();
+}
+
+function _deferredDedupeKey(item) {
+  return `${String(item?.kind || "TASK").toUpperCase()}::${_foldViText(item?.title || "")}::${String(item?.start_time || "")}::${String(item?.end_time || "")}`;
+}
+
+function mergeDeferredIntoSchedule(sched) {
+  if (!sched || typeof sched !== "object") return sched;
+  const deferred = Array.isArray(state.deferredUnplacedItems) ? state.deferredUnplacedItems : [];
+  if (!deferred.length) return sched;
+
+  const existing = Array.isArray(sched.unplaced_tasks) ? [...sched.unplaced_tasks] : [];
+  const seenIds = new Set(existing.map((u) => String(u?.task_id || "")).filter(Boolean));
+  const seenKeys = new Set(existing.map((u) => _deferredDedupeKey(u)));
+
+  let changed = false;
+  for (const item of deferred) {
+    if (!item) continue;
+    const tid = String(item.task_id || "");
+    if (!tid) continue;
+    const dk = _deferredDedupeKey(item);
+    if (seenIds.has(tid) || seenKeys.has(dk)) continue;
+    existing.push({ ...item });
+    seenIds.add(tid);
+    seenKeys.add(dk);
+    changed = true;
+  }
+
+  if (changed) {
+    sched.unplaced_tasks = existing;
+    if ("unplaced" in sched || Array.isArray(sched.unplaced)) sched.unplaced = existing;
+    if ("unscheduled_tasks" in sched || Array.isArray(sched.unscheduled_tasks)) sched.unscheduled_tasks = existing;
+    if (sched.summary && typeof sched.summary === "object") {
+      if ("unscheduled_count" in sched.summary) sched.summary.unscheduled_count = existing.length;
+      if ("tasks_unplaced" in sched.summary) sched.summary.tasks_unplaced = existing.length;
+    }
+  }
+  return sched;
+}
+
+function syncDeferredUnplacedFromResponse(res, prevFixedIds, prevTaskIds) {
+  const newTitles = new Set();
+  for (const ev of state.commitments?.fixed_events || []) {
+    if (ev && !prevFixedIds.has(String(ev.event_id || ""))) {
+      const f = _foldViText(ev.title || "");
+      if (f) newTitles.add(f);
+    }
+  }
+  for (const tk of state.tasks || []) {
+    if (tk && !prevTaskIds.has(String(tk.task_id || ""))) {
+      const f = _foldViText(tk.title || "");
+      if (f) newTitles.add(f);
+    }
+  }
+
+  let current = Array.isArray(state.deferredUnplacedItems) ? [...state.deferredUnplacedItems] : [];
+  if (newTitles.size > 0) {
+    current = current.filter((item) => !newTitles.has(_foldViText(item?.title || "")));
+  }
+
+  const incoming = [];
+  if (Array.isArray(res?.deferred_unplaced_items)) {
+    for (const item of res.deferred_unplaced_items) {
+      if (item && item.task_id) incoming.push({ ...item });
+    }
+  }
+  for (const u of res?.schedule?.unplaced_tasks || []) {
+    if (u && u.reason_code === "CONFLICT_DEFERRED" && u.task_id) {
+      incoming.push({ ...u });
+    }
+  }
+
+  if (incoming.length > 0) {
+    const incomingSeenKeys = new Set();
+    const keyToIdx = new Map(current.map((item, idx) => [_deferredDedupeKey(item), idx]));
+    const usedIds = new Set(current.map((item) => String(item.task_id || "")));
+    let seq = 1;
+    for (const item of incoming) {
+      const dk = _deferredDedupeKey(item);
+      if (incomingSeenKeys.has(dk)) continue;
+      incomingSeenKeys.add(dk);
+      if (keyToIdx.has(dk)) {
+        const idx = keyToIdx.get(dk);
+        current[idx] = { ...current[idx], ...item, task_id: current[idx].task_id };
+      } else {
+        let tid = String(item.task_id);
+        while (usedIds.has(tid)) {
+          tid = `${String(item.task_id)}_${Date.now().toString().slice(-4)}_${seq++}`;
+        }
+        usedIds.add(tid);
+        keyToIdx.set(dk, current.length);
+        current.push({ ...item, task_id: tid });
+      }
+    }
+  }
+
+  state.deferredUnplacedItems = current;
+}
+
+function removeDeferredUnplacedItem(taskId) {
+  const tid = String(taskId || "");
+  if (!tid) return;
+  state.deferredUnplacedItems = (state.deferredUnplacedItems || []).filter(
+    (item) => String(item?.task_id || "") !== tid
+  );
+  if (state.currentSchedule && Array.isArray(state.currentSchedule.unplaced_tasks)) {
+    const filtered = state.currentSchedule.unplaced_tasks.filter(
+      (u) => String(u?.task_id || "") !== tid
+    );
+    state.currentSchedule.unplaced_tasks = filtered;
+    if ("unplaced" in state.currentSchedule) state.currentSchedule.unplaced = filtered;
+    if ("unscheduled_tasks" in state.currentSchedule) state.currentSchedule.unscheduled_tasks = filtered;
+    if (state.currentSchedule.summary && typeof state.currentSchedule.summary === "object") {
+      if ("unscheduled_count" in state.currentSchedule.summary) {
+        state.currentSchedule.summary.unscheduled_count = filtered.length;
+      }
+      if ("tasks_unplaced" in state.currentSchedule.summary) {
+        state.currentSchedule.summary.tasks_unplaced = filtered.length;
+      }
+    }
+  }
+}
+
+function findHabitForTaskId(taskId) {
+  const tid = String(taskId || "");
+  if (!tid) return null;
+  return (
+    (state.commitments?.personal_habits || []).find((h) => {
+      const hid = String(h?.habit_id || "");
+      return hid && (tid === hid || tid.startsWith(`${hid}_`));
+    }) || null
+  );
+}
+
+function findUnplacedEntryById(taskId) {
+  const tid = String(taskId || "");
+  if (!tid) return null;
+  return (
+    (state.deferredUnplacedItems || []).find((u) => String(u?.task_id || "") === tid) ||
+    (state.currentSchedule?.unplaced_tasks || []).find((u) => String(u?.task_id || "") === tid) ||
+    null
+  );
 }
 
 function _isChatUndoPrompt(cleanPrompt) {
@@ -545,6 +729,12 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     }
 
     if (!isProposedOptions) {
+      const prevFixedIds = new Set(
+        (state.commitments?.fixed_events || []).map((e) => String(e?.event_id || ""))
+      );
+      const prevTaskIds = new Set(
+        (state.tasks || []).map((t) => String(t?.task_id || ""))
+      );
       if (res.updated_commitments) {
         state.commitments = res.updated_commitments;
         if (!state.isDevSample) {
@@ -555,6 +745,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
       if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
       if (res.mutated_task_id) state.lastMutatedTaskId = res.mutated_task_id;
+      syncDeferredUnplacedFromResponse(res, prevFixedIds, prevTaskIds);
 
       const selAlgo = res.thinking_summary?.selected_algorithm;
       if (selAlgo && state.solvers.some((s) => s.key === selAlgo)) {
@@ -562,7 +753,9 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       }
 
       if (res.schedule) {
-        const diff = computeScheduleDiff(prevBlocks, res.schedule.blocks || []);
+        mergeDeferredIntoSchedule(res.schedule);
+        const nextBlocks = res.schedule.blocks || [];
+        const diff = computeScheduleDiff(prevBlocks, nextBlocks);
         const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
         res.schedule.evaluation = evalReport;
         invalidateSolverCaches();
@@ -576,6 +769,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
           finalizedAt: Date.now(),
           finalizedMessage: res.finalized_message_vi || "✅ Đã hoàn tất và chốt lịch trình mới!",
         };
+        const focusBlocks =
+          diff.added.length > 0
+            ? nextBlocks.filter((b) => diff.added.includes(b.block_id))
+            : res.mutated_task_id
+              ? nextBlocks.filter((b) => b.task_id === res.mutated_task_id)
+              : [];
+        ensureCalendarShowsBlocks(focusBlocks);
       }
     }
 
@@ -786,7 +986,8 @@ async function handleAcceptChatOption(msgId, opt) {
 
   if (opt.schedule && !isStaleBundle) {
     const schedCopy = JSON.parse(JSON.stringify(opt.schedule));
-    const diff = computeScheduleDiff(prevBlocks, schedCopy.blocks || []);
+    const nextBlocks = schedCopy.blocks || [];
+    const diff = computeScheduleDiff(prevBlocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(schedCopy, state.activeSolver);
     schedCopy.evaluation = evalReport;
     invalidateSolverCaches();
@@ -798,9 +999,22 @@ async function handleAcceptChatOption(msgId, opt) {
       finalizedAt: Date.now(),
       finalizedMessage: `✅ Đã xác nhận áp dụng ${opt.title_vi || "phương án đã chọn"}!`,
     };
+    ensureCalendarShowsBlocks(nextBlocks.filter((b) => diff.added.includes(b.block_id)));
   } else {
     invalidateSolverCaches();
     await solveActiveSolver(true);
+    const nextBlocks = state.currentSchedule?.blocks || [];
+    const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+    const targetIds = new Set(opt.target_task_ids || bundle?.target_task_ids || []);
+    const focusBlocks =
+      diff.added.length > 0
+        ? nextBlocks.filter((b) => diff.added.includes(b.block_id))
+        : bundle?.mutated_task_id
+          ? nextBlocks.filter((b) => b.task_id === bundle.mutated_task_id)
+          : targetIds.size > 0
+            ? nextBlocks.filter((b) => targetIds.has(b.task_id))
+            : [];
+    ensureCalendarShowsBlocks(focusBlocks);
   }
 
   renderAll();
@@ -857,6 +1071,7 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
     finalizedAt: Date.now(),
     finalizedMessage: "✅ Đã lưu lịch trình tự chỉnh thủ công!",
   };
+  ensureCalendarShowsBlocks(placedBlocks.filter((b) => diff.added.includes(b.block_id)));
 
   renderAll();
   await persistWorkspace(true);
@@ -895,6 +1110,7 @@ async function evaluateCurrentScheduleV21(sched = state.currentSchedule, algorit
 async function solveActiveSolver(forceFresh = false) {
   const key = state.activeSolver;
   if (!forceFresh && state.schedulesBySolver[key]) {
+    mergeDeferredIntoSchedule(state.schedulesBySolver[key]);
     state.currentSchedule = state.schedulesBySolver[key];
     state.currentEvaluation = normalizeEvaluation(state.schedulesBySolver[key].evaluation);
     renderAll();
@@ -905,6 +1121,7 @@ async function solveActiveSolver(forceFresh = false) {
   try {
     const payload = buildApiPayload(key);
     const sched = await api.plan(payload);
+    mergeDeferredIntoSchedule(sched);
     const evalReport = await evaluateCurrentScheduleV21(sched, key);
     sched.evaluation = evalReport;
     state.schedulesBySolver[key] = sched;
@@ -990,6 +1207,7 @@ async function loadSuite(source, id, seed = 42, notify = true, horizonDays = nul
     state.completedHistory = [];
     state.unconfirmedPastBlocks = [];
     state.incompletePastLogs = [];
+    state.deferredUnplacedItems = [];
     state.viewWeekOffset = 0;
     state.isDevSample = true;
     state.suiteLabel = res.name || id;
@@ -1049,6 +1267,7 @@ async function clearAllSchedule({ includeFixed = false } = {}) {
   state.overrunPreset = null;
   state.edgeCaseBanner = null;
   state.pendingChatDraft = null;
+  state.deferredUnplacedItems = [];
   if (includeFixed) {
     state.commitments.fixed_events = [];
     state.commitments.personal_habits = [];
@@ -1089,6 +1308,8 @@ function _flashMainCalendarCollision(collision) {
   let targetEls = [];
   if (target_type === "SLEEP") {
     targetEls = [...stage.querySelectorAll(`[data-cal-sleep-day="${day_index}"]`)];
+  } else if (target_type === "WAKE_BUFFER") {
+    targetEls = [...stage.querySelectorAll(`[data-cal-wake-day="${day_index}"]`)];
   } else if (target_type === "FIXED_EVENT") {
     targetEls = [...stage.querySelectorAll(`[data-cal-fixed-id="${CSS.escape(String(target_id || ""))}"]`)];
   } else if (target_type === "HIGHLIGHTED_BLOCK") {
@@ -2102,6 +2323,9 @@ function renderAll() {
         invalidateSolverCaches();
         await solveActiveSolver(true);
       }
+      ensureCalendarShowsBlocks(
+        (state.currentSchedule?.blocks || []).filter((b) => b.task_id === pastBlk.task_id)
+      );
       renderAll();
       await persistWorkspace(true);
       showToast(`⏳ Đã đưa "${pastBlk.title}" sang lịch hiện tại & tương lai!`, "ok", { onUndo: handleUndo });
@@ -2176,7 +2400,10 @@ function renderAll() {
       if (jumpToCalendar) setActiveView("calendar");
       await solveActiveSolver(false);
     },
-    onSyncRangeLabel: () => renderCalendarRangeLabel(),
+    onSyncRangeLabel: () => {
+      renderTopBar();
+      renderCalendarRangeLabel();
+    },
     onBackToCalendar: () => setActiveView("calendar"),
     onShiftWeek: (deltaDays) => shiftWeek(deltaDays),
     onSetViewWeek: (offsetWeeks) => setViewWeek(offsetWeeks),
@@ -2844,7 +3071,14 @@ function openInputModal(tab = null) {
 
   renderInputModal(modal, {
     onDataMutated: async (msg) => {
+      const prevBlocks = state.currentSchedule?.blocks || [];
       await solveActiveSolver(true);
+      const nextBlocks = state.currentSchedule?.blocks || [];
+      const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+      if (diff.added.length > 0) {
+        ensureCalendarShowsBlocks(nextBlocks.filter((b) => diff.added.includes(b.block_id)));
+        renderAll();
+      }
       await persistWorkspace(true);
       if (state.activeView === "weights") fetchSolverWeights(false);
       showToast(msg, "ok");
@@ -2882,32 +3116,170 @@ function openQuickAddTaskModal() {
 
 function openQuickEditTaskModal(taskId) {
   const modal = document.getElementById("quickAddTaskModal");
-  const task = (state.tasks || []).find((t) => t.task_id === taskId);
-  if (!modal || !task) return;
-  closeModal("blockModal");
-  renderQuickAddTaskModal(
-    modal,
-    {
-      onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
-      onCommitAttachmentSubtasks: (opts) => handleCommitAttachmentSubtasks(opts),
-      onToast: (msg, tone) => showToast(msg, tone),
-    },
-    { editingTask: task }
-  );
-  openModal("quickAddTaskModal");
-  window.requestAnimationFrame(() => {
-    modal.querySelector("#inpQuickTaskTitle")?.focus();
-  });
+  const tid = String(taskId || "");
+  if (!modal || !tid) return;
+
+  const task = (state.tasks || []).find((t) => String(t?.task_id || "") === tid);
+  if (task) {
+    closeModal("blockModal");
+    renderQuickAddTaskModal(
+      modal,
+      {
+        onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
+        onCommitAttachmentSubtasks: (opts) => handleCommitAttachmentSubtasks(opts),
+        onToast: (msg, tone) => showToast(msg, tone),
+      },
+      { editingTask: task }
+    );
+    openModal("quickAddTaskModal");
+    window.requestAnimationFrame(() => {
+      modal.querySelector("#inpQuickTaskTitle")?.focus();
+    });
+    return;
+  }
+
+  const habit = findHabitForTaskId(tid);
+  if (habit) {
+    closeModal("blockModal");
+    state.editingHabitId = habit.habit_id;
+    openInputModal("profile");
+    return;
+  }
+
+  const unplacedItem = findUnplacedEntryById(tid);
+  if (unplacedItem) {
+    closeModal("blockModal");
+    if (unplacedItem.kind === "FIXED_EVENT" || tid.startsWith("DEFERRED_FE_")) {
+      renderQuickAddTaskModal(
+        modal,
+        {
+          onSaveDeferredFixedEvent: (newEv, deferredId) => handleSaveDeferredFixedEvent(newEv, deferredId),
+          onToast: (msg, tone) => showToast(msg, tone),
+        },
+        {
+          prefillFixedEvent: {
+            ...unplacedItem,
+            deferredId: String(unplacedItem.task_id || tid),
+            conflictReason: unplacedItem.reason || "",
+          },
+        }
+      );
+      openModal("quickAddTaskModal");
+      window.requestAnimationFrame(() => {
+        modal.querySelector("#inpQuickFixedTitle")?.focus();
+      });
+      return;
+    }
+
+    const durVal = Math.max(15, Number(unplacedItem.duration_min || 60));
+    const dlDay = unplacedItem.deadline_day || unplacedItem.day_of_week || null;
+    const dlTime = unplacedItem.deadline_time || (dlDay ? "23:59" : null);
+    let dueIso = unplacedItem.due || null;
+    if (!dueIso && dlDay && typeof dlDay === "string") {
+      const wsDate = parseWeekStartDate(state.commitments?.planning_week_start);
+      const isNext = dlDay.toLowerCase().startsWith("next ");
+      const dayClean = dlDay.replace(/^next\s+/i, "").trim();
+      const dIdx = WEEKDAYS_EN.findIndex((w) => w.toLowerCase() === dayClean.toLowerCase());
+      if (dIdx >= 0) {
+        const ymd = fmtISODate(addDays(wsDate, dIdx + (isNext ? 7 : 0)));
+        dueIso = `${ymd}T${dlTime || "23:59"}:00+07:00`;
+      }
+    }
+    const deferredDraft = {
+      _isDeferredDraft: true,
+      _deferredId: String(unplacedItem.task_id || tid),
+      _conflictReason: unplacedItem.reason || "",
+      task_id: String(unplacedItem.task_id || tid),
+      title: String(unplacedItem.title || tid),
+      duration_min: durVal,
+      category: unplacedItem.category || "ASSIGNMENT",
+      priority: Number(unplacedItem.priority || 3),
+      cognitive_load: Number(unplacedItem.cognitive_load || 2),
+      preferred_window: unplacedItem.preferred_window || "ANYTIME",
+      deadline_day: typeof dlDay === "string" ? dlDay : null,
+      deadline_time: dlTime,
+      due: dueIso,
+      is_splittable: durVal >= 90,
+      min_chunk_min: durVal >= 90 ? 45 : durVal,
+      max_chunk_min: durVal >= 90 ? 90 : durVal,
+      attachments: [],
+    };
+    renderQuickAddTaskModal(
+      modal,
+      {
+        onSaveTask: (updatedTask) => handleQuickEditTask(updatedTask),
+        onCommitAttachmentSubtasks: (opts) => handleCommitAttachmentSubtasks(opts),
+        onToast: (msg, tone) => showToast(msg, tone),
+      },
+      { editingTask: deferredDraft }
+    );
+    openModal("quickAddTaskModal");
+    window.requestAnimationFrame(() => {
+      modal.querySelector("#inpQuickTaskTitle")?.focus();
+    });
+    return;
+  }
+
+  showToast("Không tìm thấy công việc để sửa.", "warn");
+}
+
+async function handleSaveDeferredFixedEvent(newEv, deferredId) {
+  if (!newEv) return;
+  pushUndoSnapshot(state, `lưu lịch cố định "${newEv.title}"`);
+  const prevBlocks = state.currentSchedule?.blocks || [];
+  const nextFixed = [...(state.commitments?.fixed_events || []), newEv];
+  state.commitments = {
+    ...(state.commitments || {}),
+    fixed_events: nextFixed,
+  };
+  removeDeferredUnplacedItem(deferredId);
+  closeModal("quickAddTaskModal");
+  invalidateSolverCaches();
+  syncUserProfileSettingsInputs();
+
+  if (state.activeView === "chat") {
+    setActiveView("calendar", false);
+  }
+  await solveActiveSolver(true);
+
+  const nextBlocks = state.currentSchedule?.blocks || [];
+  const diff = computeScheduleDiff(prevBlocks, nextBlocks);
+  state.lastScheduleDiff = {
+    ...diff,
+    finalizedAt: Date.now(),
+    finalizedMessage: `✅ Đã lưu lịch cố định "${newEv.title}" vào lịch!`,
+  };
+  await persistWorkspace(true);
+  renderAll();
+  showToast(`✅ Đã lưu lịch cố định "${newEv.title}" vào lịch!`, "ok", { onUndo: handleUndo });
 }
 
 async function handleQuickEditTask(updatedTask) {
   if (!updatedTask) return;
-  const idx = (state.tasks || []).findIndex((t) => t.task_id === updatedTask.task_id);
-  if (idx < 0) return;
-  pushUndoSnapshot(state, `sửa việc "${updatedTask.title}"`);
+  const idx = (state.tasks || []).findIndex((t) => String(t?.task_id || "") === String(updatedTask.task_id || ""));
+  const isDeferredDraft = Boolean(updatedTask._isDeferredDraft) || (idx < 0 && Boolean(updatedTask._deferredId));
+  if (idx < 0 && !isDeferredDraft) return;
+
+  pushUndoSnapshot(
+    state,
+    isDeferredDraft ? `sửa & xếp việc "${updatedTask.title}"` : `sửa việc "${updatedTask.title}"`
+  );
   const prevBlocks = state.currentSchedule?.blocks || [];
-  state.tasks[idx] = updatedTask;
-  state.lastMutatedTaskId = updatedTask.task_id;
+  let savedTask = updatedTask;
+  if (isDeferredDraft) {
+    const deferredId = updatedTask._deferredId || updatedTask.task_id;
+    const { _isDeferredDraft, _deferredId, _conflictReason, ...cleanTask } = updatedTask;
+    savedTask = {
+      ...cleanTask,
+      task_id: `T${Date.now().toString().slice(-5)}`,
+    };
+    state.tasks = [...(state.tasks || []), savedTask];
+    removeDeferredUnplacedItem(deferredId);
+  } else {
+    state.tasks[idx] = savedTask;
+  }
+
+  state.lastMutatedTaskId = savedTask.task_id;
   closeModal("quickAddTaskModal");
   invalidateSolverCaches();
 
@@ -2921,22 +3293,23 @@ async function handleQuickEditTask(updatedTask) {
   state.lastScheduleDiff = {
     ...diff,
     finalizedAt: Date.now(),
-    finalizedMessage: `✅ Đã cập nhật "${updatedTask.title}" vào lịch!`,
+    finalizedMessage: `✅ Đã cập nhật "${savedTask.title}" vào lịch!`,
   };
+  ensureCalendarShowsBlocks(nextBlocks.filter((b) => b.task_id === savedTask.task_id));
   await persistWorkspace(true);
   renderAll();
 
   const isUnplaced = (state.currentSchedule?.unplaced_tasks || []).some(
-    (u) => u.task_id === updatedTask.task_id
+    (u) => String(u.task_id || "") === String(savedTask.task_id)
   );
   if (isUnplaced) {
     showToast(
-      `⚠️ Đã cập nhật "${updatedTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
+      `⚠️ Đã cập nhật "${savedTask.title}", nhưng khung giờ trước hạn hiện đang kín. Hãy xem gợi ý gỡ kẹt trên lịch.`,
       "warn",
       { onUndo: handleUndo }
     );
   } else {
-    showToast(`✅ Đã cập nhật "${updatedTask.title}" (${updatedTask.duration_min}p) vào lịch!`, "ok", {
+    showToast(`✅ Đã cập nhật "${savedTask.title}" (${savedTask.duration_min}p) vào lịch!`, "ok", {
       onUndo: handleUndo,
     });
   }
@@ -2983,7 +3356,8 @@ async function handleCommitAttachmentSubtasks({
     }
 
     if (res.schedule) {
-      const diff = computeScheduleDiff(prevBlocks, res.schedule.blocks || []);
+      const nextBlocks = res.schedule.blocks || [];
+      const diff = computeScheduleDiff(prevBlocks, nextBlocks);
       const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
       res.schedule.evaluation = evalReport;
       invalidateSolverCaches();
@@ -2995,6 +3369,7 @@ async function handleCommitAttachmentSubtasks({
         finalizedAt: Date.now(),
         finalizedMessage: `✅ Đã tách và xếp ${res.added_count || subtasks.length} bước từ tệp vào lịch!`,
       };
+      ensureCalendarShowsBlocks(nextBlocks.filter((b) => diff.added.includes(b.block_id)));
     }
 
     if (source === "quick_add") {
@@ -3033,10 +3408,11 @@ async function _commitQuickAddedTasks(taskList, undoLabel) {
     finalizedAt: Date.now(),
     finalizedMessage: `✅ Đã thêm ${leadTitle} vào lịch!`,
   };
+  const addedIds = new Set(validTasks.map((t) => t.task_id));
+  ensureCalendarShowsBlocks(nextBlocks.filter((b) => addedIds.has(b.task_id)));
   await persistWorkspace(true);
   renderAll();
 
-  const addedIds = new Set(validTasks.map((t) => t.task_id));
   const unplacedAdded = (state.currentSchedule?.unplaced_tasks || []).filter((u) => addedIds.has(u.task_id));
   if (unplacedAdded.length) {
     showToast(
@@ -3114,6 +3490,9 @@ function openOnboardingModal() {
       try {
         const res = await api.initRealWeek({ workspace_id: state.workspaceId, ...opts });
         state.commitments = res.commitments || state.commitments;
+        if (state.commitments) {
+          state.commitments.horizon_days = Math.max(14, Number(state.commitments.horizon_days) || 14);
+        }
         state.tasks = res.tasks || [];
         state.pinnedBlocks = res.pinned_blocks || [];
         state.completedBlocks = {};
@@ -3169,7 +3548,36 @@ async function handleUndo({ silentToast = false } = {}) {
 }
 
 async function handleDeleteTask(taskId) {
-  if (!taskId) return;
+  const tid = String(taskId || "");
+  if (!tid) return;
+  const existsInTasks = (state.tasks || []).some((t) => String(t?.task_id || "") === tid);
+  if (!existsInTasks) {
+    const habit = findHabitForTaskId(tid);
+    if (habit) {
+      await handleMutateCommitments(
+        () => {
+          state.commitments.personal_habits = (state.commitments.personal_habits || []).filter(
+            (h) => String(h?.habit_id || "") !== String(habit.habit_id || "")
+          );
+        },
+        `xóa thói quen "${habit.name || habit.habit_id}"`,
+        `🗑️ Đã xóa thói quen "${habit.name || habit.habit_id}".`
+      );
+      closeModal("blockModal");
+      return;
+    }
+    const unplacedItem = findUnplacedEntryById(tid);
+    if (unplacedItem) {
+      pushUndoSnapshot(state, `xóa mục chưa xếp "${unplacedItem.title || tid}"`);
+      removeDeferredUnplacedItem(tid);
+      closeModal("blockModal");
+      await persistWorkspace(true);
+      renderAll();
+      showToast("🗑️ Đã xóa khỏi danh sách chưa xếp được.", "ok", { onUndo: handleUndo });
+      return;
+    }
+  }
+
   pushUndoSnapshot(state, "xóa công việc");
   try {
     const res = await api.deleteTask({
@@ -3777,11 +4185,17 @@ function buildUltraShortRulesHtml() {
 
   const capMin = Number(comm.daily_cap_prefer_min || 540);
   const capHours = Math.max(4, Math.round((capMin / 60) * 10) / 10);
+  const wakeSegs = getWakeBufferSegmentsForDay(sleep);
+  const wakeRange =
+    wakeSegs.length > 0
+      ? `${minToHHMM(wakeSegs[0].startMin)}–${minToHHMM(wakeSegs[wakeSegs.length - 1].endMin)}`
+      : "15p";
 
   return `
     <div class="schedule-rules-floating-title">📋 Quy tắc xếp lịch hiện tại</div>
     <ul class="schedule-rules-floating-list">
       <li><span>😴</span><span>Ngủ: <strong>${slStart}–${slEnd}</strong> (ít nhất 6h)</span></li>
+      <li><span>☀️</span><span>Sau thức dậy: <strong>Nghỉ 15p đầu</strong> (${esc(wakeRange)}) · Tôn trọng lịch cố định</span></li>
       <li><span>📌</span><span>Không đè: <strong>${fixedCount} lịch cố định</strong> &amp; ô khóa</span></li>
       <li><span>☕</span><span>Nghỉ: <strong>15p</strong> sau ca dài · <strong>30p</strong> giữa 2 bài nặng</span></li>
       <li><span>⚖️</span><span>Mỗi ngày: Tối đa <strong>2 bài nặng</strong> · Học <strong>&lt; ${capHours}h</strong></span></li>

@@ -38,11 +38,13 @@ def test_slot_conversion_math():
 
 def test_minh_week_exact_672_slot_accounting():
     """
-    Verifies the exact slot breakdown specified in Proposal_Report.pdf §2.8 & §5.5:
+    Verifies the exact slot breakdown specified in Proposal_Report.pdf §2.8 & §5.5
+    plus the 15-minute post-wake-up recovery buffer (1 slot/day = 7 REST slots/week):
       Total = 672 slots (10,080 minutes)
       SLEEP = 196 slots (2,940 minutes)
       OCCUPIED = 132 slots (1,980 minutes)
-      FREE = 344 slots (5,160 minutes)
+      REST (wake-up buffer) = 7 slots (105 minutes)
+      FREE = 337 slots (5,055 minutes)
     """
     comm_path = DATA_DIR / "sample_week_commitments.json"
     raw = json.loads(comm_path.read_text(encoding="utf-8"))
@@ -55,7 +57,8 @@ def test_minh_week_exact_672_slot_accounting():
     assert len(gm.grid) == 672
     assert summary["SLEEP"] == 196, f"Expected 196 SLEEP slots, got {summary['SLEEP']}"
     assert summary["OCCUPIED"] == 132, f"Expected 132 OCCUPIED slots, got {summary['OCCUPIED']}"
-    assert summary["FREE"] == 344, f"Expected 344 FREE slots, got {summary['FREE']}"
+    assert summary["REST"] == 7, f"Expected 7 REST (wake buffer) slots, got {summary['REST']}"
+    assert summary["FREE"] == 337, f"Expected 337 FREE slots, got {summary['FREE']}"
     assert summary["BLOCK"] == 0
     assert sum(summary.values()) == 672
 
