@@ -142,7 +142,7 @@ function _renderProposalBundle(msg) {
     return `
       <div class="chat-meta-card" style="margin-top:8px;border-color:rgba(46,111,64,.35);background:var(--p-ok-bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <span>✅ Đã xác nhận cập nhật lịch: <strong>${esc(bundle.acceptedLabel || "Phương án đã chọn")}</strong></span>
-        <button type="button" class="btn btn-sm btn-ghost" data-undo-accepted-option title="Khôi phục lại lịch trước đó">↩ Hoàn tác</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-undo-accepted-option title="Khôi phục lại lịch trước đó" ${state.chatBusy ? "disabled" : ""}>↩ Hoàn tác</button>
       </div>`;
   }
 
@@ -166,11 +166,13 @@ function _renderProposalBundle(msg) {
           <button type="button"
                   class="btn btn-sm btn-ghost chat-option-direct-btn"
                   data-preview-opt-id="${esc(opt.option_id)}"
-                  data-preview-msg-id="${esc(msg.id)}">👁️ Xem trước</button>
+                  data-preview-msg-id="${esc(msg.id)}"
+                  ${state.chatBusy ? "disabled" : ""}>👁️ Xem trước</button>
           <button type="button"
                   class="btn btn-sm btn-primary chat-option-direct-btn"
                   data-accept-opt-id="${esc(opt.option_id)}"
-                  data-accept-msg-id="${esc(msg.id)}">✓ Chọn ngay</button>
+                  data-accept-msg-id="${esc(msg.id)}"
+                  ${state.chatBusy ? "disabled" : ""}>✓ Chọn ngay</button>
         </div>
       </div>`;
       }
@@ -183,12 +185,12 @@ function _renderProposalBundle(msg) {
       <div class="chat-options-footer">
         ${
           opts.length > 0
-            ? `<button type="button" class="btn btn-sm btn-tonal" data-regen-options-msg="${esc(msg.id)}">
+            ? `<button type="button" class="btn btn-sm btn-tonal" data-regen-options-msg="${esc(msg.id)}" ${state.chatBusy ? "disabled" : ""}>
                  🔄 Đề xuất thêm 1–3 option khác
                </button>`
             : ""
         }
-        <button type="button" class="btn btn-sm" data-open-workbench-msg="${esc(msg.id)}">
+        <button type="button" class="btn btn-sm" data-open-workbench-msg="${esc(msg.id)}" ${state.chatBusy ? "disabled" : ""}>
           🛠️ Tự chỉnh thủ công
         </button>
       </div>
@@ -222,7 +224,8 @@ function _renderMessageBubble(msg) {
               data-chat-chip-prompt="${esc(ch.prompt || ch.label)}"
               data-chat-chip-mode="${esc(ch.mode_hint || "")}"
               data-chat-chip-msg="${esc(msg.id)}"
-              data-chat-chip-conflict="${(msg.conflict === "DEFINITION_OVERLAP" || ch.is_conflict_fix) ? "1" : "0"}">
+              data-chat-chip-conflict="${(msg.conflict === "DEFINITION_OVERLAP" || ch.is_conflict_fix) ? "1" : "0"}"
+              ${state.chatBusy ? "disabled" : ""}>
         ${esc(ch.label)}
       </button>`
         )
@@ -306,7 +309,7 @@ function _renderMessageBubble(msg) {
               <span>Hạn chót:</span>
               <input type="date" class="input mono" data-doc-plan-date="${esc(msg.id)}" value="${esc(plan.detected_deadline_date || "")}" style="min-height:28px;padding:2px 6px;font-size:11.5px;" />
             </label>
-            <button type="button" class="btn btn-sm btn-primary" data-commit-doc-plan="${esc(msg.id)}">✨ Xếp lịch các bước đã chọn</button>
+            <button type="button" class="btn btn-sm btn-primary" data-commit-doc-plan="${esc(msg.id)}" ${state.chatBusy ? "disabled" : ""}>✨ Xếp lịch các bước đã chọn</button>
           </div>
         </div>`);
     }
@@ -339,7 +342,7 @@ function _renderMessageBubble(msg) {
          </div>`
       : "";
 
-  const hasPendingProposal = Boolean(msg.proposalBundle && msg.proposalBundle.status !== "ACCEPTED");
+  const hasPendingProposal = Boolean(msg.proposalBundle && msg.proposalBundle.status === "PENDING");
 
   return `
     <div class="chat-msg chat-msg-ai">
@@ -696,12 +699,14 @@ function _wireChatContainer(container, callbacks, channel = "main") {
   });
 
   container.querySelector("[data-cancel-pending-draft]")?.addEventListener("click", () => {
+    if (state.chatBusy) return;
     const curMode = _getChannelSlice(channel).modeHint;
     callbacks.onSendChatPrompt("hủy", curMode, [], channel);
   });
 
   container.querySelectorAll("[data-chat-chip-prompt]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       const p = btn.getAttribute("data-chat-chip-prompt");
       const m = btn.getAttribute("data-chat-chip-mode") || _getChannelSlice(channel).modeHint;
       const isConflictFix = btn.getAttribute("data-chat-chip-conflict") === "1";
@@ -725,12 +730,14 @@ function _wireChatContainer(container, callbacks, channel = "main") {
 
   container.querySelectorAll("[data-undo-accepted-option]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       callbacks.onUndo?.();
     });
   });
 
   container.querySelectorAll("[data-commit-doc-plan]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (state.chatBusy) return;
       const mId = btn.getAttribute("data-commit-doc-plan");
       const targetMsg = findChatMessageById(mId);
       const plan = targetMsg?.attachmentPlan;
@@ -763,6 +770,7 @@ function _wireChatContainer(container, callbacks, channel = "main") {
 
   container.querySelectorAll("[data-preview-opt-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       const mId = btn.getAttribute("data-preview-msg-id");
       const oId = btn.getAttribute("data-preview-opt-id");
       if (mId && oId) callbacks.onPreviewChatOption?.(mId, oId);
@@ -771,6 +779,7 @@ function _wireChatContainer(container, callbacks, channel = "main") {
 
   container.querySelectorAll("[data-accept-opt-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       const mId = btn.getAttribute("data-accept-msg-id");
       const oId = btn.getAttribute("data-accept-opt-id");
       const targetMsg = findChatMessageById(mId);
@@ -781,6 +790,7 @@ function _wireChatContainer(container, callbacks, channel = "main") {
 
   container.querySelectorAll("[data-regen-options-msg]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       const mId = btn.getAttribute("data-regen-options-msg");
       if (mId) callbacks.onRegenerateChatOptions?.(mId);
     });
@@ -788,6 +798,7 @@ function _wireChatContainer(container, callbacks, channel = "main") {
 
   container.querySelectorAll("[data-open-workbench-msg]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.chatBusy) return;
       const mId = btn.getAttribute("data-open-workbench-msg");
       if (mId) callbacks.onOpenManualWorkbench?.(mId);
     });

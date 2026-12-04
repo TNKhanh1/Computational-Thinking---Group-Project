@@ -1,0 +1,5 @@
+ĐỀ CƯƠNG ÔN TẬP MÔN MẠNG MÁY TÍNH (FILE ĐÍNH KÈM THỨ 2 - MULTI-FILE TEST)
+
+1. Ôn tập mô hình OSI & TCP/IP (ước lượng 45 phút, mức độ trung bình).
+2. Giải bài tập chia subnet IPv4 & định tuyến tĩnh (ước lượng 90 phút, mức độ khó, cần làm sau phần lý thuyết OSI).
+Hạn nộp: 21:00 Thứ Sáu tuần tới.

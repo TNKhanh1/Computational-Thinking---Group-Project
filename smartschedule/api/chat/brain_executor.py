@@ -80,7 +80,7 @@ from smartschedule.nlp.temporal_normalizer import (
 
 _VALID_WINDOWS = {"MORNING", "AFTERNOON", "EVENING", "ANYTIME"}
 _VALID_CATEGORIES = {"EXAM", "QUIZ", "PROJECT", "LAB", "ASSIGNMENT", "READING", "HABIT"}
-_VALID_FIXED_CATEGORIES = {"ACADEMIC_CLASS", "MEAL", "WORK", "MEETING"}
+_VALID_FIXED_CATEGORIES = {"ACADEMIC_CLASS", "MEAL", "WORK", "MEETING", "PERSONAL"}
 _VALID_FOCUS = {"BALANCED", "MORNING", "AFTERNOON", "EVENING"}
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-4]):([0-5]\d)$")
 
@@ -710,7 +710,10 @@ _SUGGESTION_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
-_FRAGMENT_SPLIT_RE = re.compile(r"\s*(?:,|;|\bhoặc\b|\bhoac\b|\bor\b|\bvà\b|\bva\b)\s*", re.IGNORECASE)
+_FRAGMENT_SPLIT_RE = re.compile(
+    r"\s*(?:,|;|\||\bhoặc\b|\bhoac\b|\bhay\b|\bcòn\b|\bcon\b|\bso\s+với\b|\bso\s+voi\b|\bvs\.?\b|\bor\b|\bvà\b|\bva\b)\s*",
+    re.IGNORECASE,
+)
 
 
 def _range_restates_one_item(gm: TimeGridManager, abs_start: int, abs_end: int) -> bool:
@@ -763,8 +766,13 @@ def guard_advisory_reply_times(
             kept_sentences.append(sentence)
             continue
         bad_here: Optional[Tuple[str, str, str, int, int]] = None
-        day_tok = _resolve_day_token(sentence, now_day) or now_day
+        sent_day_tok = _resolve_day_token(sentence, now_day) or now_day
+        last_frag_day: Optional[str] = None
         for frag in _FRAGMENT_SPLIT_RE.split(norm_sent):
+            frag_day_tok = _resolve_day_token(frag, now_day)
+            if frag_day_tok:
+                last_frag_day = frag_day_tok
+            day_tok = frag_day_tok or last_frag_day or sent_day_tok
             s_t, e_t = _extract_time_range(frag)
             if not (s_t and e_t):
                 continue
@@ -1551,6 +1559,18 @@ def _execute_brain_plan_inner(
     parse_ms = float(meta.get("parse_ms") or 0.0)
     action = plan.action
 
+    # Guard against LLM returning ASK_CLARIFICATION/QUERY_OR_CHAT despite emitting a concrete profile_update
+    if (
+        action in ("ASK_CLARIFICATION", "QUERY_OR_CHAT")
+        and plan.profile_update is not None
+        and plan.clarification_draft is None
+        and plan.clarification_fixed_event is None
+        and not plan.tasks_to_add
+        and plan.fixed_event_to_add is None
+        and "?" not in str(plan.reply_vi or "")
+    ):
+        action = "UPDATE_PROFILE"
+
     if action in ("QUERY_OR_CHAT", "ASK_CLARIFICATION") and reply_is_out_of_scope(plan.reply_vi, raw_prompt):
         # Scope guard (post-LLM): never relay off-topic answers (math, code, general knowledge)
         return _non_applied(
@@ -1614,7 +1634,7 @@ def _execute_brain_plan_inner(
                 _normalize_hhmm(src_draft.end_time),
                 pending_draft,
             )
-            dl_d = _normalize_day_label(src_draft.deadline_day, now_day) if src_draft.deadline_day else now_day
+            dl_d = _normalize_day_label(src_draft.deadline_day, now_day) if src_draft.deadline_day else None
             sa_d = _normalize_day_label(src_draft.start_after_day, now_day) if src_draft.start_after_day else None
             rel_span_cl = extract_relative_day_span(raw_prompt, now_day, profile=profile) if raw_prompt else None
             max_span_cl = getattr(src_draft, "max_days_span", None)
@@ -2342,10 +2362,20 @@ def _execute_brain_plan_inner(
                 updated["cognitive_load"] = max(1, min(3, int(upd.new_cognitive_load)))
             if upd.new_is_splittable is not None:
                 updated["is_splittable"] = bool(upd.new_is_splittable)
+                dur_now = max(15, int(updated.get("duration_min") or 60))
                 if not updated["is_splittable"]:
-                    dur_now = max(15, int(updated.get("duration_min") or 60))
                     updated["min_chunk_min"] = dur_now
                     updated["max_chunk_min"] = max(180, dur_now)
+                else:
+                    # Reset stale atomic locking so the solver can actually split this task again
+                    if str(updated.get("work_rhythm") or "").upper() == "FLOW":
+                        updated["work_rhythm"] = "BALANCED"
+                    cur_min_c = int(updated.get("min_chunk_min") or 0)
+                    if cur_min_c <= 0 or cur_min_c >= dur_now:
+                        updated["min_chunk_min"] = 45 if dur_now >= 90 else 30
+                    cur_max_c = int(updated.get("max_chunk_min") or 0)
+                    if cur_max_c <= 0 or cur_max_c < int(updated["min_chunk_min"]):
+                        updated["max_chunk_min"] = max(90, dur_now if dur_now < 90 else 90)
             if upd.new_preferred_window and upd.new_preferred_window.upper() in _VALID_WINDOWS:
                 updated["preferred_window"] = upd.new_preferred_window.upper()
             if upd.new_avoid_windows is not None:
@@ -2383,8 +2413,11 @@ def _execute_brain_plan_inner(
                     if sa_d_up and sa_t_up:
                         updated["start_after"] = f"{_date_iso_for_weekday(work_profile, sa_d_up)}T{sa_t_up}:00+07:00"
                 avoided_all.extend(w for w in updated["avoid_windows"] if w not in avoided_all)
-            if getattr(upd, "clear_avoid_days", None):
-                clr_set = set(_normalize_avoid_days(list(upd.clear_avoid_days)))
+            clr_val = getattr(upd, "clear_avoid_days", None)
+            if clr_val is True:
+                updated["avoid_days"] = []
+            elif isinstance(clr_val, (list, tuple, set)):
+                clr_set = set(_normalize_avoid_days(list(clr_val)))
                 updated["avoid_days"] = [d for d in (updated.get("avoid_days") or []) if d not in clr_set]
             if upd.new_avoid_days is not None:
                 merged_ad = _normalize_avoid_days(list(updated.get("avoid_days") or []) + list(upd.new_avoid_days))
@@ -2489,12 +2522,12 @@ def _execute_brain_plan_inner(
             else:
                 new_end = target_ev.end_time
 
-            if _hhmm_to_min(new_end) <= _hhmm_to_min(new_start):
+            if _hhmm_to_min(new_end) == _hhmm_to_min(new_start):
                 return _rollback(
                     _non_applied(
                         status="NEEDS_CLARIFICATION",
                         intent="ADD_RECURRING",
-                        reply_vi="Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
+                        reply_vi="Giờ kết thúc cần khác giờ bắt đầu nhé.",
                         profile=profile,
                         tasks_raw=tasks_raw,
                         pinned_raw=pinned_raw,
@@ -2522,7 +2555,8 @@ def _execute_brain_plan_inner(
             temp_comm = work_profile.model_dump(mode="json")
             temp_comm["fixed_events"] = [e.model_dump(mode="json") for e in existing_events if e.event_id != target_ev.event_id]
             temp_profile = CommitmentsProfile.model_validate(temp_comm)
-            dur_ev_upd = max(15, round_up_to_15(_hhmm_to_min(new_end) - _hhmm_to_min(new_start)))
+            span_ev_upd = (_hhmm_to_min(new_end) - _hhmm_to_min(new_start)) % 1440
+            dur_ev_upd = max(15, round_up_to_15(span_ev_upd or 60))
             cur_blks_fe_u = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
             overlap_upd = validate_fixed_interval_against_definition(
                 title=new_title,
@@ -2632,11 +2666,16 @@ def _execute_brain_plan_inner(
 
                 if not ev.title or not s_t or not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t):
                     fe_chips = _build_fixed_event_duration_chips(s_t, days_to_check, work_profile, work_pins) if (ev.title and s_t) else chips
+                    clar_msg = (
+                        f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?"
+                        if (ev.title and s_t and (not e_t or _hhmm_to_min(e_t) == _hhmm_to_min(s_t)))
+                        else "Bạn cho mình biết rõ tên và khung giờ bắt đầu–kết thúc của lịch lặp này nhé?"
+                    )
                     return _rollback(
                         _non_applied(
                             status="NEEDS_CLARIFICATION",
                             intent="ADD_RECURRING",
-                            reply_vi=plan.reply_vi or (f"Bạn dự định **{ev.title.strip()}** lúc **{s_t}** trong bao lâu?" if (ev.title and s_t) else "Bạn cho mình biết rõ giờ bắt đầu và kết thúc của lịch lặp này nhé?"),
+                            reply_vi=clar_msg,
                             profile=profile,
                             tasks_raw=tasks_raw,
                             pinned_raw=pinned_raw,
@@ -2712,20 +2751,8 @@ def _execute_brain_plan_inner(
                         continue
                     return _rollback(overlap_resp)
 
-                if _hhmm_to_min(e_t) < _hhmm_to_min(s_t):
-                    return _rollback(
-                        _non_applied(
-                            status="NEEDS_CLARIFICATION",
-                            intent="ADD_RECURRING",
-                            reply_vi=plan.reply_vi or "Giờ kết thúc cần lớn hơn giờ bắt đầu trong cùng ngày nhé.",
-                            profile=profile,
-                            tasks_raw=tasks_raw,
-                            pinned_raw=pinned_raw,
-                            t0=t0,
-                            quick_chips=chips,
-                            meta=meta,
-                        )
-                    )
+                # Overnight recurring events (e.g. 22:00-02:00) are valid per A11/TimeGridManager;
+                # equal start/end was already rejected above and DEF-2 overlap across both days was verified.
 
                 new_event = FixedEvent(
                     event_id=f"FE_CHAT_{uuid.uuid4().hex[:6].upper()}_{idx_ev}",
@@ -3007,7 +3034,14 @@ def _execute_brain_plan_inner(
                             if cl_dl_time and cl_dl_time != "23:59":
                                 raw_dl_time_override = cl_dl_time
                 allow_wrap_past_dl = not (this_week_framed and not clause_has_next)
-                if raw_dl_day is None and this_week_framed and len(specs) >= 2:
+                if raw_dl_day is None and (
+                    (this_week_framed and len(specs) >= 2)
+                    or (
+                        isinstance(pending_draft, dict)
+                        and isinstance(pending_draft.get("partial_task"), dict)
+                        and not (spec.start_time and spec.end_time)
+                    )
+                ):
                     raw_dl_day = "Sunday"
                 target_day = _normalize_day_label(raw_dl_day, now_day, allow_wrap_past=allow_wrap_past_dl)
                 sa_day_norm = _normalize_day_label(spec.start_after_day, now_day) if spec.start_after_day else None

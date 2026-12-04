@@ -1410,6 +1410,27 @@ def intercept_chat_turn_for_options(
         if past_notes:
             proposal_reply = f"⚠️ Đã bỏ qua vì quá hạn: {past_notes}.\n\n{proposal_reply}"
 
+    def_unp_items = [
+        dict(item)
+        for item in (res.get("deferred_unplaced_items") or [])
+        if isinstance(item, dict) and item.get("task_id")
+    ]
+    if def_unp_items:
+        for opt in options:
+            opt_sched = opt.get("schedule")
+            if isinstance(opt_sched, dict):
+                ex_ids = {str(u.get("task_id") or "") for u in (opt_sched.get("unplaced_tasks") or []) if isinstance(u, dict)}
+                merged_opt_unp = list(opt_sched.get("unplaced_tasks") or []) + [
+                    item for item in def_unp_items if str(item.get("task_id") or "") not in ex_ids
+                ]
+                opt_sched["unplaced_tasks"] = merged_opt_unp
+                opt_sched["unplaced"] = merged_opt_unp
+                if isinstance(opt_sched.get("summary"), dict):
+                    if "unscheduled_count" in opt_sched["summary"]:
+                        opt_sched["summary"]["unscheduled_count"] = len(merged_opt_unp)
+                    if "tasks_unplaced" in opt_sched["summary"]:
+                        opt_sched["summary"]["tasks_unplaced"] = len(merged_opt_unp)
+
     proposal_bundle = {
         "bundle_id": f"PROP_{uuid.uuid4().hex[:8].upper()}",
         "status": "PENDING",
@@ -1425,6 +1446,8 @@ def intercept_chat_turn_for_options(
         "mutated_task_id": res.get("mutated_task_id"),
         "target_task_ids": options[0].get("target_task_ids") or explicit_tids,
         "workbench_tray_cells": seed_tray,
+        "deferred_conflicts": list(deferred_conflicts) if isinstance(deferred_conflicts, list) else [],
+        "deferred_unplaced_items": def_unp_items,
         "algorithm": algo,
     }
 

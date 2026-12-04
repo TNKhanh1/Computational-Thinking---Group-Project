@@ -671,11 +671,19 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
       if (m.role === "user" && Array.isArray(m.attachments) && m.attachments.length) {
         histText = `${histText} (Đính kèm: ${m.attachments.map((a) => a.filename).join(", ")})`.trim();
       } else if (m.role === "assistant" && m.proposalBundle?.options?.length) {
+        const bStatus = m.proposalBundle.status || "PENDING";
         const candTitles = (m.proposalBundle.candidate_tasks || []).map((t) => t.title).filter(Boolean).slice(0, 6);
-        const optSummaries = m.proposalBundle.options
-          .map((o) => `PA${o.option_number || ""}: ${o.diff_tag_vi || o.placement_summary_vi || ""}`)
-          .join(" | ");
-        histText = `${histText} [Đang đề xuất (${candTitles.join(", ")}): ${optSummaries}]`.trim();
+        if (
+          bStatus === "PENDING" &&
+          (!m.proposalBundle._baseRevision || m.proposalBundle._baseRevision === state.scheduleRevision)
+        ) {
+          const optSummaries = m.proposalBundle.options
+            .map((o) => `PA${o.option_number || ""}: ${o.diff_tag_vi || o.placement_summary_vi || ""}`)
+            .join(" | ");
+          histText = `${histText} [Đang đề xuất (${candTitles.join(", ")}): ${optSummaries}]`.trim();
+        } else if (bStatus === "ACCEPTED" && m.proposalBundle.acceptedLabel) {
+          histText = `${histText} [Đã áp dụng: ${m.proposalBundle.acceptedLabel}]`.trim();
+        }
       }
       return {
         role: m.role,
@@ -805,9 +813,25 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     }
     if (
       latestPendingMsg &&
-      (res.supersedes_pending_proposal || isProposedOptions || isAutoApplied || res.finalized)
+      (res.supersedes_pending_proposal || isProposedOptions || isAutoApplied || res.finalized || res.status === "APPLIED")
     ) {
       latestPendingMsg.proposalBundle.status = "SUPERSEDED";
+    }
+    if (!isProposedOptions && (res.status === "APPLIED" || isAutoApplied)) {
+      if (metaOpts?.isConflictFix && metaOpts?.sourceMsgId) {
+        const originMsg = findChatMessageById(metaOpts.sourceMsgId);
+        if (originMsg) originMsg.conflictResolved = true;
+      }
+      if (metaOpts?.edgeCaseMsgId) {
+        const ecMsg = findChatMessageById(metaOpts.edgeCaseMsgId);
+        if (ecMsg?.edgeCase) {
+          ecMsg.edgeCase.resolved = {
+            label: metaOpts.edgeCaseLabel || "Đã xử lý xung đột",
+            appliedAt: Date.now(),
+          };
+        }
+        state.edgeCaseBanner = null;
+      }
     }
 
     const unplacedNow = (state.currentSchedule?.unplaced_tasks || []);
@@ -858,7 +882,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     }
     if (res.chat_engine?.error_vi) {
       const isInvalidKey = res.chat_engine.error_code === "INVALID_API_KEY";
-      const hasValidStoredKey = !isInvalidKey && Boolean(state.chatBrainStatus?.has_env_key || localStorage.getItem("smartschedule_gemini_key"));
+      const hasValidStoredKey =
+        !isInvalidKey &&
+        Boolean(
+          state.chatBrainStatus?.has_env_key ||
+            localStorage.getItem("smartschedule_gemini_key") ||
+            localStorage.getItem("smartschedule_deepseek_key")
+        );
       state.chatBrainStatus = {
         ...(state.chatBrainStatus || {}),
         llm_active: hasValidStoredKey,
@@ -921,8 +951,13 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
 }
 
 async function handleAcceptChatOption(msgId, opt) {
-  if (!opt) return;
+  if (!opt || state.chatBusy) return;
   const prevBlocks = state.currentSchedule?.blocks || [];
+  const prevFixedIds = new Set((state.commitments?.fixed_events || []).map((e) => String(e?.event_id || "")));
+  const prevTaskIds = new Set((state.tasks || []).map((t) => String(t?.task_id || "")));
+  state.chatBusy = true;
+  renderAll();
+  try {
   pushUndoSnapshot(state, `áp dụng "${opt.title_vi || "phương án lịch"}"`);
 
   const msg = findChatMessageById(msgId);
@@ -963,6 +998,7 @@ async function handleAcceptChatOption(msgId, opt) {
   }
 
   if (bundle) {
+    syncDeferredUnplacedFromResponse(bundle, prevFixedIds, prevTaskIds);
     bundle.status = "ACCEPTED";
     bundle.acceptedLabel = `${opt.title_vi || "Phương án đã chọn"} — ${opt.placement_summary_vi || ""}`;
     if (bundle.mutated_task_id) {
@@ -985,7 +1021,7 @@ async function handleAcceptChatOption(msgId, opt) {
   }
 
   if (opt.schedule && !isStaleBundle) {
-    const schedCopy = JSON.parse(JSON.stringify(opt.schedule));
+    const schedCopy = mergeDeferredIntoSchedule(JSON.parse(JSON.stringify(opt.schedule)));
     const nextBlocks = schedCopy.blocks || [];
     const diff = computeScheduleDiff(prevBlocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(schedCopy, state.activeSolver);
@@ -1003,6 +1039,7 @@ async function handleAcceptChatOption(msgId, opt) {
   } else {
     invalidateSolverCaches();
     await solveActiveSolver(true);
+    if (state.currentSchedule) mergeDeferredIntoSchedule(state.currentSchedule);
     const nextBlocks = state.currentSchedule?.blocks || [];
     const diff = computeScheduleDiff(prevBlocks, nextBlocks);
     const targetIds = new Set(opt.target_task_ids || bundle?.target_task_ids || []);
@@ -1017,15 +1054,20 @@ async function handleAcceptChatOption(msgId, opt) {
     ensureCalendarShowsBlocks(focusBlocks);
   }
 
-  renderAll();
   await persistWorkspace(true);
   showToast(`✅ Đã cập nhật lịch trình theo ${opt.title_vi || "phương án đã chọn"}!`, "ok", {
     onUndo: handleUndo,
   });
+  } finally {
+    state.chatBusy = false;
+    renderAll();
+  }
 }
 
 async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks, unplacedTasks = [] }) {
   const prevBlocks = state.currentSchedule?.blocks || [];
+  const prevFixedIds = new Set((state.commitments?.fixed_events || []).map((e) => String(e?.event_id || "")));
+  const prevTaskIds = new Set((state.tasks || []).map((t) => String(t?.task_id || "")));
   pushUndoSnapshot(state, "lưu bảng tự chỉnh thủ công");
 
   if (commitments) state.commitments = commitments;
@@ -1034,17 +1076,30 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
 
   const msg = msgId ? findChatMessageById(msgId) : null;
   if (msg?.proposalBundle) {
+    syncDeferredUnplacedFromResponse(msg.proposalBundle, prevFixedIds, prevTaskIds);
     msg.proposalBundle.status = "ACCEPTED";
     msg.proposalBundle.acceptedLabel = "Tự chỉnh thủ công (Đã lưu)";
   }
 
   const placedBlocks = Array.isArray(blocks) ? blocks : [];
+  const resolvedIdsAndTitles = new Set([
+    ...placedBlocks.map((b) => String(b?.task_id || "")),
+    ...placedBlocks.map((b) => _foldViText(b?.title || "")),
+    ...(state.tasks || []).map((t) => String(t?.task_id || "")),
+    ...(state.tasks || []).map((t) => _foldViText(t?.title || "")),
+  ]);
+  state.deferredUnplacedItems = (state.deferredUnplacedItems || []).filter(
+    (item) =>
+      !resolvedIdsAndTitles.has(String(item?.task_id || "")) &&
+      !resolvedIdsAndTitles.has(_foldViText(item?.title || ""))
+  );
+
   const safeUnplaced = Array.isArray(unplacedTasks) ? unplacedTasks : [];
   const totalMin = placedBlocks.reduce(
     (acc, b) => acc + Number(b.duration_min || Math.max(15, (b.end_slot - b.start_slot) * 15)),
     0
   );
-  const manualSched = {
+  const manualSched = mergeDeferredIntoSchedule({
     ...(state.currentSchedule || {}),
     solver_used: state.activeSolver || "SCORED_GREEDY",
     status: "FEASIBLE",
@@ -1057,7 +1112,7 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
       total_scheduled_minutes: totalMin,
       unscheduled_count: safeUnplaced.length,
     },
-  };
+  });
 
   const diff = computeScheduleDiff(prevBlocks, placedBlocks);
   const evalReport = await evaluateCurrentScheduleV21(manualSched, state.activeSolver);
@@ -3667,15 +3722,16 @@ function handleClearChat(channel = "main") {
 function renderGeminiKeyStatusBadge() {
   const keyStatus = document.getElementById("txtGeminiKeyStatus");
   if (!keyStatus) return;
-  const localKey = localStorage.getItem("smartschedule_gemini_key") || "";
+  const localKey = localStorage.getItem("smartschedule_gemini_key") || localStorage.getItem("smartschedule_deepseek_key") || "";
   const keyFailed = state.chatBrainStatus?.key_valid === false;
   const active = !keyFailed && Boolean(state.chatBrainStatus?.llm_active || state.chatBrainStatus?.has_env_key || localKey);
+  const prov = state.chatBrainStatus?.provider === "deepseek" ? "DeepSeek" : "Gemini";
   const mdl = state.chatBrainStatus?.model || "gemini-flash";
   if (keyFailed && state.chatBrainStatus?.error_vi) {
     keyStatus.textContent = `❌ ${state.chatBrainStatus.error_vi}`;
     keyStatus.style.color = "var(--st-danger)";
   } else if (active) {
-    keyStatus.textContent = `✨ Đang bật AI Gemini (${mdl})`;
+    keyStatus.textContent = `✨ Đang bật AI ${prov} (${mdl})`;
     keyStatus.style.color = "var(--st-ok)";
   } else {
     keyStatus.textContent = "⚙️ Chế độ Offline (chưa có Key — đang dùng Regex cơ bản)";

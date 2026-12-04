@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -205,17 +206,19 @@ def plan_with_openai_compatible(
         {"role": "system", "content": system_instruction + _json_contract_instruction()},
     ]
     if chat_history:
-        for msg in list(chat_history)[-6:]:
-            if not isinstance(msg, dict):
-                continue
+        hist_slice = [m for m in list(chat_history) if isinstance(m, dict) and str(m.get("text") or m.get("content") or "").strip()][-4:]
+        last_idx = len(hist_slice) - 1
+        for h_i, msg in enumerate(hist_slice):
             txt = str(msg.get("text") or msg.get("content") or "").strip()
+            role = "assistant" if str(msg.get("role") or "").lower() == "assistant" else "user"
+            if h_i < last_idx and role == "assistant":
+                txt = re.sub(r"\s*\[Đang đề xuất \([^\]]*\):[^\]]*\]", "", txt).strip()
             if not txt:
                 continue
-            role = "assistant" if str(msg.get("role") or "").lower() == "assistant" else "user"
             if messages[-1]["role"] == role and role != "system":
-                messages[-1]["content"] = f"{messages[-1]['content']}\n{txt[:600]}"
+                messages[-1]["content"] = f"{messages[-1]['content']}\n{txt[:450]}"
             else:
-                messages.append({"role": role, "content": txt[:600]})
+                messages.append({"role": role, "content": txt[:450]})
     if messages[-1]["role"] == "user":
         # Keep the live snapshot + current prompt as its own clean user turn if last history msg was user
         messages.append({"role": "assistant", "content": "Đã ghi nhận ngữ cảnh trước đó."})
@@ -225,7 +228,7 @@ def plan_with_openai_compatible(
         "model": model,
         "messages": messages,
         "temperature": 0.1,
-        "max_tokens": 2048,
+        "max_tokens": 3072,
         "response_format": {"type": "json_object"},
         "stream": False,
     }

@@ -18,6 +18,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import io
+import json
 import math
 import os
 import re
@@ -1061,12 +1062,97 @@ def _try_gemini_doc_decomposition(
     return None
 
 
+def _try_openai_compatible_doc_decomposition(
+    *,
+    filename: str,
+    compressed_text: str,
+    prompt_hint: str,
+    deepseek_api_key_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ENABLE_CHAT_BRAIN_IN_TESTS") != "1":
+        return None
+    from smartschedule.nlp import llm_providers
+    from smartschedule.nlp.parser_controller import _load_local_env
+
+    _load_local_env()
+    pref = str(provider_override or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    providers = [p for p in llm_providers.resolve_provider_order() if p != "gemini"]
+    if pref in ("deepseek", "openai_compat"):
+        providers = [pref] + [p for p in providers if p != pref]
+    elif "deepseek" not in providers and deepseek_api_key_override:
+        providers.insert(0, "deepseek")
+
+    prev_ds_key = os.environ.get("DEEPSEEK_API_KEY")
+    ds_ov = str(deepseek_api_key_override or "").strip()
+    if ds_ov and not prev_ds_key:
+        os.environ["DEEPSEEK_API_KEY"] = ds_ov
+    try:
+        try:
+            import httpx
+        except ImportError:
+            return None
+        for prov in providers:
+            if not llm_providers.is_provider_configured(prov):
+                continue
+            key, base, model = llm_providers._provider_settings(prov)
+            sys_msg = (
+                "Bạn là trợ lý học tập SmartSchedule. Đọc tài liệu và tách thành 3-7 bước JSON: "
+                '{"doc_title": str, "detected_deadline_date": "YYYY-MM-DD"|null, '
+                '"detected_deadline_time": "HH:MM"|null, '
+                '"subtasks": [{"title": str, "estimated_min": int, "cognitive_load": 1|2|3, '
+                '"depends_on_prev": bool, "category": "ASSIGNMENT"|"LAB"|"PROJECT"|"READING"}]}. '
+                "estimated_min là bội số của 15 trong 15..240."
+            )
+            user_msg = (
+                f"Tên tệp: {filename}\n"
+                + (f"Ghi chú: {prompt_hint}\n" if prompt_hint else "")
+                + f"Nội dung rút gọn:\n{compressed_text}"
+            )
+            try:
+                resp = httpx.post(
+                    f"{base}/chat/completions",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": sys_msg},
+                            {"role": "user", "content": user_msg},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 1200,
+                        "response_format": {"type": "json_object"},
+                    },
+                    timeout=llm_providers._timeout_sec(),
+                )
+                if resp.status_code != 200:
+                    continue
+                content = str(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                content = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content, flags=re.IGNORECASE).strip()
+                if content and not content.startswith("{"):
+                    m_obj = re.search(r"\{[\s\S]*\}", content)
+                    if m_obj:
+                        content = m_obj.group(0)
+                data = json.loads(content) if content else None
+                if isinstance(data, dict) and isinstance(data.get("subtasks"), list) and data["subtasks"]:
+                    data["_provider"] = prov
+                    return data
+            except Exception:
+                continue
+    finally:
+        if ds_ov and not prev_ds_key:
+            os.environ.pop("DEEPSEEK_API_KEY", None)
+    return None
+
+
 def decompose_attachment_to_tasks(
     filename: str,
     raw_bytes_or_text: bytes | str,
     *,
     prompt_hint: str = "",
     api_key_override: Optional[str] = None,
+    deepseek_api_key_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
     allow_llm: bool = True,
 ) -> Dict[str, Any]:
     """
@@ -1117,13 +1203,18 @@ def decompose_attachment_to_tasks(
     if allow_llm:
         try:
             from smartschedule.nlp.task_suggester import _has_configured_gemini_key
+            from smartschedule.nlp import llm_providers
 
-            has_key = bool(_has_configured_gemini_key(api_key_override))
+            has_key = bool(
+                _has_configured_gemini_key(api_key_override)
+                or deepseek_api_key_override
+                or llm_providers.configured_fallback_providers()
+            )
         except Exception:
             has_key = False
 
     cache_key = hashlib.sha256(
-        f"{safe_name}|{compressed}|{prompt_hint}|{int(has_key)}".encode("utf-8", errors="ignore")
+        f"{safe_name}|{compressed}|{prompt_hint}|{int(has_key)}|{provider_override or ''}".encode("utf-8", errors="ignore")
     ).hexdigest()
 
     if cache_key in _DECOMPOSE_CACHE:
@@ -1135,19 +1226,35 @@ def decompose_attachment_to_tasks(
 
     engine = "offline_heuristic"
     subtasks: List[Dict[str, Any]] = []
-    llm_out = (
-        _try_gemini_doc_decomposition(
-            filename=safe_name,
-            compressed_text=compressed,
-            prompt_hint=prompt_hint,
-            api_key_override=api_key_override,
-        )
-        if allow_llm
-        else None
-    )
+    llm_out = None
+    pref_prov = str(provider_override or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    if allow_llm:
+        if pref_prov in ("deepseek", "openai_compat"):
+            llm_out = _try_openai_compatible_doc_decomposition(
+                filename=safe_name,
+                compressed_text=compressed,
+                prompt_hint=prompt_hint,
+                deepseek_api_key_override=deepseek_api_key_override,
+                provider_override=pref_prov,
+            )
+        if llm_out is None:
+            llm_out = _try_gemini_doc_decomposition(
+                filename=safe_name,
+                compressed_text=compressed,
+                prompt_hint=prompt_hint,
+                api_key_override=api_key_override,
+            )
+        if llm_out is None:
+            llm_out = _try_openai_compatible_doc_decomposition(
+                filename=safe_name,
+                compressed_text=compressed,
+                prompt_hint=prompt_hint,
+                deepseek_api_key_override=deepseek_api_key_override,
+                provider_override=pref_prov or None,
+            )
 
     if llm_out and isinstance(llm_out.get("subtasks"), list) and llm_out["subtasks"]:
-        engine = "gemini"
+        engine = str(llm_out.get("_provider") or "gemini")
         if str(llm_out.get("doc_title") or "").strip():
             doc_title = str(llm_out["doc_title"]).strip()[:80]
         if llm_out.get("detected_deadline_date"):
@@ -1229,6 +1336,8 @@ def decompose_attachments_batch(
     *,
     prompt_hint: str = "",
     api_key_override: Optional[str] = None,
+    deepseek_api_key_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Decompose 1 or many attachments into a combined interactive checklist with per-task provenance."""
     valid_items = [
@@ -1290,6 +1399,8 @@ def decompose_attachments_batch(
             item["content"],
             prompt_hint=prompt_hint,
             api_key_override=api_key_override,
+            deepseek_api_key_override=deepseek_api_key_override,
+            provider_override=provider_override,
             allow_llm=use_llm_per_file,
         )
         if pl.get("is_scanned_pdf"):
@@ -1348,7 +1459,15 @@ def decompose_attachments_batch(
         "filename": filenames[0],
         "filenames": filenames,
         "doc_title": (prompt_hint.strip()[:60] if prompt_hint.strip() else f"{len(plans)} tài liệu đính kèm"),
-        "engine": "gemini" if "gemini" in engines else "cache" if engines == {"cache"} else "offline_heuristic",
+        "engine": (
+            "deepseek"
+            if "deepseek" in engines
+            else "gemini"
+            if "gemini" in engines
+            else "cache"
+            if engines == {"cache"}
+            else "offline_heuristic"
+        ),
         "cache_hit": engines == {"cache"},
         "page_count": sum(int(p.get("page_count") or 0) for p in plans),
         "detected_deadline_date": dl_date,

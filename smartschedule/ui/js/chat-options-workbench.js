@@ -466,6 +466,8 @@ export async function regenerateProposalOptions(msgId, callbacks) {
   const bundle = msg?.proposalBundle;
   if (!bundle || state.chatBusy) return;
 
+  state.chatBusy = true;
+  callbacks.onRerenderChat?.();
   try {
     const res = await api.regenerateChatOptions({
       candidate_commitments: bundle.candidate_commitments,
@@ -509,9 +511,11 @@ export async function regenerateProposalOptions(msgId, callbacks) {
       ];
       callbacks.onToast?.(`✨ Đã đề xuất thêm ${res.options.length} phương án khung giờ khác!`, "ok");
     }
-    callbacks.onRerenderChat?.();
   } catch (err) {
     callbacks.onToast?.(`Lỗi tạo thêm phương án: ${err.message}`, "danger");
+  } finally {
+    state.chatBusy = false;
+    callbacks.onRerenderChat?.();
   }
 }
 

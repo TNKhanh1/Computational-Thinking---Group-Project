@@ -338,7 +338,12 @@ def test_def4_sanitize_ai_quick_chips_filters_sleep_meal_past_and_replaces():
 
 
 def test_api1_api2_api4_client_hardening_429_single_call_and_cooldown(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(chat_brain, "_load_local_env", lambda: None)
     monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "gemini")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFakeKeyForUnitTest123456")
 
     created_clients: list[dict[str, Any]] = []
@@ -808,7 +813,12 @@ def test_audit_fixes_verified_model_saved_unverified_not_saved_and_in_flight_cle
     assert "GEMINI_MODEL=gemini-2.5-flash" in env_text
 
     # A12: Transient non-429 failure clears in_flight lock so retry is not blocked
+    monkeypatch.setattr(chat_brain, "_load_local_env", lambda: None)
     monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "gemini")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyRetryClearKey")
     call_n = {"n": 0}
 
@@ -1012,7 +1022,12 @@ def test_audit_fixes_offline_def2_fast_path_start_time_and_tieng_ruoi_and_def3_v
 
 
 def test_audit_504_deadline_exceeded_auto_rotates_to_flash_lite(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(chat_brain, "_load_local_env", lambda: None)
     monkeypatch.setenv("ENABLE_CHAT_BRAIN_IN_TESTS", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "gemini")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSy504FailoverKey123")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash")
     monkeypatch.setenv("TEST_LIVE_MODEL_DISCOVERY", "1")

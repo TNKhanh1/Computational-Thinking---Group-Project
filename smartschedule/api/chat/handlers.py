@@ -564,17 +564,6 @@ def _finalize_solve_and_package(
             else:
                 item_lines.append(f"• **{it_title}**: chưa xếp được")
         reply_vi = "Đã xếp lịch:\n" + "\n".join(item_lines)
-        if isinstance(deferred_conflicts, list) and deferred_conflicts and "Chưa xếp được" not in reply_vi:
-            def_lines = [
-                f"• **{d.get('title')}** ({d.get('start_time')}–{d.get('end_time')} · {d.get('days_vi')}) — trùng **{d.get('reason')}**"
-                for d in deferred_conflicts
-                if isinstance(d, dict) and d.get("title")
-            ]
-            if def_lines:
-                reply_vi += (
-                    f"\n\n⚠️ Chưa xếp được **{len(def_lines)}** lịch bị trùng (đã đưa vào mục **Chưa xếp được**):\n"
-                    + "\n".join(def_lines)
-                )
     elif len(multi_items) == 1 and multi_items[0]["kind"] == "habit":
         h_it = multi_items[0]
         h_blks = sorted(
@@ -643,6 +632,18 @@ def _finalize_solve_and_package(
                 reply_vi = f"Đã xếp **{mutated_title or 'công việc của bạn'}**."
         if slots_txt not in reply_vi:
             reply_vi = f"{reply_vi} Khung giờ: {slots_txt}."
+
+    if isinstance(deferred_conflicts, list) and deferred_conflicts and "Chưa xếp được" not in reply_vi:
+        def_lines = [
+            f"• **{d.get('title')}** ({d.get('start_time')}–{d.get('end_time')} · {d.get('days_vi')}) — trùng **{d.get('reason')}**"
+            for d in deferred_conflicts
+            if isinstance(d, dict) and d.get("title")
+        ]
+        if def_lines:
+            reply_vi += (
+                f"\n\n⚠️ Chưa xếp được **{len(def_lines)}** lịch bị trùng (đã đưa vào mục **Chưa xếp được**):\n"
+                + "\n".join(def_lines)
+            )
 
     if out.summary.hard_constraint_violations > 0 and "trùng" not in reply_vi.lower():
         reply_vi = f"Có {out.summary.hard_constraint_violations} lịch bị trùng giờ cần kiểm tra. {reply_vi}"
@@ -1174,6 +1175,8 @@ def _try_fast_path_draft_completion(
             else:
                 task_data["start_time"] = None
                 task_data["end_time"] = None
+                if not task_data.get("deadline_day"):
+                    task_data["deadline_day"] = "Sunday"
                 exec_payload["prompt"] = f"{partial['title']} {dur_t} phút"
 
         try:
@@ -1215,7 +1218,9 @@ def _try_fast_path_draft_completion(
 
 
 _PREFER_LLM_ADVISORY_RE = re.compile(
-    r"\b(?:nen\s|tai\s*sao|vi\s*sao|so\s*sanh|khac\s*(?:nhau|gi)|qua\s*tai|tu\s*van|goi\s*y)\b",
+    r"\b(?:nen\s|tai\s*sao|vi\s*sao|so\s*sanh|khac\s*(?:nhau|gi)|qua\s*tai|tu\s*van|goi\s*y|"
+    r"bo\s*(?:ne|tranh)|khong\s*(?:ne|tranh)|chia\s*(?:nho|thanh)|lam\s*lien|"
+    r"nang\s*(?:hon|qua)|nhe\s*(?:hon|di))\b",
     re.IGNORECASE,
 )
 
@@ -1296,6 +1301,11 @@ def _try_deterministic_rearrange_or_edit(
         and not payload.get("attachments")
         and mode_hint in ("", "AUTO", "ADD_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and (tasks_raw or payload.get("is_pending_proposal_edit"))
+        and not (
+            allow_chat_brain
+            and len((prompt or "").split()) <= 3
+            and not re.search(r"\d|thu\s*[2-7]|chu\s*nhat|cn|mai|nay|mot|sang|chieu|toi", _strip_accents(prompt or "").lower())
+        )
         and (
             is_schedule_modification_prompt(
                 prompt,
@@ -1486,19 +1496,37 @@ def _process_chat_turn_impl(
         if explicit_decomp_cue and (_m7_decompose_batch is not None or _m7_decompose_doc is not None):
             atts_list = [a for a in (payload.get("attachments") or []) if isinstance(a, dict) and a.get("content") is not None]
             if atts_list:
+                api_key_att = str(payload.get("gemini_api_key") or "").strip() or None
+                ds_key_att = str(payload.get("deepseek_api_key") or "").strip() or None
+                prov_att = str(payload.get("llm_provider") or "").strip() or None
                 if _m7_decompose_batch is not None:
-                    plan = _m7_decompose_batch(
-                        atts_list,
-                        prompt_hint=prompt,
-                        api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
-                    )
+                    sig_att = inspect.signature(_m7_decompose_batch)
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_att.parameters.values())
+                    att_kw: Dict[str, Any] = {
+                        "prompt_hint": prompt,
+                        "api_key_override": api_key_att,
+                    }
+                    if has_varkw or "deepseek_api_key_override" in sig_att.parameters:
+                        att_kw["deepseek_api_key_override"] = ds_key_att
+                    if has_varkw or "provider_override" in sig_att.parameters:
+                        att_kw["provider_override"] = prov_att
+                    plan = _m7_decompose_batch(atts_list, **att_kw)
                 else:
                     first_att = atts_list[0]
+                    sig_att = inspect.signature(_m7_decompose_doc)
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_att.parameters.values())
+                    att_kw = {
+                        "prompt_hint": prompt,
+                        "api_key_override": api_key_att,
+                    }
+                    if has_varkw or "deepseek_api_key_override" in sig_att.parameters:
+                        att_kw["deepseek_api_key_override"] = ds_key_att
+                    if has_varkw or "provider_override" in sig_att.parameters:
+                        att_kw["provider_override"] = prov_att
                     plan = _m7_decompose_doc(
                         str(first_att.get("filename") or first_att.get("name") or "attachment.txt"),
                         first_att.get("content"),
-                        prompt_hint=prompt,
-                        api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
+                        **att_kw,
                     )
                 if plan.get("ok") and plan.get("subtasks"):
                     steps_vi = "\n".join(
@@ -1646,10 +1674,16 @@ def _process_chat_turn_impl(
     if progress_fast is not None:
         return progress_fast
 
+    # Allow explicit question / topic switches in long chat to escape stale non-LLM drafts (excluding doc_conflict)
+    stale_non_llm_draft = bool(
+        pending_draft
+        and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP")
+        and "?" not in prompt
+    )
     allow_chat_brain = (
         mode_hint in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
         and not (pending_draft and pending_draft.get("doc_conflict"))
-        and not (pending_draft and pending_draft.get("intent") not in (None, "LLM_FOLLOWUP"))
+        and not stale_non_llm_draft
     )
     api_key_ov = str(payload.get("gemini_api_key") or "").strip() or None
     deepseek_key_ov = str(payload.get("deepseek_api_key") or "").strip() or None

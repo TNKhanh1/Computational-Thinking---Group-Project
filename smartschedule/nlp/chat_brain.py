@@ -999,6 +999,13 @@ def _build_verified_free_windows_summary(
 
     heavy_by_day: Dict[int, int] = {}
     seen_heavy_keys: set[Tuple[str, int, str]] = set()
+    pinned_key_set: set[Tuple[str, str, str]] = {
+        (str(pb.get("task_id") or ""), str(pb.get("day") or ""), str(pb.get("start_time") or ""))
+        for pb in (pinned_raw or [])
+        if isinstance(pb, dict)
+    }
+    pinned_block_slots: set[int] = set()
+    unpinned_block_slots: set[int] = set()
 
     for b in list(pinned_raw or []) + list(blocks_raw or []):
         if not isinstance(b, dict):
@@ -1008,6 +1015,11 @@ def _build_verified_free_windows_summary(
         en_s = str(b.get("end_time") or "").strip()
         if not (day_s and st_s and en_s):
             continue
+        is_pin_blk = (
+            (str(b.get("task_id") or ""), day_s, st_s) in pinned_key_set
+            or bool(b.get("pinned"))
+            or str(b.get("state") or "").upper() == "PINNED"
+        )
         try:
             d_idx = parse_day_to_index(day_s)
             s_off = parse_time_to_slot_offset(st_s, is_end_or_deadline=False)
@@ -1019,6 +1031,12 @@ def _build_verified_free_windows_summary(
             for idx in range(base + s_off, min(gm.total_slots, base + e_off)):
                 if gm.grid[idx] == gm.STATE_FREE:
                     gm.grid[idx] = f"{gm.STATE_BLOCK}:{b.get('task_id') or 'OCC'}"
+                if gm.grid[idx].startswith(f"{gm.STATE_BLOCK}:"):
+                    if is_pin_blk:
+                        pinned_block_slots.add(idx)
+                        unpinned_block_slots.discard(idx)
+                    elif idx not in pinned_block_slots:
+                        unpinned_block_slots.add(idx)
             if int(b.get("cognitive_load") or 2) >= 3:
                 hk = (str(b.get("task_id") or ""), d_idx, st_s)
                 if hk not in seen_heavy_keys:
@@ -1042,6 +1060,7 @@ def _build_verified_free_windows_summary(
         class_slots = 0
         study_slots = 0
         free_slots = 0
+        movable_slots = 0
         for off in range(SLOTS_PER_DAY):
             abs_slot = base + off
             st = gm.grid[abs_slot]
@@ -1051,6 +1070,8 @@ def _build_verified_free_windows_summary(
                     class_slots += 1
             elif st.startswith(f"{gm.STATE_BLOCK}:"):
                 study_slots += 1
+                if abs_slot >= now_slot and abs_slot in unpinned_block_slots and abs_slot not in pinned_block_slots:
+                    movable_slots += 1
             is_avail = abs_slot >= now_slot and st == gm.STATE_FREE
             if is_avail:
                 free_slots += 1
@@ -1065,12 +1086,15 @@ def _build_verified_free_windows_summary(
         if wins:
             free_by_day[label] = wins[:6]
         if d_idx >= now_day_idx and (d_idx < now_day_idx + 7 or class_slots or study_slots):
-            daily_workload[label] = {
+            wl_entry: Dict[str, Any] = {
                 "class_h": round(class_slots / 4.0, 1),
                 "study_h": round(study_slots / 4.0, 1),
                 "heavy_tasks": heavy_by_day.get(d_idx, 0),
                 "free_h": round(free_slots / 4.0, 1),
             }
+            if movable_slots > 0:
+                wl_entry["movable_study_h"] = round(movable_slots / 4.0, 1)
+            daily_workload[label] = wl_entry
 
     sleep = profile.sleep_schedule
     buf_min = getattr(sleep, "wake_up_buffer_min", 15)
@@ -1131,9 +1155,10 @@ def build_chat_brain_system_instruction() -> str:
         "Applies to BOTH `ADD_TASKS` and `ADD_FIXED_EVENT`: if a recurring event gives ONLY a start time without duration/end "
         "(e.g. 'học tiếng Anh 19h40 mỗi tối'), return `ASK_CLARIFICATION` with `clarification_fixed_event` (`end_time=null`) + duration `quick_chips`. "
         "For flexible tasks with duration + day/session, keep `start_time=null` and `end_time=null`, and set `preferred_window` / `avoid_windows`.\n"
-        "B. **DEF-2 (PROTECT LOCKED WINDOWS)**: Never propose study tasks/habits/fixed intervals overlapping `Sleep schedule` (`H2`), "
-        "`Meal windows` (`H1`), `Fixed recurring events` (`H1`), or `pinned: true` blocks (`H3`). Also never place study tasks/habits in "
-        "`Post-wake-up rest` (first 15m after waking up), though official recurring classes (`ADD_FIXED_EVENT`) ARE allowed there.\n"
+        "B. **DEF-2 (PROTECT LOCKED WINDOWS & 2-TIER BLOCKS)**: Never overlap `Sleep schedule` (`H2`), "
+        "`Meal windows` (`H1`), `Fixed recurring events` (`H1`), `Post-wake-up rest` (first 15m after waking; recurring official classes ARE allowed), "
+        "or highlighted `pinned: true` blocks (`H3`). In contrast, unhighlighted study blocks (without `pinned: true`, counted in `movable_study_h`) "
+        "ARE soft and can be relocated by the solver when fitting new work — do NOT claim a day is completely blocked if `movable_study_h > 0`.\n"
         "C. **DEF-3 (REPLY STYLE BY ACTION)**:\n"
         "  * For mutating actions (`ADD_TASKS`, `UPDATE_TASK`, `ADD_FIXED_EVENT`, `UPDATE_FIXED_EVENT`, `DELETE_ITEM`, `COMPLETE_TASK`, "
         "`REPORT_DISRUPTION`, `UPDATE_PROFILE`, `LINK_DEPENDENCY`, `ADAPT_NEXT_WEEK`), keep `reply_vi` to 1 short sentence (<20 words), "
@@ -1287,12 +1312,24 @@ def build_chat_brain_user_context(
                 "priority": t.get("priority"),
                 "cognitive_load": t.get("cognitive_load"),
                 "is_splittable": t.get("is_splittable"),
+                "work_rhythm": t.get("work_rhythm"),
+                "chunk_min": (
+                    f"{t.get('min_chunk_min') or 30}-{t.get('max_chunk_min') or 90}"
+                    if (t.get("is_splittable") and (t.get("min_chunk_min") or t.get("max_chunk_min")))
+                    else None
+                ),
                 "time_locked": True if t.get("buffer_mode") == "NONE" else None,
                 "status": "UNPLACED" if str(t.get("task_id") or "") in unplaced_ids else None,
                 "depends_on": t.get("depends_on") or None,
                 "preferred_window": t.get("preferred_window"),
                 "avoid_windows": t.get("avoid_windows") or None,
                 "avoid_days": t.get("avoid_days") or None,
+                "attachments": [
+                    str(a.get("filename") or a.get("name") or "")[:40]
+                    for a in (t.get("attachments") or [])[:3]
+                    if isinstance(a, dict) and (a.get("filename") or a.get("name"))
+                ]
+                or None,
             }
         )
         for t in sorted_tasks
@@ -1344,11 +1381,18 @@ def build_chat_brain_user_context(
     blocks_summary = [
         _compact_dict(
             {
+                "block_id": b.get("block_id"),
                 "task_id": b.get("task_id"),
                 "title": b.get("title"),
                 "day": b.get("day"),
                 "start_time": b.get("start_time"),
                 "end_time": b.get("end_time"),
+                "duration_min": b.get("duration_min"),
+                "chunk": (
+                    f"{b.get('chunk_index')}/{b.get('total_chunks')}"
+                    if b.get("total_chunks") and int(b.get("total_chunks") or 0) > 1 and b.get("chunk_index")
+                    else None
+                ),
                 "pinned": True if _block_is_pinned(b) else None,
             }
         )
@@ -1366,22 +1410,29 @@ def build_chat_brain_user_context(
         if isinstance(u, dict)
     ]
 
-    valid_history = [m for m in (chat_history or [])[-14:] if isinstance(m, dict) and str(m.get("text") or "").strip()]
+    def _hist_text(m: Dict[str, Any]) -> str:
+        return str(m.get("text") or m.get("content") or "").strip()
+
+    all_valid_history = [m for m in (chat_history or []) if isinstance(m, dict) and _hist_text(m)]
+    omitted_turns = max(0, len(all_valid_history) - 10)
+    valid_history = all_valid_history[-10:]
     earlier_msgs = valid_history[:-2] if len(valid_history) > 2 else []
     recent_msgs = valid_history[-2:]
 
-    def _fmt_hist_line(m: Dict[str, Any], limit: int) -> str:
-        role = "User" if m.get("role") == "user" else "Assistant"
-        txt = str(m.get("text") or "").strip().replace("\n", " ")[:limit]
-        return f"  - {role}: {txt}"
+    def _fmt_hist_line(m: Dict[str, Any], limit: int, *, strip_stale_proposal: bool = False) -> str:
+        role = "User" if str(m.get("role") or "").lower() == "user" else "Assistant"
+        txt = _hist_text(m).replace("\n", " ")
+        if strip_stale_proposal:
+            txt = re.sub(r"\s*\[Đang đề xuất \([^\]]*\):[^\]]*\]", "", txt).strip()
+        return f"  - {role}: {txt[:limit]}"
 
-    earlier_lines = [_fmt_hist_line(m, 320) for m in earlier_msgs]
-    recent_lines = [_fmt_hist_line(m, 800) for m in recent_msgs]
+    earlier_lines = [_fmt_hist_line(m, 180, strip_stale_proposal=True) for m in earlier_msgs]
+    recent_lines = [_fmt_hist_line(m, 650, strip_stale_proposal=False) for m in recent_msgs]
 
     # Identify the most recently interacted FixedEvent from the immediately previous turn
     last_fixed_ev = None
     last_assist_txt = next(
-        (_strip_accents(str(m.get("text") or "")).lower() for m in reversed(recent_msgs) if m.get("role") != "user"),
+        (_strip_accents(_hist_text(m)).lower() for m in reversed(recent_msgs) if str(m.get("role") or "").lower() != "user"),
         "",
     )
     if last_assist_txt and (profile.fixed_events or []):
@@ -1477,9 +1528,10 @@ def build_chat_brain_user_context(
         if verified.get("wake_buffer_window")
         else ""
     )
+    omitted_note = f"  ({omitted_turns} tin nhắn cũ hơn đã được nén)\n" if omitted_turns > 0 else ""
     earlier_section = (
         "=== EARLIER CONVERSATION (BACKGROUND ONLY — DO NOT HIJACK SHORT FOLLOW-UPS) ===\n"
-        f"{chr(10).join(earlier_lines)}\n\n"
+        f"{omitted_note}{chr(10).join(earlier_lines)}\n\n"
         if earlier_lines
         else ""
     )
@@ -1494,12 +1546,28 @@ def build_chat_brain_user_context(
         else ""
     )
 
+    prefs_line = json.dumps(
+        _compact_dict(
+            {
+                "horizon_days": int(getattr(profile, "horizon_days", 7) or 7),
+                "buffer_mode": getattr(profile, "buffer_mode", None),
+                "alpha_light": getattr(profile, "alpha_light", None),
+                "alpha_heavy": getattr(profile, "alpha_heavy", None),
+                "default_work_rhythm": getattr(profile, "default_work_rhythm", None),
+                "pacing_style": getattr(profile, "pacing_style", None),
+                "recovery_style": getattr(profile, "recovery_style", None),
+            }
+        ),
+        ensure_ascii=False,
+    )
+
     return (
         "=== LIVE TIME & 14-DAY CALENDAR ===\n"
         f"Current wall-clock time (`now`): {now_hm} ({now_day} / {now_vi})\n"
         f"Mode hint from UI: {mode_hint or 'AUTO'}\n"
         f"Sleep schedule (HARD LOCK H2): {sleep.daily_start_time} -> {sleep.daily_end_time}{wake_buf_str} | "
         f"Focus preference: {profile.focus_preference} | Estimate habit: {profile.estimate_habit}\n"
+        f"Planning preferences: {prefs_line}\n"
         f"Energy bands (1=Low, 2=Medium, 3=Peak): {json.dumps(verified['energy_bands'], ensure_ascii=False)}\n"
         f"Meal windows (HARD LOCK H1): {json.dumps(verified['meal_windows'], ensure_ascii=False)}\n"
         f"Verified free windows (>=30m, >=now): {json.dumps(verified['free_windows_by_day'], ensure_ascii=False)}\n"

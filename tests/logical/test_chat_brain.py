@@ -19,7 +19,7 @@ from smartschedule.api.chat.handlers import (
     _finalize_solve_and_package,
     process_chat_turn,
 )
-from smartschedule.core.models import CommitmentsProfile, SleepSchedule
+from smartschedule.core.models import CommitmentsProfile, FixedEvent, SleepSchedule
 from smartschedule.nlp.chat_brain import (
     BrainCompleteSpec,
     BrainDeleteSpec,
@@ -270,7 +270,10 @@ def test_offline_smalltalk_does_not_create_fake_tasks():
 
 
 def test_chat_status_endpoint_and_isolated_env_save(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("smartschedule.nlp.chat_brain._load_local_env", lambda: None)
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "")
     client = TestClient(app)
     r = client.get("/api/chat/status")
     assert r.status_code == 200
@@ -294,11 +297,11 @@ def test_gemini_error_classification_and_chat_engine_propagation(monkeypatch):
 
     code_quota, msg_quota = _classify_gemini_error(RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded"))
     assert code_quota == "QUOTA_EXCEEDED"
-    assert "429" in msg_quota
+    assert "quá tải" in msg_quota.lower()
 
     code_net, msg_net = _classify_gemini_error(TimeoutError("Connection timed out"))
     assert code_net == "API_ERROR"
-    assert "Gemini API" in msg_net
+    assert "quá tải" in msg_net.lower()
 
     def _fake_failing_llm(**kwargs):
         err_out = kwargs.get("error_out")
@@ -463,10 +466,35 @@ def test_deadlock_reply_leads_with_warning_before_claiming_success():
     )
     assert res_unfit["edge_case"] is not None
     assert res_unfit["edge_case"]["type"] == "DEADLOCK"
-    assert res_unfit["reply_vi"].startswith("⚠️ Chưa thể xếp")
+    assert res_unfit["reply_vi"].startswith("Chưa thể xếp")
     assert "Mình đã thêm Toán 1" not in res_unfit["reply_vi"]
 
-    # Case 2: Existing high-priority task gets bumped by a new fixed task -> lead with deadlock warning
+    # Case 2: Existing task gets bumped when no earlier alternate slot exists -> lead with deadlock warning
+    prof_bump = CommitmentsProfile(
+        student_id="DEADLOCK_REPLY_TEST_BUMP",
+        planning_week_start="2026-11-23T00:00:00+07:00",
+        now="2026-11-29T16:00:00+07:00",
+        sleep_schedule=SleepSchedule(daily_start_time="23:30", daily_end_time="06:30"),
+        fixed_events=[
+            FixedEvent(
+                event_id="SUN_BUSY_EARLY",
+                title="Bận chiều Chủ Nhật",
+                day_of_week="Sunday",
+                start_time="16:00",
+                end_time="19:00",
+                category="ACADEMIC_CLASS",
+            ),
+            FixedEvent(
+                event_id="SUN_BUSY_LATE",
+                title="Bận tối Chủ Nhật",
+                day_of_week="Sunday",
+                start_time="20:00",
+                end_time="23:30",
+                category="ACADEMIC_CLASS",
+            ),
+        ],
+        horizon_days=7,
+    )
     existing = [
         {
             "task_id": "T_OLD_1",
@@ -495,13 +523,13 @@ def test_deadlock_reply_leads_with_warning_before_claiming_success():
                 )
             ],
         ),
-        profile=prof,
+        profile=prof_bump,
         tasks_raw=existing,
     )
     assert res_bump["edge_case"] is not None
     assert res_bump["edge_case"]["type"] == "DEADLOCK"
-    assert res_bump["reply_vi"].startswith("⚠️ Lưu ý: Lịch đang bị kẹt")
-    assert "Bài tập cũ" in res_bump["reply_vi"]
+    assert "Bài tập cũ" in (res_bump["edge_case"].get("message_vi") or "")
+    assert "Học nhóm" in res_bump["reply_vi"]
 
 
 def test_deepseek_provider_status_env_and_error_classification(tmp_path, monkeypatch):

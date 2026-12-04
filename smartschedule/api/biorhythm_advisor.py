@@ -353,9 +353,11 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     conclusions: List[str] = []
 
+    explicit_best = f1_best if f1_best in ("MORNING", "AFTERNOON", "EVENING") else None
+
     # 1) Detect worst missed window vs best productive window
     worst_missed_period = max(missed_counts.items(), key=lambda kv: kv[1])
-    if worst_missed_period[1] >= 1:
+    if worst_missed_period[1] >= 1 and worst_missed_period[0] != explicit_best:
         w_per, w_cnt = worst_missed_period
         levels[w_per] = max(1, levels[w_per] - 1)
         conclusions.append(
@@ -363,11 +365,17 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     best_done_period = max(done_counts.items(), key=lambda kv: kv[1])
-    target_boost = f1_best if f1_best in ("MORNING", "AFTERNOON", "EVENING") else (
+    target_boost = explicit_best or (
         best_done_period[0] if best_done_period[1] >= 1 else None
     )
     if target_boost and target_boost in levels:
-        levels[target_boost] = min(3, max(levels[target_boost], 3))
+        levels[target_boost] = 3
+        # Demote competing stale peaks when user explicitly shifts their preferred peak window
+        # so re-solving genuinely moves heavy tasks into the newly chosen peak window.
+        if explicit_best:
+            for k in ("MORNING", "AFTERNOON", "EVENING"):
+                if k != explicit_best and levels[k] >= 3:
+                    levels[k] = 2
         conclusions.append(
             f"🌟 Mình thấy bạn có mood và năng suất ở **{period_vi[target_boost]}** hơn hẳn — tuần tới mình sẽ ưu tiên để dành {period_vi[target_boost]} cho những bài quan trọng nhất!"
         )
@@ -411,9 +419,13 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
             "😊 Nhịp sinh hoạt hiện tại đang rất hợp với bạn trong tuần qua — cứ giữ phong độ nhẹ nhàng, ổn định như vậy nhé!"
         )
 
-    dominant_focus = max(("MORNING", "AFTERNOON", "EVENING"), key=lambda k: levels[k])
     if levels["MORNING"] == levels["AFTERNOON"] == levels["EVENING"]:
-        dominant_focus = "BALANCED"
+        dominant_focus = explicit_best or "BALANCED"
+    else:
+        dominant_focus = max(
+            ("MORNING", "AFTERNOON", "EVENING"),
+            key=lambda k: (levels[k], 1 if k == target_boost else 0),
+        )
 
     pacing_style = str(base_comm.get("pacing_style") or quiz_meta.get("pacing_style") or "EARLY_FINISH").upper()
     recovery_style = str(base_comm.get("recovery_style") or quiz_meta.get("recovery_style") or "MODERATE_BREAK").upper()
