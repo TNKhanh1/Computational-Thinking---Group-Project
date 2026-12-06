@@ -829,7 +829,7 @@ export function renderOverloadModal(modalEl, callbacks) {
           <div class="card interactive-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div style="flex:1;min-width:220px;">
               <strong>${esc(opt.label || opt.title || opt.id || opt.option_id || `O${idx + 1}`)}</strong>
-              <div style="font-size:12px;color:var(--p-muted);margin-top:2px;">${esc(opt.description || opt.summary || opt.rationale || (opt.label && opt.title ? `Công việc: ${opt.title}` : ""))}</div>
+              <div style="font-size:12px;color:var(--p-muted);margin-top:2px;">${esc(opt.description || opt.summary || opt.rationale || (opt.label && opt.title && !String(opt.label).includes(opt.title) ? `Công việc: ${opt.title}` : ""))}</div>
             </div>
             <button type="button" class="btn btn-primary btn-sm" data-preview-opt="${esc(opt.id || opt.option_id || `O${idx + 1}`)}" data-preview-code="${esc(opt.code || opt.option_code || "")}" data-preview-task="${esc(opt.task || opt.target_task_id || "")}">
               👁️ Xem thử

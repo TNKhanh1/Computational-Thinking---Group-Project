@@ -659,18 +659,22 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     if (res.chat_engine?.error_vi) {
       const isInvalidKey = res.chat_engine.error_code === "INVALID_API_KEY";
       const curProv = state.chatBrainStatus?.provider || localStorage.getItem("smartschedule_ai_provider") || "gemini";
-      const localKeyName = curProv === "deepseek" ? "smartschedule_deepseek_key" : "smartschedule_gemini_key";
-      const hasValidStoredKey = !isInvalidKey && Boolean(state.chatBrainStatus?.has_env_key || localStorage.getItem(localKeyName));
+      const isDeepseekProv = curProv === "deepseek";
+      const localKeyName = isDeepseekProv ? "smartschedule_deepseek_key" : "smartschedule_gemini_key";
+      const hasEnvForProv = isDeepseekProv
+        ? Boolean(state.chatBrainStatus?.has_deepseek_key)
+        : Boolean(state.chatBrainStatus?.has_gemini_key ?? state.chatBrainStatus?.has_env_key);
+      const hasValidStoredKey = !isInvalidKey && Boolean(hasEnvForProv || localStorage.getItem(localKeyName));
       state.chatBrainStatus = {
         ...(state.chatBrainStatus || {}),
         llm_active: hasValidStoredKey,
         provider: hasValidStoredKey ? curProv : "offline",
-        model: res.chat_engine.next_model || state.chatBrainStatus?.model || (curProv === "deepseek" ? "deepseek-chat" : "gemini-flash"),
+        model: res.chat_engine.next_model || state.chatBrainStatus?.model || (isDeepseekProv ? "deepseek-chat" : "gemini-flash"),
         key_valid: isInvalidKey ? false : (state.chatBrainStatus?.key_valid ?? true),
         error_code: res.chat_engine.error_code,
         error_vi: res.chat_engine.error_vi,
       };
-      if (isInvalidKey && !state.chatBrainStatus?.has_env_key) {
+      if (isInvalidKey && !hasEnvForProv) {
         localStorage.removeItem(localKeyName);
       }
       renderGeminiKeyStatusBadge();
@@ -3263,11 +3267,15 @@ function renderGeminiKeyStatusBadge() {
   if (!keyStatus) return;
   const prov = state.chatBrainStatus?.provider;
   const prefProv = prov && prov !== "offline" ? prov : (localStorage.getItem("smartschedule_ai_provider") || "gemini");
-  const localKey = localStorage.getItem(prefProv === "deepseek" ? "smartschedule_deepseek_key" : "smartschedule_gemini_key") || "";
+  const isDeepseekProv = prefProv === "deepseek";
+  const localKey = localStorage.getItem(isDeepseekProv ? "smartschedule_deepseek_key" : "smartschedule_gemini_key") || "";
+  const hasEnvForProv = isDeepseekProv
+    ? Boolean(state.chatBrainStatus?.has_deepseek_key)
+    : Boolean(state.chatBrainStatus?.has_gemini_key ?? state.chatBrainStatus?.has_env_key);
   const keyFailed = state.chatBrainStatus?.key_valid === false;
-  const active = !keyFailed && Boolean(state.chatBrainStatus?.llm_active || state.chatBrainStatus?.has_env_key || localKey);
-  const mdl = state.chatBrainStatus?.model || (prefProv === "deepseek" ? "deepseek-chat" : "gemini-flash");
-  const provName = prefProv === "deepseek" ? "DeepSeek" : prefProv === "vertex-ai" ? "Vertex AI" : "Gemini";
+  const active = !keyFailed && Boolean(hasEnvForProv || localKey || (state.chatBrainStatus?.llm_active && prov === prefProv));
+  const mdl = state.chatBrainStatus?.model || (isDeepseekProv ? "deepseek-chat" : "gemini-flash");
+  const provName = isDeepseekProv ? "DeepSeek" : prefProv === "vertex-ai" ? "Vertex AI" : "Gemini";
   if (keyFailed && state.chatBrainStatus?.error_vi) {
     keyStatus.textContent = `❌ ${state.chatBrainStatus.error_vi}`;
     keyStatus.style.color = "var(--st-danger)";

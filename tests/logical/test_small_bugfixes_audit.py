@@ -237,7 +237,10 @@ def test_overload_modal_schema_and_deepseek_status_badge_contracts() -> None:
 
     app_js = Path("smartschedule/ui/app.js").read_text(encoding="utf-8")
     assert "✨ Đang bật AI ${provName} (${mdl})" in app_js
-    assert 'prefProv === "deepseek" ? "DeepSeek"' in app_js
+    assert 'prefProv === "deepseek" ? "DeepSeek"' not in app_js
+    assert 'const isDeepseekProv = prefProv === "deepseek";' in app_js
+    assert "state.chatBrainStatus?.has_deepseek_key" in app_js
+    assert "if (isInvalidKey && !hasEnvForProv)" in app_js
 
 
 def test_repair_endpoint_enforces_resolve_workspace_id(monkeypatch: pytest.MonkeyPatch) -> None:
