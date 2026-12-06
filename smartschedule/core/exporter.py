@@ -63,6 +63,19 @@ def export_to_csv(schedule: ScheduleOutput) -> str:
     return output.getvalue()
 
 
+def _escape_ics_text(text: object) -> str:
+    """Escape RFC 5545 TEXT property special characters (`\\`, newline, `;`, `,`)."""
+    s = str(text or "")
+    return (
+        s.replace("\\", "\\\\")
+        .replace("\r\n", "\\n")
+        .replace("\r", "\\n")
+        .replace("\n", "\\n")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+    )
+
+
 def _format_ics_dt(dt: datetime) -> str:
     """Format datetime as YYYYMMDDTHHMMSS in local time."""
     return dt.strftime("%Y%m%dT%H%M%S")
@@ -96,11 +109,11 @@ def export_to_ics(
         end_dt = ws_dt + timedelta(minutes=b.end_slot * 15)
         uid = f"smartschedule-{b.block_id}-{start_dt.strftime('%Y%m%d%H%M')}@fithcmus.edu.vn"
         part_tag = f" ({b.chunk_index}/{b.total_chunks})" if b.total_chunks > 1 else ""
-        summary = f"[{b.task_id}] {b.title}{part_tag}"
+        summary = _escape_ics_text(f"[{b.task_id}] {b.title}{part_tag}")
         desc = (
-            f"Priority: {b.priority}/5 | Deadline: {b.deadline_str}\\n"
-            f"Solver: {schedule.solver_used}\\n"
-            f"Reason: {b.reason}"
+            f"Priority: {b.priority}/5 | Deadline: {_escape_ics_text(b.deadline_str)}\\n"
+            f"Solver: {_escape_ics_text(schedule.solver_used)}\\n"
+            f"Reason: {_escape_ics_text(b.reason)}"
         )
         lines.extend([
             "BEGIN:VEVENT",
@@ -117,7 +130,11 @@ def export_to_ics(
     # 2. Export fixed events if profile is provided
     if profile:
         for ev in profile.fixed_events:
-            days = ev.day_of_week if isinstance(ev.day_of_week, list) else [ev.day_of_week]
+            days = (
+                ev.day_of_week
+                if isinstance(ev.day_of_week, list)
+                else [part.strip() for part in str(ev.day_of_week).split(",") if part.strip()]
+            )
             expanded_days = []
             for d in days:
                 if str(d).strip().upper() == "ALL":
@@ -129,6 +146,8 @@ def export_to_ics(
                     pass
             s_off = parse_time_to_slot_offset(ev.start_time, is_end_or_deadline=False)
             e_off = parse_time_to_slot_offset(ev.end_time, is_end_or_deadline=True)
+            if e_off <= s_off and ev.end_time != ev.start_time:
+                e_off += SLOTS_PER_DAY
             for d_idx in expanded_days:
                 if d_idx >= 7:
                     continue
@@ -143,9 +162,9 @@ def export_to_ics(
                     f"DTSTAMP:{now_stamp}",
                     f"DTSTART;TZID=Asia/Ho_Chi_Minh:{_format_ics_dt(s_dt)}",
                     f"DTEND;TZID=Asia/Ho_Chi_Minh:{_format_ics_dt(e_dt)}",
-                    f"SUMMARY:[FIXED] {ev.title}",
-                    f"DESCRIPTION:Category: {ev.category}",
-                    f"CATEGORIES:{ev.category}",
+                    f"SUMMARY:{_escape_ics_text(f'[FIXED] {ev.title}')}",
+                    f"DESCRIPTION:Category: {_escape_ics_text(ev.category)}",
+                    f"CATEGORIES:{_escape_ics_text(ev.category)}",
                     "END:VEVENT",
                 ])
 

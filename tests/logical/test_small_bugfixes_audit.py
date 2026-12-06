@@ -143,3 +143,74 @@ def test_doc_attachment_parser_gemini_retry_signature_and_rate_guard(monkeypatch
     assert res2["subtasks"][0]["title"] == "Cài đặt môi trường"
     guard.reset_all()
 
+
+def test_ics_unescape_single_pass_and_exporter_escaping_comma_overnight() -> None:
+    # Single-pass unescaping must keep literal backslash before 'n' intact
+    assert _unescape_ics_text(r"C:\\notes\; part\, 1\nnext") == "C:\\notes; part, 1 next"
+
+    prof = CommitmentsProfile(
+        student_id="ICS_EXP_TEST",
+        planning_week_start="2026-11-02T00:00:00+07:00",
+        now="2026-11-02T08:00:00+07:00",
+        sleep_schedule=SleepSchedule(daily_start_time="23:30", daily_end_time="06:30"),
+        fixed_events=[
+            FixedEvent(
+                event_id="FE_COMMA",
+                title="Lab A, Group; 1",
+                day_of_week="Monday, Wednesday",
+                start_time="08:00",
+                end_time="09:00",
+                category="ACADEMIC_CLASS",
+            ),
+            FixedEvent(
+                event_id="FE_NIGHT",
+                title="Ca trực đêm",
+                day_of_week="Friday",
+                start_time="22:00",
+                end_time="02:00",
+                category="WORK",
+            ),
+        ],
+    )
+    sched = ScheduleOutput(
+        status="SUCCESS",
+        solver_used="SCORED_GREEDY",
+        execution_time_ms=1.0,
+        summary=ScheduleSummary(
+            total_tasks_requested=1,
+            tasks_placed=1,
+            tasks_unplaced=0,
+        ),
+        blocks=[
+            ScheduleBlock(
+                block_id="B1",
+                task_id="T1",
+                title="Code C:\\repo, test; fix",
+                day="Monday",
+                start_slot=40,
+                end_slot=44,
+                start_time="10:00",
+                end_time="11:00",
+                duration_min=60,
+                priority=4,
+                deadline_str="Friday 23:59",
+                deadline_slot=479,
+                category="CODING",
+                cognitive_load=3,
+                reason="Line 1\nLine 2; ok",
+            )
+        ],
+    )
+    ics_out = export_to_ics(sched, profile=prof)
+    assert "SUMMARY:[T1] Code C:\\\\repo\\, test\\; fix" in ics_out
+    assert "Reason: Line 1\\nLine 2\\; ok" in ics_out
+    assert "UID:smartschedule-fixed-FE_COMMA-d0@" in ics_out
+    assert "UID:smartschedule-fixed-FE_COMMA-d2@" in ics_out
+    # Overnight Friday 22:00 -> Saturday 02:00 (2026-11-06 -> 2026-11-07)
+    assert "DTSTART;TZID=Asia/Ho_Chi_Minh:20261106T220000" in ics_out
+    assert "DTEND;TZID=Asia/Ho_Chi_Minh:20261107T020000" in ics_out
+
+    parsed = parse_ics_calendar(ics_out)
+    assert parsed["stats"]["total_vevents"] == 4
+
+
