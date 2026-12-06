@@ -225,4 +225,20 @@ def test_calendar_hide_sleep_uses_slot_day_index_and_repair_reads_stability_scor
     assert "res.stability_score ?? res.stability_pct" in app_js
 
 
+def test_overload_modal_schema_and_deepseek_status_badge_contracts() -> None:
+    modals_js = Path("smartschedule/ui/js/modals.js").read_text(encoding="utf-8")
+    assert "sched?.overload?.options" in modals_js
+    assert "POSTPONE_LOWEST" in modals_js
+    assert "SHORTEN_TASK" in modals_js
+    assert "ALLOW_SPLIT" in modals_js
+    assert "SKIP_HABIT" in modals_js
+    assert "overload_options" not in modals_js
+    assert "DEFER_LOW_PRIORITY" not in modals_js
+
+    app_js = Path("smartschedule/ui/app.js").read_text(encoding="utf-8")
+    assert "✨ Đang bật AI ${provName} (${mdl})" in app_js
+    assert 'prefProv === "deepseek" ? "DeepSeek"' in app_js
+
+
+
 

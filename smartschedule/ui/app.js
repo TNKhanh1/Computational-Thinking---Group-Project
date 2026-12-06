@@ -658,18 +658,20 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
     }
     if (res.chat_engine?.error_vi) {
       const isInvalidKey = res.chat_engine.error_code === "INVALID_API_KEY";
-      const hasValidStoredKey = !isInvalidKey && Boolean(state.chatBrainStatus?.has_env_key || localStorage.getItem("smartschedule_gemini_key"));
+      const curProv = state.chatBrainStatus?.provider || localStorage.getItem("smartschedule_ai_provider") || "gemini";
+      const localKeyName = curProv === "deepseek" ? "smartschedule_deepseek_key" : "smartschedule_gemini_key";
+      const hasValidStoredKey = !isInvalidKey && Boolean(state.chatBrainStatus?.has_env_key || localStorage.getItem(localKeyName));
       state.chatBrainStatus = {
         ...(state.chatBrainStatus || {}),
         llm_active: hasValidStoredKey,
-        provider: hasValidStoredKey ? (state.chatBrainStatus?.provider || "gemini") : "offline",
-        model: res.chat_engine.next_model || state.chatBrainStatus?.model || "gemini-flash",
+        provider: hasValidStoredKey ? curProv : "offline",
+        model: res.chat_engine.next_model || state.chatBrainStatus?.model || (curProv === "deepseek" ? "deepseek-chat" : "gemini-flash"),
         key_valid: isInvalidKey ? false : (state.chatBrainStatus?.key_valid ?? true),
         error_code: res.chat_engine.error_code,
         error_vi: res.chat_engine.error_vi,
       };
       if (isInvalidKey && !state.chatBrainStatus?.has_env_key) {
-        localStorage.removeItem("smartschedule_gemini_key");
+        localStorage.removeItem(localKeyName);
       }
       renderGeminiKeyStatusBadge();
       if (isInvalidKey) {
@@ -3259,15 +3261,18 @@ function handleClearChat(channel = "main") {
 function renderGeminiKeyStatusBadge() {
   const keyStatus = document.getElementById("txtGeminiKeyStatus");
   if (!keyStatus) return;
-  const localKey = localStorage.getItem("smartschedule_gemini_key") || "";
+  const prov = state.chatBrainStatus?.provider;
+  const prefProv = prov && prov !== "offline" ? prov : (localStorage.getItem("smartschedule_ai_provider") || "gemini");
+  const localKey = localStorage.getItem(prefProv === "deepseek" ? "smartschedule_deepseek_key" : "smartschedule_gemini_key") || "";
   const keyFailed = state.chatBrainStatus?.key_valid === false;
   const active = !keyFailed && Boolean(state.chatBrainStatus?.llm_active || state.chatBrainStatus?.has_env_key || localKey);
-  const mdl = state.chatBrainStatus?.model || "gemini-flash";
+  const mdl = state.chatBrainStatus?.model || (prefProv === "deepseek" ? "deepseek-chat" : "gemini-flash");
+  const provName = prefProv === "deepseek" ? "DeepSeek" : prefProv === "vertex-ai" ? "Vertex AI" : "Gemini";
   if (keyFailed && state.chatBrainStatus?.error_vi) {
     keyStatus.textContent = `❌ ${state.chatBrainStatus.error_vi}`;
     keyStatus.style.color = "var(--st-danger)";
   } else if (active) {
-    keyStatus.textContent = `✨ Đang bật AI Gemini (${mdl})`;
+    keyStatus.textContent = `✨ Đang bật AI ${provName} (${mdl})`;
     keyStatus.style.color = "var(--st-ok)";
   } else {
     keyStatus.textContent = "⚙️ Chế độ Offline (chưa có Key — đang dùng Regex cơ bản)";
