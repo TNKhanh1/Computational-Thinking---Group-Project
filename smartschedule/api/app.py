@@ -552,7 +552,7 @@ def api_evaluate_schedule(payload: Dict[str, Any] = Body(...)):
 
 
 @app.post("/api/repair")
-def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
+def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = None):
     """
     Run Disruption Rescheduling (Scenario T04).
     Supports mode: 'LOCAL_INSERTION' | 'FULL_REBUILD' | 'RIPPLE_SHIFT' | 'COMPARE_BOTH'.
@@ -600,7 +600,7 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
             algorithm=algorithm,
         )
         if payload.get("workspace_id"):
-            ws_id = str(payload["workspace_id"]).strip()
+            ws_id = resolve_workspace_id(request, str(payload["workspace_id"]))
             rec = load_workspace_state(workspace_id=ws_id)
             if isinstance(rec, dict) and isinstance(rec.get("state"), dict):
                 st = dict(rec["state"])
@@ -618,6 +618,8 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
                 st["disruption_logs"] = d_logs[-50:]
                 save_workspace_state(st, workspace_id=ws_id)
         return rep_out.model_dump()
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

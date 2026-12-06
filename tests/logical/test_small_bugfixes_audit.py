@@ -240,5 +240,39 @@ def test_overload_modal_schema_and_deepseek_status_badge_contracts() -> None:
     assert 'prefProv === "deepseek" ? "DeepSeek"' in app_js
 
 
+def test_repair_endpoint_enforces_resolve_workspace_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(app)
+    monkeypatch.setenv("SMARTSCHEDULE_AUTH_REQUIRED", "true")
+
+    r_unauth = client.post(
+        "/api/repair",
+        json={
+            "workspace_id": "victim_ws",
+            "commitments": _sample_profile().model_dump(mode="json"),
+            "tasks": [],
+        },
+    )
+    assert r_unauth.status_code == 401
+
+    token = issue_access_token("u_audit_42", "audit42@example.com", "Audit User")
+    captured_ws: list[str] = []
+    monkeypatch.setattr(
+        "smartschedule.api.app.load_workspace_state",
+        lambda workspace_id="default": captured_ws.append(workspace_id) or None,
+    )
+    r_auth = client.post(
+        "/api/repair",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "workspace_id": "victim_ws",
+            "commitments": _sample_profile().model_dump(mode="json"),
+            "tasks": [],
+        },
+    )
+    assert r_auth.status_code == 200
+    assert captured_ws == ["user:u_audit_42"]
+
+
+
 
 
