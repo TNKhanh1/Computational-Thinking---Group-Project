@@ -95,22 +95,23 @@ def test_doc_attachment_parser_gemini_retry_signature_and_rate_guard(monkeypatch
             calls.append(model)
             if len(calls) == 1:
                 raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+            fenced_payload = json.dumps(
+                {
+                    "doc_title": "Lab 01",
+                    "subtasks": [
+                        {
+                            "title": "Cài đặt môi trường",
+                            "estimated_min": 30,
+                            "cognitive_load": 1,
+                            "depends_on_prev": False,
+                            "category": "LAB",
+                        }
+                    ],
+                }
+            )
             return SimpleNamespace(
                 parsed=None,
-                text=json.dumps(
-                    {
-                        "doc_title": "Lab 01",
-                        "subtasks": [
-                            {
-                                "title": "Cài đặt môi trường",
-                                "estimated_min": 30,
-                                "cognitive_load": 1,
-                                "depends_on_prev": False,
-                                "category": "LAB",
-                            }
-                        ],
-                    }
-                ),
+                text=f"```json\n{fenced_payload}\n```",
             )
 
     from smartschedule.nlp import chat_brain

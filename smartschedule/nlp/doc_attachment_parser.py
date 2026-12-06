@@ -18,6 +18,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import io
+import json
 import math
 import os
 import re
@@ -1055,8 +1056,25 @@ def _try_gemini_doc_decomposition(
                     prompt=prompt_hint or filename,
                 )
                 parsed = getattr(resp, "parsed", None)
-                if parsed is None and getattr(resp, "text", None):
-                    parsed = LLMDocDecompositionPayload.model_validate_json(resp.text)
+                raw_txt = str(getattr(resp, "text", None) or "").strip()
+                if parsed is None and raw_txt:
+                    if raw_txt.startswith("```"):
+                        raw_txt = "\n".join(
+                            ln for ln in raw_txt.splitlines() if not ln.strip().startswith("```")
+                        ).strip()
+                    start_i = raw_txt.find("{")
+                    end_i = raw_txt.rfind("}")
+                    frag = raw_txt[start_i : end_i + 1] if (start_i >= 0 and end_i > start_i) else raw_txt
+                    try:
+                        obj = json.loads(frag)
+                        if isinstance(obj, dict):
+                            if obj.get("doc_title") is None:
+                                obj["doc_title"] = ""
+                            if obj.get("subtasks") is None:
+                                obj["subtasks"] = []
+                            parsed = LLMDocDecompositionPayload.model_validate(obj)
+                    except Exception:
+                        parsed = LLMDocDecompositionPayload.model_validate_json(frag)
                 if parsed is not None:
                     rate_guard.record_success(fp, model_name)
                 if parsed and parsed.subtasks:
