@@ -86,7 +86,7 @@ export function renderCalendarView(container, callbacks) {
         visibleOccupiedRanges.push({ startMin: fe.startMin, endMin: fe.endMin });
       }
       for (const blk of scheduleBlocks) {
-        if (blk.day === d) {
+        if (blk.start_slot != null && slotToDayIndex(blk.start_slot) === d) {
           visibleOccupiedRanges.push({
             startMin: slotToMinuteInDay(blk.start_slot),
             endMin: slotToMinuteInDay(blk.end_slot) || 1440,
@@ -94,7 +94,7 @@ export function renderCalendarView(container, callbacks) {
         }
       }
       for (const pb of pastBlocks) {
-        if (pb.day === d) {
+        if (pb.start_slot != null && slotToDayIndex(pb.start_slot) === d) {
           visibleOccupiedRanges.push({
             startMin: slotToMinuteInDay(pb.start_slot),
             endMin: slotToMinuteInDay(pb.end_slot) || 1440,

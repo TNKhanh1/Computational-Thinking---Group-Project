@@ -214,3 +214,15 @@ def test_ics_unescape_single_pass_and_exporter_escaping_comma_overnight() -> Non
     assert parsed["stats"]["total_vevents"] == 4
 
 
+def test_calendar_hide_sleep_uses_slot_day_index_and_repair_reads_stability_score() -> None:
+    cal_js = Path("smartschedule/ui/js/render-calendar.js").read_text(encoding="utf-8")
+    assert "slotToDayIndex(blk.start_slot) === d" in cal_js
+    assert "slotToDayIndex(pb.start_slot) === d" in cal_js
+    assert "blk.day === d" not in cal_js
+    assert "pb.day === d" not in cal_js
+
+    app_js = Path("smartschedule/ui/app.js").read_text(encoding="utf-8")
+    assert "res.stability_score ?? res.stability_pct" in app_js
+
+
+

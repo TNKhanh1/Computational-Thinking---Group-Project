@@ -1671,7 +1671,7 @@ async function handleRunRepair({ new_event, mode }) {
     invalidateSolverCaches();
     await solveActiveSolver(true);
     await persistWorkspace(true);
-    const stab = res.stability_pct ?? res.summary?.stability_pct;
+    const stab = res.stability_score ?? res.stability_pct ?? res.summary?.stability_pct;
     showToast(
       `Đã chèn sự cố "${new_event.title}"${stab != null ? ` · Độ ổn định: ${stab}%` : ""}.`,
       "ok"
