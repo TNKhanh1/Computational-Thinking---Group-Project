@@ -85,19 +85,16 @@ export function renderCalendarView(container, callbacks) {
       for (const fe of expandFixedEventsForDay(state.commitments.fixed_events, d)) {
         visibleOccupiedRanges.push({ startMin: fe.startMin, endMin: fe.endMin });
       }
-      for (const blk of scheduleBlocks) {
-        if (blk.start_slot != null && slotToDayIndex(blk.start_slot) === d) {
+      const dayStartSlot = d * 96;
+      const dayEndSlot = (d + 1) * 96;
+      for (const blk of [...scheduleBlocks, ...pastBlocks]) {
+        if (blk?.start_slot == null || blk?.end_slot == null) continue;
+        const ovStart = Math.max(dayStartSlot, Number(blk.start_slot));
+        const ovEnd = Math.min(dayEndSlot, Number(blk.end_slot));
+        if (ovEnd > ovStart) {
           visibleOccupiedRanges.push({
-            startMin: slotToMinuteInDay(blk.start_slot),
-            endMin: slotToMinuteInDay(blk.end_slot) || 1440,
-          });
-        }
-      }
-      for (const pb of pastBlocks) {
-        if (pb.start_slot != null && slotToDayIndex(pb.start_slot) === d) {
-          visibleOccupiedRanges.push({
-            startMin: slotToMinuteInDay(pb.start_slot),
-            endMin: slotToMinuteInDay(pb.end_slot) || 1440,
+            startMin: (ovStart - dayStartSlot) * 15,
+            endMin: (ovEnd - dayStartSlot) * 15,
           });
         }
       }

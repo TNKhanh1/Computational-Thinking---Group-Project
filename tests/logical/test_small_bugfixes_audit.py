@@ -217,8 +217,8 @@ def test_ics_unescape_single_pass_and_exporter_escaping_comma_overnight() -> Non
 
 def test_calendar_hide_sleep_uses_slot_day_index_and_repair_reads_stability_score() -> None:
     cal_js = Path("smartschedule/ui/js/render-calendar.js").read_text(encoding="utf-8")
-    assert "slotToDayIndex(blk.start_slot) === d" in cal_js
-    assert "slotToDayIndex(pb.start_slot) === d" in cal_js
+    assert "const dayStartSlot = d * 96;" in cal_js
+    assert "const ovEnd = Math.min(dayEndSlot, Number(blk.end_slot));" in cal_js
     assert "blk.day === d" not in cal_js
     assert "pb.day === d" not in cal_js
 
