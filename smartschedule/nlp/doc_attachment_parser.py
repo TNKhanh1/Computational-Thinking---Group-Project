@@ -981,7 +981,9 @@ def _try_gemini_doc_decomposition(
         return None
 
     from smartschedule.nlp.chat_brain import (
+        _UNAVAILABLE_BRAIN_MODELS,
         _build_genai_client,
+        _classify_gemini_error,
         _clean_api_key_input,
         _generate_with_thinking_retry,
         _get_model_candidates,
@@ -1043,19 +1045,41 @@ def _try_gemini_doc_decomposition(
             temperature=0.2,
         )
         for model_name in candidates[:2]:
+            rate_guard.record_attempt(fp)
             try:
                 resp = _generate_with_thinking_retry(
-                    client, model=model_name, contents=llm_prompt, config=gen_config
+                    client,
+                    model_name,
+                    llm_prompt,
+                    gen_config,
+                    prompt=prompt_hint or filename,
                 )
-                rate_guard.record_call(fp, model_name, ok=True)
                 parsed = getattr(resp, "parsed", None)
                 if parsed is None and getattr(resp, "text", None):
                     parsed = LLMDocDecompositionPayload.model_validate_json(resp.text)
+                if parsed is not None:
+                    rate_guard.record_success(fp, model_name)
                 if parsed and parsed.subtasks:
                     return parsed.model_dump()
-            except Exception:
-                rate_guard.record_call(fp, model_name, ok=False)
-                continue
+                break
+            except Exception as exc:
+                err_txt = str(exc).lower()
+                code, msg = _classify_gemini_error(exc)
+                if code == "INVALID_API_KEY":
+                    break
+                if "404" in err_txt or "not_found" in err_txt or "not found" in err_txt:
+                    _UNAVAILABLE_BRAIN_MODELS.add(model_name)
+                    continue
+                if code in ("QUOTA_EXCEEDED", "MODEL_BUSY"):
+                    rate_guard.record_rate_or_server_failure(
+                        fp,
+                        model_name,
+                        code,
+                        msg,
+                        exc,
+                        unavailable=_UNAVAILABLE_BRAIN_MODELS,
+                    )
+                break
     except Exception:
         return None
     return None
