@@ -354,20 +354,25 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     conclusions: List[str] = []
 
     # 1) Detect worst missed window vs best productive window
+    best_done_period = max(done_counts.items(), key=lambda kv: kv[1])
+    explicit_best = f1_best if f1_best in ("MORNING", "AFTERNOON", "EVENING") else None
+    target_boost = explicit_best or (
+        best_done_period[0] if best_done_period[1] >= 1 else None
+    )
+
     worst_missed_period = max(missed_counts.items(), key=lambda kv: kv[1])
-    if worst_missed_period[1] >= 1:
+    if worst_missed_period[1] >= 1 and worst_missed_period[0] != target_boost:
         w_per, w_cnt = worst_missed_period
         levels[w_per] = max(1, levels[w_per] - 1)
         conclusions.append(
             f"🌤️ Tuần vừa rồi có vài việc vào **{period_vi[w_per]}** bạn chưa kịp làm xong — tuần tới mình sẽ bớt xếp bài khó vào {period_vi[w_per]} cho bạn đỡ áp lực nhé."
         )
 
-    best_done_period = max(done_counts.items(), key=lambda kv: kv[1])
-    target_boost = f1_best if f1_best in ("MORNING", "AFTERNOON", "EVENING") else (
-        best_done_period[0] if best_done_period[1] >= 1 else None
-    )
     if target_boost and target_boost in levels:
-        levels[target_boost] = min(3, max(levels[target_boost], 3))
+        for k in ("MORNING", "AFTERNOON", "EVENING"):
+            if k != target_boost and levels[k] >= 3:
+                levels[k] = 2
+        levels[target_boost] = 3
         conclusions.append(
             f"🌟 Mình thấy bạn có mood và năng suất ở **{period_vi[target_boost]}** hơn hẳn — tuần tới mình sẽ ưu tiên để dành {period_vi[target_boost]} cho những bài quan trọng nhất!"
         )
