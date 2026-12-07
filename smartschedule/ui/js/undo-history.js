@@ -26,6 +26,12 @@ export function captureUndoSnapshot(appState) {
       committed: Boolean(m.attachmentPlan.committed),
       committedCount: m.attachmentPlan.committedCount || 0,
     }));
+  const edgeCaseStates = allMsgs
+    .filter((m) => m && m.edgeCase)
+    .map((m) => ({
+      id: m.id,
+      resolved: m.edgeCase.resolved || null,
+    }));
   return _cloneSnapshotData({
     commitments: appState.commitments,
     tasks: appState.tasks || [],
@@ -36,6 +42,7 @@ export function captureUndoSnapshot(appState) {
     currentSchedule: appState.currentSchedule || null,
     proposalStates,
     attachmentPlanStates,
+    edgeCaseStates,
   });
 }
 
@@ -68,6 +75,7 @@ export function popUndoSnapshot(appState) {
     appState.currentSchedule = entry.snapshot.currentSchedule || null;
     const propMap = new Map((entry.snapshot.proposalStates || []).map((p) => [p.id, p]));
     const attMap = new Map((entry.snapshot.attachmentPlanStates || []).map((a) => [a.id, a]));
+    const edgeMap = new Map((entry.snapshot.edgeCaseStates || []).map((e) => [e.id, e]));
     const allMsgs = [...(appState.chatMessages || []), ...(appState.copilotMessages || [])];
     for (const msg of allMsgs) {
       const savedProp = msg?.id ? propMap.get(msg.id) : null;
@@ -79,6 +87,10 @@ export function popUndoSnapshot(appState) {
       if (savedAtt && msg.attachmentPlan) {
         msg.attachmentPlan.committed = Boolean(savedAtt.committed);
         msg.attachmentPlan.committedCount = savedAtt.committedCount || 0;
+      }
+      const savedEdge = msg?.id ? edgeMap.get(msg.id) : null;
+      if (savedEdge && msg.edgeCase) {
+        msg.edgeCase.resolved = savedEdge.resolved || null;
       }
     }
   }
