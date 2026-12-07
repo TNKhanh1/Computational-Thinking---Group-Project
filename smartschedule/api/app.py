@@ -866,6 +866,8 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
             run_inner_turn=_run_core_turn,
             enrich_fn=_enrich_response,
         )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1152,6 +1154,8 @@ def api_biorhythm_weekly_review(payload: Dict[str, Any] = Body(...), request: Re
             request, str(payload.get("workspace_id") or "default")
         )
         return evaluate_weekly_biorhythm_review(enriched)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1227,6 +1231,8 @@ def api_task_complete(payload: Dict[str, Any] = Body(...), request: Request = No
             }
 
         return response
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1639,6 +1645,8 @@ def api_init_real_week(payload: Dict[str, Any] = Body(default={}), request: Requ
             "pinned_blocks": [],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1700,6 +1708,8 @@ def api_delete_task(payload: Dict[str, Any] = Body(...), request: Request = None
             "updated_pinned_blocks": [pb.model_dump() for pb in kept_pins],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1762,6 +1772,8 @@ def api_upsert_fixed_event(payload: Dict[str, Any] = Body(...), request: Request
             "updated_commitments": updated_profile.model_dump(),
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1807,6 +1819,8 @@ def api_delete_fixed_event(payload: Dict[str, Any] = Body(...), request: Request
             "updated_commitments": updated_profile.model_dump(),
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1920,6 +1934,8 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
             "pattern_rules": adapt_res["pattern_rules"],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
