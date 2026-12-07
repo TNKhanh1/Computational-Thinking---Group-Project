@@ -1661,6 +1661,7 @@ async function handleSetTaskDuration(block, targetDurationMin) {
 async function handleRunRepair({ new_event, mode }) {
   try {
     const res = await api.repair({
+      workspace_id: state.workspaceId,
       commitments: state.commitments,
       tasks: state.tasks,
       algorithm: state.activeSolver,
@@ -1669,15 +1670,31 @@ async function handleRunRepair({ new_event, mode }) {
       new_event,
       mode,
     });
+    pushUndoSnapshot(state, `chèn sự cố "${new_event.title}"`);
     state.commitments.fixed_events = [
       ...(state.commitments.fixed_events || []),
       { ...new_event, category: new_event.category || "DISRUPTION" },
     ];
     closeModal("disruptionModal");
+    const repairedSched = res?.schedule || res?.local_repair?.schedule || null;
     invalidateSolverCaches();
-    await solveActiveSolver(true);
+    if (repairedSched && Array.isArray(repairedSched.blocks)) {
+      const pinnedIds = new Set((state.pinnedBlocks || []).map((p) => p.block_id));
+      repairedSched.blocks = repairedSched.blocks.map((b) =>
+        pinnedIds.has(b.block_id) ? { ...b, state: "PINNED" } : b
+      );
+      state.pinnedBlocks = repairedSched.blocks.filter((b) => pinnedIds.has(b.block_id));
+      const evalReport = await evaluateCurrentScheduleV21(repairedSched, state.activeSolver);
+      repairedSched.evaluation = evalReport;
+      state.schedulesBySolver[state.activeSolver] = repairedSched;
+      state.currentSchedule = repairedSched;
+      state.currentEvaluation = evalReport;
+      renderAll();
+    } else {
+      await solveActiveSolver(true);
+    }
     await persistWorkspace(true);
-    const stab = res.stability_score ?? res.stability_pct ?? res.summary?.stability_pct;
+    const stab = res.stability_score ?? res.stability_pct ?? res.local_repair?.stability_score ?? res.comparison?.local_stability_pct ?? res.summary?.stability_pct;
     showToast(
       `Đã chèn sự cố "${new_event.title}"${stab != null ? ` · Độ ổn định: ${stab}%` : ""}.`,
       "ok"
