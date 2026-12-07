@@ -767,11 +767,26 @@ def load_test_suite(
     raise ValueError(f"Unsupported test suite source '{source}'.")
 
 
-def _parse_ics_dt(raw: str) -> Optional[datetime]:
-    cleaned = raw.strip().upper().rstrip("Z")
+_ICS_V3_UNESCAPE_RE = re.compile(r"\\([nN,;\\])")
+
+
+def _unescape_v3_ics_text(text: str) -> str:
+    return _ICS_V3_UNESCAPE_RE.sub(
+        lambda m: " " if m.group(1) in ("n", "N") else m.group(1),
+        text,
+    ).strip()
+
+
+def _parse_ics_dt(raw: str, tz_offset_hours: int = 7) -> Optional[datetime]:
+    s = (raw or "").strip().upper()
+    is_utc = s.endswith("Z")
+    cleaned = s[:-1] if is_utc else s
     for fmt in ("%Y%m%dT%H%M%S", "%Y%m%dT%H%M", "%Y%m%d"):
         try:
-            return datetime.strptime(cleaned, fmt)
+            dt = datetime.strptime(cleaned, fmt)
+            if is_utc and fmt != "%Y%m%d":
+                dt = dt + timedelta(hours=tz_offset_hours)
+            return dt
         except ValueError:
             continue
     return None
@@ -800,7 +815,7 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
             key_base = k.split(";", 1)[0].strip().upper()
             fields[key_base] = v.strip()
 
-        summary = fields.get("SUMMARY", f"Sự kiện #{idx}").replace("\\,", ",").replace("\\n", " ")
+        summary = _unescape_v3_ics_text(fields.get("SUMMARY", f"Sự kiện #{idx}"))
         dtstart = _parse_ics_dt(fields.get("DTSTART", ""))
         dtend = _parse_ics_dt(fields.get("DTEND", "")) if fields.get("DTEND") else None
         if dtstart is None:
