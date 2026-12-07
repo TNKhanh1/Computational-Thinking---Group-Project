@@ -1109,6 +1109,40 @@ function _flashMainCalendarCollision(collision) {
   }
 }
 
+function _mergeCalendarMoveUnplacedTasks(trayCells, nextBlocks) {
+  const placedTaskIds = new Set((nextBlocks || []).map((b) => String(b.task_id || "")).filter(Boolean));
+  const taskById = new Map((state.tasks || []).map((t) => [String(t.task_id || ""), t]));
+  const merged = [];
+  const seen = new Set();
+
+  for (const c of trayCells || []) {
+    const tid = String(c?.task_id || "");
+    if (!tid || seen.has(tid)) continue;
+    seen.add(tid);
+    const src = taskById.get(tid) || {};
+    merged.push({
+      task_id: tid,
+      title: c.title || src.title || tid,
+      duration_min: c.duration_min || src.duration_min || 60,
+      priority: c.priority ?? src.priority ?? 3,
+      cognitive_load: c.cognitive_load ?? src.cognitive_load ?? 2,
+      category: c.category || src.category || "ASSIGNMENT",
+      deadline_day: c.deadline_day ?? src.deadline_day ?? null,
+      deadline_time: c.deadline_time ?? src.deadline_time ?? null,
+      due: c.due ?? src.due ?? null,
+      reason: "Không còn khe trống phù hợp sau khi dời khối khác đè vào vị trí cũ.",
+    });
+  }
+
+  for (const prev of state.currentSchedule?.unplaced_tasks || []) {
+    const tid = String(prev?.task_id || "");
+    if (!tid || seen.has(tid) || placedTaskIds.has(tid)) continue;
+    seen.add(tid);
+    merged.push(prev);
+  }
+  return merged;
+}
+
 async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
   const blocks = state.currentSchedule?.blocks || [];
   const blk = blocks.find((b) => b.block_id === blockId);
@@ -1157,16 +1191,11 @@ async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
       state.commitments.horizon_days = 14;
     }
 
-    const overflowTasks = (dropRes.tray_cells || []).map((c) => ({
-      task_id: c.task_id,
-      title: c.title,
-      duration_min: c.duration_min || 60,
-      reason: "Không còn khe trống phù hợp sau khi dời khối khác đè vào vị trí cũ.",
-    }));
+    const newlyDisplaced = (dropRes.tray_cells || []).length;
     const nextSched = {
       ...(state.currentSchedule || {}),
       blocks: nextBlocks,
-      unplaced_tasks: overflowTasks,
+      unplaced_tasks: _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks),
     };
     const diff = computeScheduleDiff(blocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(nextSched, state.activeSolver);
@@ -1182,8 +1211,8 @@ async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
     };
     renderAll();
     await persistWorkspace(true);
-    if (overflowTasks.length > 0) {
-      showToast(`📌 Đã dời "${blk.title}", nhưng có ${overflowTasks.length} việc chưa tìm được giờ trống mới.`, "warn", {
+    if (newlyDisplaced > 0) {
+      showToast(`📌 Đã dời "${blk.title}", nhưng có ${newlyDisplaced} việc chưa tìm được giờ trống mới.`, "warn", {
         onUndo: handleUndo,
       });
     } else {
@@ -1301,16 +1330,11 @@ async function handleMoveBlockToSlot(block, target) {
         taskObj.deadline_day = null;
       }
     }
-    const overflowTasks = (dropRes.tray_cells || []).map((c) => ({
-      task_id: c.task_id,
-      title: c.title,
-      duration_min: c.duration_min || 60,
-      reason: "Không còn khe trống phù hợp sau khi dời khối khác đè vào vị trí cũ.",
-    }));
+    const newlyDisplaced = (dropRes.tray_cells || []).length;
     const nextSched = {
       ...(state.currentSchedule || {}),
       blocks: nextBlocks,
-      unplaced_tasks: overflowTasks,
+      unplaced_tasks: _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks),
     };
     const diff = computeScheduleDiff(blocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(nextSched, state.activeSolver);
@@ -1327,8 +1351,8 @@ async function handleMoveBlockToSlot(block, target) {
     closeModal("blockModal");
     renderAll();
     await persistWorkspace(true);
-    if (overflowTasks.length > 0) {
-      showToast(`📌 Đã dời "${blk.title}", nhưng có ${overflowTasks.length} việc chưa tìm được giờ trống mới.`, "warn", {
+    if (newlyDisplaced > 0) {
+      showToast(`📌 Đã dời "${blk.title}", nhưng có ${newlyDisplaced} việc chưa tìm được giờ trống mới.`, "warn", {
         onUndo: handleUndo,
       });
     } else {
