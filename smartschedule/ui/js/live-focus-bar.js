@@ -16,9 +16,15 @@ function escapeHtml(str) {
  */
 export function computeUnbufferedChunkEstimate(block, breakMin = 5) {
   if (!block) return 25;
+  const startVal = Number(block.startSlot ?? block.start_slot);
+  const endVal = Number(block.endSlot ?? block.end_slot);
+  const slotSpanMin =
+    Number.isFinite(startVal) && Number.isFinite(endVal) && endVal > startVal
+      ? (endVal - startVal) * 15
+      : 0;
   const rawMin =
-    Number(block.rawMinutes) ||
-    Math.max(15, ((Number(block.endSlot) || 0) - (Number(block.startSlot) || 0)) * 15);
+    Number(block.rawMinutes ?? block.raw_duration_min ?? block.duration_min) ||
+    Math.max(15, slotSpanMin);
   if (rawMin >= 50) {
     return Math.max(15, rawMin - Math.max(0, Number(breakMin) || 0));
   }
@@ -137,7 +143,7 @@ export function createLiveFocusController(barEl, callbacks = {}) {
       const plannedMin = computeUnbufferedChunkEstimate(block, breakMin);
       session = {
         block,
-        blockId: block.blockId || block.id,
+        blockId: block.blockId || block.block_id || block.id,
         title: block.title || "Phiên tập trung",
         plannedMin,
         startedAtMs: Date.now(),
