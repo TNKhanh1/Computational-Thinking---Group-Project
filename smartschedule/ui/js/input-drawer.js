@@ -523,7 +523,7 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
       ? new Set(editingFixed.day_of_week)
       : String(editingFixed.day_of_week || "").toUpperCase() === "ALL"
         ? new Set(WEEKDAYS_EN)
-        : new Set([editingFixed.day_of_week])
+        : new Set(String(editingFixed.day_of_week || "").split(",").map((d) => d.trim()).filter(Boolean))
     : new Set(["Monday"]);
 
   const fixedRowsHtml = fixedList
