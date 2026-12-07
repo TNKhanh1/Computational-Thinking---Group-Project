@@ -1718,6 +1718,26 @@ function markChatEdgeCasesResolved(label, targetMsgId = null) {
 }
 
 function _applyResolvedOverloadState(res) {
+  const opCode = String(res?.option_applied?.code || res?.option_code || "").toUpperCase();
+  const skippedTid = String(res?.option_applied?.task_id || res?.target_task_id || "");
+  if (opCode === "SKIP_HABIT" && skippedTid && Array.isArray(state.commitments?.personal_habits)) {
+    const resolvedList = Array.isArray(res?.resolved_tasks) ? res.resolved_tasks : null;
+    state.commitments.personal_habits = state.commitments.personal_habits
+      .map((h) => {
+        const hid = String(h?.habit_id || "").trim();
+        if (!hid) return h;
+        if (skippedTid !== hid && !skippedTid.startsWith(`${hid}_`)) return h;
+        const remainingFreq = resolvedList
+          ? resolvedList.filter((t) => {
+              const id = String(t?.task_id || "");
+              return id === hid || id.startsWith(`${hid}_`);
+            }).length
+          : Math.max(0, Number(h.frequency_per_week || 1) - 1);
+        if (remainingFreq <= 0) return null;
+        return { ...h, frequency_per_week: remainingFreq };
+      })
+      .filter(Boolean);
+  }
   if (Array.isArray(res?.resolved_tasks)) {
     const habitIds = new Set(
       (state.commitments.personal_habits || [])
