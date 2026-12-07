@@ -827,14 +827,17 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
         )
 
         if is_deadline_like and not rrule:
+            raw_due_field = fields.get("DTEND", "") if dtend is not None else fields.get("DTSTART", "")
             due_dt = dtend or dtstart
+            if "T" not in str(raw_due_field).upper():
+                due_dt = due_dt.replace(hour=23, minute=59)
             tasks.append(
                 {
                     "task_id": f"ICS_T{idx:02d}",
                     "title": summary,
                     "duration_min": 90,
                     "deadline_day": weekday_names[due_dt.weekday()],
-                    "deadline_time": due_dt.strftime("%H:%M") if (due_dt.hour or due_dt.minute) else "23:59",
+                    "deadline_time": due_dt.strftime("%H:%M"),
                     "due": due_dt.strftime("%Y-%m-%dT%H:%M:00+07:00"),
                     "priority": 4 if any(w in summary.lower() for w in ("exam", "thi", "final", "midterm")) else 3,
                     "category": "EXAM" if any(w in summary.lower() for w in ("exam", "thi")) else "ASSIGNMENT",

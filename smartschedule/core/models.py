@@ -81,17 +81,17 @@ class FixedEvent(BaseModel):
     def normalize_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
             out = dict(data)
-            if "id" in out and "event_id" not in out:
+            if out.get("id") and not out.get("event_id"):
                 out["event_id"] = out["id"]
-            if "days" in out and "day_of_week" not in out:
+            if out.get("days") and not out.get("day_of_week"):
                 out["day_of_week"] = out["days"]
-            elif "day" in out and "day_of_week" not in out:
+            elif out.get("day") and not out.get("day_of_week"):
                 out["day_of_week"] = out["day"]
-            if "event_type" in out and "category" not in out:
+            if out.get("event_type") and not out.get("category"):
                 out["category"] = out["event_type"]
-            if "start" in out and "start_time" not in out:
+            if out.get("start") and not out.get("start_time"):
                 out["start_time"] = out["start"]
-            if "end" in out and "end_time" not in out:
+            if out.get("end") and not out.get("end_time"):
                 out["end_time"] = out["end"]
             return out
         return data

@@ -1192,10 +1192,15 @@ async function handleDropMoveBlock(blockId, newStartSlot, dayLabel, timeLabel) {
     }
 
     const newlyDisplaced = (dropRes.tray_cells || []).length;
+    const mergedUnplaced = _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks);
     const nextSched = {
       ...(state.currentSchedule || {}),
       blocks: nextBlocks,
-      unplaced_tasks: _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks),
+      unplaced_tasks: mergedUnplaced,
+      unplaced: mergedUnplaced,
+      summary: state.currentSchedule?.summary
+        ? { ...state.currentSchedule.summary, tasks_unplaced: mergedUnplaced.length }
+        : state.currentSchedule?.summary,
     };
     const diff = computeScheduleDiff(blocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(nextSched, state.activeSolver);
@@ -1331,10 +1336,15 @@ async function handleMoveBlockToSlot(block, target) {
       }
     }
     const newlyDisplaced = (dropRes.tray_cells || []).length;
+    const mergedUnplaced = _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks);
     const nextSched = {
       ...(state.currentSchedule || {}),
       blocks: nextBlocks,
-      unplaced_tasks: _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks),
+      unplaced_tasks: mergedUnplaced,
+      unplaced: mergedUnplaced,
+      summary: state.currentSchedule?.summary
+        ? { ...state.currentSchedule.summary, tasks_unplaced: mergedUnplaced.length }
+        : state.currentSchedule?.summary,
     };
     const diff = computeScheduleDiff(blocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(nextSched, state.activeSolver);
@@ -1741,42 +1751,54 @@ function markChatEdgeCasesResolved(label, targetMsgId = null) {
   }
 }
 
+function _isHabitOccurrenceTaskId(taskId, habitId) {
+  const tid = String(taskId || "");
+  const hid = String(habitId || "").trim();
+  if (!tid || !hid) return false;
+  if (tid === hid) return true;
+  if (!tid.startsWith(`${hid}_`)) return false;
+  return /^\d+$/.test(tid.slice(hid.length + 1));
+}
+
 function _applyResolvedOverloadState(res) {
+  const allHabitIds = new Set(
+    (state.commitments?.personal_habits || [])
+      .map((h) => String(h?.habit_id || "").trim())
+      .filter(Boolean)
+  );
   const opCode = String(res?.option_applied?.code || res?.option_code || "").toUpperCase();
   const skippedTid = String(res?.option_applied?.task_id || res?.target_task_id || "");
   if (opCode === "SKIP_HABIT" && skippedTid && Array.isArray(state.commitments?.personal_habits)) {
     const resolvedList = Array.isArray(res?.resolved_tasks) ? res.resolved_tasks : null;
+    const skippedBlk = (state.currentSchedule?.blocks || []).find(
+      (b) => String(b?.task_id || "") === skippedTid
+    );
     state.commitments.personal_habits = state.commitments.personal_habits
       .map((h) => {
         const hid = String(h?.habit_id || "").trim();
-        if (!hid) return h;
-        if (skippedTid !== hid && !skippedTid.startsWith(`${hid}_`)) return h;
+        if (!hid || !_isHabitOccurrenceTaskId(skippedTid, hid)) return h;
         const remainingFreq = resolvedList
-          ? resolvedList.filter((t) => {
-              const id = String(t?.task_id || "");
-              return id === hid || id.startsWith(`${hid}_`);
-            }).length
+          ? resolvedList.filter((t) => _isHabitOccurrenceTaskId(t?.task_id, hid)).length
           : Math.max(0, Number(h.frequency_per_week || 1) - 1);
         if (remainingFreq <= 0) return null;
-        return { ...h, frequency_per_week: remainingFreq };
+        const nextAvoid = Array.isArray(h.avoid_days) ? [...h.avoid_days] : [];
+        if (skippedBlk?.day && !nextAvoid.includes(skippedBlk.day) && nextAvoid.length < 7 - remainingFreq) {
+          nextAvoid.push(skippedBlk.day);
+        }
+        return { ...h, frequency_per_week: remainingFreq, avoid_days: nextAvoid };
       })
       .filter(Boolean);
   }
   if (Array.isArray(res?.resolved_tasks)) {
-    const habitIds = new Set(
-      (state.commitments.personal_habits || [])
-        .map((h) => String(h.habit_id || "").trim())
-        .filter(Boolean)
-    );
     state.tasks = res.resolved_tasks.filter((t) => {
       const tid = String(t.task_id || "");
-      for (const hid of habitIds) {
-        if (tid === hid || tid.startsWith(`${hid}_`)) return false;
+      for (const hid of allHabitIds) {
+        if (_isHabitOccurrenceTaskId(tid, hid)) return false;
       }
       return true;
     });
     // Also retain normal tasks if none were stripped
-    if (state.tasks.length === 0 && res.resolved_tasks.length > 0 && habitIds.size === 0) {
+    if (state.tasks.length === 0 && res.resolved_tasks.length > 0 && allHabitIds.size === 0) {
       state.tasks = res.resolved_tasks;
     }
   }

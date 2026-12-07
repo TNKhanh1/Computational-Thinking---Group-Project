@@ -356,12 +356,16 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     # 1) Detect worst missed window vs best productive window
     best_done_period = max(done_counts.items(), key=lambda kv: kv[1])
     explicit_best = f1_best if f1_best in ("MORNING", "AFTERNOON", "EVENING") else None
+    keep_same_focus = f1_best == "SAME"
     target_boost = explicit_best or (
-        best_done_period[0] if best_done_period[1] >= 1 else None
+        best_done_period[0] if (not keep_same_focus and best_done_period[1] >= 1) else None
     )
 
-    worst_missed_period = max(missed_counts.items(), key=lambda kv: kv[1])
-    if worst_missed_period[1] >= 1 and worst_missed_period[0] != target_boost:
+    missed_candidates = [
+        (k, v) for k, v in missed_counts.items() if k != target_boost
+    ]
+    worst_missed_period = max(missed_candidates, key=lambda kv: kv[1]) if missed_candidates else ("MORNING", 0)
+    if worst_missed_period[1] >= 1:
         w_per, w_cnt = worst_missed_period
         levels[w_per] = max(1, levels[w_per] - 1)
         conclusions.append(

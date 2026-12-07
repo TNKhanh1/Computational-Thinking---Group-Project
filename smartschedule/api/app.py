@@ -559,6 +559,7 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = 
     """
     try:
         profile, tasks, algorithm, pinned_blocks = _extract_profile_and_tasks(payload)
+        raw_tasks = _extract_raw_tasks(payload)
         if "schedule" in payload and isinstance(payload["schedule"], dict):
             current_schedule = ScheduleOutput.model_validate(payload["schedule"])
         else:
@@ -575,6 +576,18 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = 
         }
         disruption = DisruptionEvent.model_validate(disruption_raw)
         mode = str(payload.get("mode") or "LOCAL_INSERTION").upper()
+        repaired_profile = profile.model_copy(deep=True)
+        repaired_profile.fixed_events = [
+            *repaired_profile.fixed_events,
+            FixedEvent(
+                event_id=disruption.event_id,
+                title=disruption.title,
+                day_of_week=disruption.day_of_week,
+                start_time=disruption.start_time,
+                end_time=disruption.end_time,
+                category="DISRUPTION",
+            ),
+        ]
 
         if mode in ("COMPARE_BOTH", "COMPARE"):
             comp = ScheduleController.compare_repair_modes(
@@ -584,10 +597,24 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = 
                 disruption=disruption,
                 algorithm=algorithm,
             )
+            local_dump = comp["local_repair"].model_dump()
+            local_dump["schedule"] = _enrich_response(
+                comp["local_repair"].schedule,
+                profile=repaired_profile,
+                raw_tasks=raw_tasks,
+                pinned_blocks=pinned_blocks,
+            )
+            rebuild_dump = comp["full_rebuild"].model_dump()
+            rebuild_dump["schedule"] = _enrich_response(
+                comp["full_rebuild"].schedule,
+                profile=repaired_profile,
+                raw_tasks=raw_tasks,
+                pinned_blocks=pinned_blocks,
+            )
             return {
                 "original_schedule": _enrich_response(current_schedule, profile=profile),
-                "local_repair": comp["local_repair"].model_dump(),
-                "full_rebuild": comp["full_rebuild"].model_dump(),
+                "local_repair": local_dump,
+                "full_rebuild": rebuild_dump,
                 "comparison": comp["comparison"],
             }
 
@@ -617,7 +644,14 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = 
                 )
                 st["disruption_logs"] = d_logs[-50:]
                 save_workspace_state(st, workspace_id=ws_id)
-        return rep_out.model_dump()
+        rep_dump = rep_out.model_dump()
+        rep_dump["schedule"] = _enrich_response(
+            rep_out.schedule,
+            profile=repaired_profile,
+            raw_tasks=raw_tasks,
+            pinned_blocks=pinned_blocks,
+        )
+        return rep_dump
     except HTTPException:
         raise
     except Exception as exc:

@@ -146,7 +146,8 @@ def test_bug06_ui_overload_skip_habit_updates_personal_habits_frequency() -> Non
 def test_bug07_ui_calendar_move_preserves_existing_unplaced_tasks_and_metadata() -> None:
     app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
     assert "function _mergeCalendarMoveUnplacedTasks(" in app_js
-    assert "unplaced_tasks: _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks)" in app_js
+    assert "const mergedUnplaced = _mergeCalendarMoveUnplacedTasks(dropRes.tray_cells, nextBlocks);" in app_js
+    assert "unplaced_tasks: mergedUnplaced," in app_js
 
     m_start = app_js.index("function _mergeCalendarMoveUnplacedTasks(")
     m_end = app_js.index("async function handleDropMoveBlock(", m_start)
@@ -256,3 +257,113 @@ def test_bug12_authenticated_workspace_endpoints_preserve_401_http_exception() -
     for path, body in endpoints:
         r = client.post(path, headers=bad_hdr, json=body)
         assert r.status_code == 401, f"{path} returned {r.status_code}: {r.text}"
+
+
+
+def test_cross_audit_edge_cases_for_batch2_fixes() -> None:
+    # 1. SAME weekly bio answer preserves current peak; non-target missed windows are still surfaced
+    r_same = evaluate_weekly_biorhythm_review(
+        {
+            "workspace_id": "__batch2_bio_empty__",
+            "commitments": {
+                "focus_preference": "MORNING",
+                "energy_profile": {
+                    "focus_preference": "MORNING",
+                    "morning_level": 3,
+                    "afternoon_level": 2,
+                    "evening_level": 1,
+                    "night_level": 1,
+                },
+            },
+            "feelings": {"f1_best_window": "SAME"},
+            "completed_history": [{"start_time": "20:00", "planned_min": 60, "actual_min": 60}],
+        }
+    )
+    assert r_same["updated_commitments"]["focus_preference"] == "MORNING"
+    assert r_same["updated_commitments"]["energy_profile"]["morning_level"] == 3
+
+    r_non_target = evaluate_weekly_biorhythm_review(
+        {
+            "workspace_id": "__batch2_bio_empty__",
+            "commitments": {
+                "focus_preference": "MORNING",
+                "energy_profile": {
+                    "focus_preference": "MORNING",
+                    "morning_level": 3,
+                    "afternoon_level": 2,
+                    "evening_level": 1,
+                    "night_level": 1,
+                },
+            },
+            "feelings": {"f1_best_window": "EVENING"},
+            "incomplete_past_logs": [
+                {"period": "EVENING"},
+                {"period": "EVENING"},
+                {"period": "EVENING"},
+                {"period": "MORNING"},
+                {"period": "MORNING"},
+            ],
+        }
+    )
+    assert r_non_target["updated_commitments"]["focus_preference"] == "EVENING"
+    assert r_non_target["updated_commitments"]["energy_profile"]["morning_level"] == 2
+    assert any("buổi sáng" in c.lower() for c in r_non_target["conclusions_vi"])
+
+    # 2. Timed midnight UTC keeps 00:00 while date-only all-day deadline aligns both deadline_time & due to 23:59
+    ics_edge = (
+        "BEGIN:VCALENDAR\n"
+        "BEGIN:VEVENT\n"
+        "SUMMARY:Midnight UTC\n"
+        "DTSTART:20261105T170000Z\n"
+        "END:VEVENT\n"
+        "BEGIN:VEVENT\n"
+        "SUMMARY:All Day Exam\n"
+        "DTSTART:20261106\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+    parsed_edge = parse_ics_content(ics_edge)
+    t_mid, t_all = parsed_edge["tasks"][0], parsed_edge["tasks"][1]
+    assert t_mid["deadline_time"] == "00:00"
+    assert t_mid["due"] == "2026-11-06T00:00:00+07:00"
+    assert t_all["deadline_time"] == "23:59"
+    assert t_all["due"] == "2026-11-06T23:59:00+07:00"
+
+    # 3. Null/empty FixedEvent alias fields fall back cleanly to defaults without ValidationError
+    fe_null = FixedEvent.model_validate({"title": "Class", "id": "", "day": None, "event_type": None})
+    assert fe_null.event_id == "EVENT_1"
+    assert fe_null.day_of_week == "Monday"
+    assert fe_null.category == "ACADEMIC_CLASS"
+
+    # 4. POST /api/repair returns enriched schedule (metrics, unplaced, health_v21) & UI syncs unplaced aliases
+    rep_resp = client.post(
+        "/api/repair",
+        json={
+            "commitments": {"planning_week_start": "2026-11-02T00:00:00+07:00"},
+            "tasks": [],
+        },
+    )
+    assert rep_resp.status_code == 200, rep_resp.text
+    rep_sched = rep_resp.json()["schedule"]
+    assert "metrics" in rep_sched and "unplaced" in rep_sched and "health_v21" in rep_sched
+
+    app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    assert "unplaced: mergedUnplaced" in app_js
+    assert "tasks_unplaced: mergedUnplaced.length" in app_js
+
+    # 5. _isHabitOccurrenceTaskId distinguishes HABIT vs HABIT_2_1 and SKIP_HABIT tracks avoid_days
+    assert "function _isHabitOccurrenceTaskId(" in app_js
+    assert "avoid_days: nextAvoid" in app_js
+    m_start = app_js.index("function _isHabitOccurrenceTaskId(")
+    m_end = app_js.index("function _applyResolvedOverloadState(", m_start)
+    fn_src = app_js[m_start:m_end]
+    node_chk = (
+        "import assert from 'node:assert/strict';\n"
+        f"{fn_src}\n"
+        "assert.equal(_isHabitOccurrenceTaskId('HABIT_2', 'HABIT'), true);\n"
+        "assert.equal(_isHabitOccurrenceTaskId('HABIT_2_1', 'HABIT'), false);\n"
+        "assert.equal(_isHabitOccurrenceTaskId('HABIT_2_1', 'HABIT_2'), true);\n"
+        "console.log(JSON.stringify({ ok: true }));\n"
+    )
+    proc = subprocess.run(["node", "--input-type=module", "-e", node_chk], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout.strip())["ok"] is True
