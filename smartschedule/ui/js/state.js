@@ -43,6 +43,7 @@ export const state = {
     { key: "LST", label: "LST", full_name: "Dynamic Least Slack Time" },
     { key: "SCORED_GREEDY", label: "SCORED_GREEDY", full_name: "Hyperbolic Urgency + Circadian" },
     { key: "BACKTRACK", label: "BACKTRACK", full_name: "Backtracking Branch & Bound" },
+    { key: "HYBRID_ALNS", label: "HYBRID_ALNS", full_name: "Hybrid Adaptive Large Neighborhood Search" },
   ],
   activeSolver: "SCORED_GREEDY",
   schedulesBySolver: {}, // solver_key -> enriched schedule + evaluation
