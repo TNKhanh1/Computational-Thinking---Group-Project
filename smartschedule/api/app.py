@@ -1844,20 +1844,34 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
                     if nt.due:
                         try:
                             due_dt = datetime.fromisoformat(str(nt.due).replace("Z", "+00:00"))
-                            if due_dt < next_monday:
+                            if due_dt.tzinfo is None and next_monday.tzinfo is not None:
+                                due_dt = due_dt.replace(tzinfo=next_monday.tzinfo)
+                            cmp_monday = (
+                                next_monday.replace(tzinfo=due_dt.tzinfo)
+                                if due_dt.tzinfo is not None and next_monday.tzinfo is None
+                                else next_monday
+                            )
+                            if due_dt < cmp_monday:
                                 upd_fields["due"] = (due_dt + timedelta(days=7)).isoformat()
-                        except ValueError:
+                        except (ValueError, TypeError):
                             pass
                     if nt.start_after and "T" in str(nt.start_after):
                         try:
                             sa_dt = datetime.fromisoformat(str(nt.start_after).replace("Z", "+00:00"))
-                            if sa_dt < next_monday:
+                            if sa_dt.tzinfo is None and next_monday.tzinfo is not None:
+                                sa_dt = sa_dt.replace(tzinfo=next_monday.tzinfo)
+                            cmp_monday = (
+                                next_monday.replace(tzinfo=sa_dt.tzinfo)
+                                if sa_dt.tzinfo is not None and next_monday.tzinfo is None
+                                else next_monday
+                            )
+                            if sa_dt < cmp_monday:
                                 upd_fields["start_after"] = (sa_dt + timedelta(days=7)).isoformat()
-                        except ValueError:
+                        except (ValueError, TypeError):
                             pass
                     shifted_tasks.append(nt.model_copy(update=upd_fields, deep=True) if upd_fields else nt)
                 next_tasks = shifted_tasks
-            except ValueError:
+            except (ValueError, TypeError):
                 pass
 
         provided_logs = payload.get("timeline_logs") if isinstance(payload.get("timeline_logs"), list) else None
