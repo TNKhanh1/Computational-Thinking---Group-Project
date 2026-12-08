@@ -1,0 +1,299 @@
+﻿# 🎬 Kế Hoạch Quay Video Demo & Kịch Bản Lời Thoại — Group 03 (Seven Dwarfs)
+
+**Đồ án:** SmartSchedule — Personal Productivity Assistant for Automated Task & Timetable Scheduling  
+**Yêu cầu chấm điểm bắt buộc:**
+- **1 tính năng = 1 video riêng** (End-to-End cả Frontend + Backend), upload YouTube ở chế độ **Unlisted** hoặc **Public** *(tuyệt đối không để Private)*.
+- **Đầy đủ luồng (Flow):** Mỗi video bắt đầu bằng **Happy Flow** → sau đó bắt buộc demo các **Alternative / Exceptional Flows** *(luồng nào không xuất hiện trong video sẽ bị tính là chưa xử lý và trừ điểm)*.
+- **Đủ 7/7 thành viên tham gia**, mỗi người có ít nhất **1 video riêng**, thuyết trình bằng **giọng thật** *(không dùng giọng AI)*.
+
+---
+
+## 1. Setup Lịch Đầy Trong 10 Giây Chỉ Với 1 File `.ics` (Không Cần Gõ Chat Setup)
+
+> [!TIP]
+> Cả nhóm chỉ cần nhập đúng **1 file `.ics` duy nhất** là lịch tuần lập tức đầy đủ, đẹp mắt (**30 khung lịch cố định gồm 3 bữa ăn mỗi ngày + 6 môn học/ca làm + 7 bài tập/ôn thi + giờ ngủ bảo vệ**).
+
+### Bộ file mẫu dùng chung cho cả nhóm:
+- **File lịch đầy đủ 1 chạm (dùng cho mọi video):** [demo_tkb_full.ics](./demo_tkb_full.ics)
+  - **3 bữa ăn cố định hằng ngày (T2–CN):** `Ăn sáng (07:00–07:30)`, `Ăn trưa (12:00–12:45)`, `Ăn tối (18:30–19:15)` *(loại `MEAL`, tự động khóa cứng không cho bài tập ghi đè)*.
+  - **6 lớp học & ca làm thêm (T2–T7):** `CS252 Tư duy tính toán`, `Cấu trúc dữ liệu & Giải thuật`, `Giải tích 2`, `Thực hành Lab Lập trình`, `Tiếng Anh học thuật`, `Ca làm thêm Thư viện`.
+  - **7 bài tập & ôn thi tự xếp (hạn T5–CN):** `Làm đề cương ôn thi Toán`, `Làm bài tập Vật Lý`, `Lập trình Lab Cấu trúc dữ liệu`, `Viết bài nghị luận Văn`, `Làm đề Tiếng Anh`, `Ôn thi giữa kỳ Hệ điều hành`, `Làm slide thuyết trình CS252`.
+- **Giờ ngủ (tự động có sẵn, không cần nhập):** Ngay khi bấm **Đặt lại tuần hiện tại**, app tự khóa mặc định **Giờ ngủ `23:30 – 06:30`** (7 tiếng/đêm, hard-lock) kèm **15 phút đệm thức dậy (`06:30 – 06:45`)**.
+- **File bổ trợ cho luồng đặc biệt:**
+  - [demo_lab03_bst.md](./demo_lab03_bst.md) — Đề bài Lab 4 bước *(Video 3)*
+  - [demo_empty.txt](./demo_empty.txt) — File rỗng test lỗi đọc đề *(Video 3)*
+  - [demo_bad.ics](./demo_bad.ics) — File `.ics` hỏng định dạng *(Video 10)*
+
+### 2 bước chuẩn bị trước khi bấm quay (10 giây):
+1. Mở `http://127.0.0.1:8000` → **⚙️ Cài đặt → 🔄 Đặt lại tuần hiện tại (Real-time)**.
+2. Vào **⚙️ Cài đặt → 📅 Nhập .ics** → chọn [demo_tkb_full.ics](./demo_tkb_full.ics) → bấm xác nhận nạp. *(Lịch tuần sẽ tự xếp kín và đẹp ngay lập tức!)*
+
+---
+
+## 2. Bảng Tổng Hợp Nhanh Feature 1 → Feature 10
+
+| Feature | Tên chức năng (1 Video riêng) | Thành viên phụ trách | Happy Flow chính | Alternative / Exceptional Flows bắt buộc | Patterns |
+| :---: | :--- | :--- | :--- | :--- | :---: |
+| **F1** | **Trợ lý Chat tự nhiên, 3 phương án & Guardrails** | **Phạm Đức Minh** (`25125028`) | Nhắn thêm nhiều việc linh hoạt → xem trước 3 phương án → chọn & thấy tự chia phiên/cộng buffer/nghỉ 15p sau ngủ | • Đề xuất thêm & Hoàn tác (`↩`)<br>• Chỉnh sửa qua Copilot bên Lịch<br>• **Scope Guard** chặn giải toán<br>• **Cảnh báo giờ đã trôi qua**<br>• **Chặn đặt trùng lớp cố định** | P1, P2, P6, P7, P14, P15, P17 |
+| **F2** | **Thêm việc nhanh (Quick Add + AI gợi ý) & Quản lý Lịch cố định/Thói quen** | **Phạm Đức Minh** (`25125028`) | Nhập đủ 3 trường (Tên, Thời lượng, Hạn) → tự xếp lên lịch | • Bỏ trống thời lượng/hạn → **Gợi ý AI (3 phương án)**<br>• Thêm/sửa Lịch cố định & Thói quen trong cùng Modal<br>• **Validation** bỏ trống tên & **chặn giờ ngủ < 6 tiếng** | P1, P6 |
+| **F3** | **Phân tích tệp đề bài (`.pdf`/`.md`/`.txt`) & Chuỗi phụ thuộc P10** | **Nguyễn Nguyễn Gia Bảo** (`25125006`) | Upload `demo_lab03_bst.md` → tự tách 4 bước checklist → sửa thời lượng → xếp lịch đúng thứ tự | • Nối thứ tự phụ thuộc P10 qua Chat (`làm B sau khi xong A`)<br>• **P10 Cycle Guard** chặn vòng lặp (`A sau B, B sau A`)<br>• **File rỗng / sai định dạng** báo lỗi an toàn | P10, P14 |
+| **F4** | **Bàn xếp lịch thủ công (Manual Workbench 2/3–1/3) & Undo 10 bước** | **Lê Tiến Bình** (`25125007`) | Kéo thả khối học trên lưới 2/3 (snap 15p, báo xanh) → Lưu | • Chuột phải: **Tách phiên, Đổi tên/thời lượng, Gộp phiên, Ghim khóa**<br>• **10-Step Undo** hoàn tác liên tiếp<br>• **Chặn thả đè giờ ngủ / lớp cố định (nháy đỏ)**<br>• **Conflict Preview Modal** khi thả đè khối thường | P8, P15 |
+| **F5** | **Xử lý sự cố đột xuất & Sửa lịch cục bộ (Local Repair)** | **Nguyễn Trọng Tiến** (`25125037`) | Báo bận đột xuất qua `⚙️ → ⚡ Báo bận đột xuất` → chỉ dời khối bị đụng, giữ nguyên các ngày khác (`stability_score`) | • Báo bận đột xuất bằng câu Chat qua Copilot<br>• Hoàn tác sau khi sửa lịch<br>• **Đột xuất sát hạn gây hết chỗ trống** → vẫn bảo vệ giờ ngủ, báo rõ việc không đủ chỗ | P8, P10 |
+| **F6** | **Phát hiện quá tải & Gỡ kẹt lịch trình tương tác (Overload Triage O1–O4)** | **Hoàng Minh Anh** (`25125001`) | Thêm dồn bài tập vượt quỹ trống → hiện Overload Report & Modal 4 phương án O1–O4 (không crash, không cắt ngủ) | • Áp dụng **`SKIP_HABIT`** hoặc **`POSTPONE_LOWEST`** giải cứu bài bị kẹt<br>• Hoàn tác quyết định gỡ kẹt<br>• **Yêu cầu AI xếp lúc 2h–4h sáng** → từ chối bảo vệ giấc ngủ | P11 |
+| **F7** | **Theo dõi thực thi hằng ngày: Thanh tiến độ, Live Focus Timer & Khay việc quá khứ** | **Hoàng Minh Anh** (`25125001`) | Bấm giờ **Live Focus Timer** → Tạm dừng → Hoàn thành (ghi log M7) → Thanh tiến độ tăng `%` & Task Tracker | • Báo hoàn thành kèm thời gian thực tế qua Chat<br>• **Khay việc quá khứ (`^`)**: 1 chạm **Đã xong** / **Dời lịch**<br>• **Cứu việc quá khứ sát/quá deadline** → Modal 3 phương án cứu | P12, P16 |
+| **F8** | **Cá nhân hóa Nhịp sinh học: Trắc nghiệm 6 câu, Sóng năng lượng 24h & Giờ ngủ** | **Lê Minh Nhật** (`25125032`) | Làm **Trắc nghiệm 6 câu** → Bảng tổng kết đời thường + Sóng 24h đổi đỉnh → bài nặng tự ưu tiên khung năng lượng cao | • Đổi giờ ngủ & thêm thói quen qua Chat → tự đồng bộ tab Nhịp sinh học<br>• **Chặn đổi giờ ngủ < 6 tiếng/đêm** | P3, P6, P13 |
+| **F9** | **Cảm nhận cuối tuần (Weekly Review) & Tự học thói quen xuyên tuần** | **Lê Minh Nhật** (`25125032`) | Bấm `🔔 Cảm nhận tuần` (4 câu + telemetry M7) → Áp dụng cập nhật hồ sơ | • Lệnh Chat **`Lập lịch cho tuần sau`** khi đã có log M7 → tự học buffer theo môn (`Empirical Bayes`)<br>• **Cold-Start** (chưa có log) → giữ nguyên hệ số mặc định an toàn | P12, P13 |
+| **F10** | **Lịch đa góc nhìn (1/3/5/7 ngày, 7/14 ngày, xuyên nửa đêm), Nhập/Xuất `.ics` & AI/Theme** | **Trần Nguyên Khánh** (`25125019`) | Đổi góc nhìn 1/3/5/7 ngày, 7/14 ngày, ẩn giờ ngủ xuyên nửa đêm, 3 Theme; Nhập & Xuất `.ics`/`.csv`/`.json` + Lưu SQLite (`F5`) | • **Nhập file `demo_bad.ics` hỏng** → cảnh báo an toàn, không mất lịch<br>• **Chế độ Offline Fallback** (khi xóa/sai API key) vẫn xếp lịch được<br>• **Xóa tất cả lịch** có hộp thoại xác nhận | P9, System UX |
+
+---
+
+## 3. Kịch Bản Thao Tác & Lời Thoại Chi Tiết Cho Từng Thành Viên
+
+> [!IMPORTANT]
+> **Mẹo quay đẹp:** Mở trình duyệt toàn màn hình (zoom 100%), nói chậm rãi tự nhiên bằng **giọng thật**, mỗi video dài **2.5 – 4 phút**. Đặt tên YouTube: `Group03_SmartSchedule_Video[XX]_[TenChucNang]_[HoTen]` (chế độ **Unlisted** hoặc **Public**).
+
+---
+
+### 🎥 VIDEO 1 (F1) — Phạm Đức Minh (`25125028`)
+**Chức năng:** Trợ lý Chat ngôn ngữ tự nhiên, Đề xuất 3 phương án & Hàng rào an toàn  
+
+#### Bước 1 — Mở đầu (10s)
+- **Thao tác:** Đứng ở tab `💬 Trợ lý xếp lịch` *(đã nhập `demo_tkb_full.ics`)*.
+- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028, thành viên Nhóm 03. Trong video này em sẽ demo chức năng Trợ lý Chat xếp lịch bằng ngôn ngữ tự nhiên, cơ chế đề xuất 3 phương án và các hàng rào an toàn của SmartSchedule."*
+
+#### Bước 2 — Happy Flow: Thêm nhiều việc tự nhiên + 3 phương án + Buffer & Nghỉ 15p sau thức dậy (70s)
+- **Thao tác:** Gõ vào ô Chat:
+  > `Ôn thi Giải tích 2 tiếng trước 22h thứ 6, bài nặng nên chia nhỏ giúp mình; và đọc tài liệu Lịch sử 45 phút trước 20h thứ 5, tránh buổi sáng`
+  - Bấm **👁️ Xem trước** trên 1 phương án → bấm **🔄 Đề xuất thêm** → bấm **✓ Chọn ngay** → chuyển sang **🗓️ Lịch Trình Tuần**.
+- **🎙️ Lời thoại:** *"Đầu tiên là Happy Flow. Thay vì điền form phức tạp, sinh viên chỉ cần nhắn tự nhiên bằng tiếng Việt kèm thời lượng, hạn chót và yêu cầu né buổi. Như thầy thấy, hệ thống không áp đặt 1 lịch cứng nhắc mà đề xuất các phương án để người dùng xem trước trực quan, hoặc bấm Đề xuất thêm để sinh phương án khác. Khi em bấm Chọn ngay và mở Lịch tuần, bài Giải tích nặng đã được tự động cộng thêm thời gian đệm chống đánh giá thấp, chia nhỏ thành các phiên vừa sức có nghỉ xen kẽ, giữ nguyên khoảng đệm 15 phút sau giờ thức dậy lúc 6h30 và tuyệt đối không đè lên giờ ăn, giờ ngủ hay các lớp cố định."*
+
+#### Bước 3 — Alternative Flow: Chỉnh sửa trực tiếp qua Copilot & Hoàn tác (35s)
+- **Thao tác:** Ngay trên tab **🗓️ Lịch Trình Tuần**, nhắn vào khung **Copilot bên phải**:
+  > `Đừng xếp việc làm bài tập Vật Lý vào thứ 4`
+  - Sau khi lịch dời chỗ, bấm nút **↩ Hoàn tác**.
+- **🎙️ Lời thoại:** *"Tiếp theo là luồng phụ: ngay khi đang xem lịch, em có thể nhắn trực tiếp vào khung Copilot bên phải để yêu cầu né ngày cho một môn học. Nếu đổi ý, em chỉ cần bấm Hoàn tác để khôi phục nguyên trạng trước đó."*
+
+#### Bước 4 — Exceptional Flows: Scope Guard, Giờ đã trôi qua & Trùng lịch cố định (60s)
+- **Thao tác 1 (Scope Guard):** Gõ `Giải phương trình bậc 2 x^2 - 5x + 6 = 0 giúp mình`
+- **Thao tác 2 (Giờ đã qua):** Gõ `Học bài 1 tiếng vào 7h sáng hôm nay` *(chọn giờ trước giờ hiện tại)*
+- **Thao tác 3 (Trùng lớp cố định):** Gõ `Học nhóm CS252 từ 8h đến 10h thứ 4, và ôn từ vựng Tiếng Anh 45 phút trước 22h thứ 6`
+- **🎙️ Lời thoại:** *"Về các luồng ngoại lệ: Thứ nhất, khi em hỏi bài toán ngoài phạm vi lập lịch, Scope Guard lập tức từ chối lịch sự để không lãng phí tài nguyên AI. Thứ hai, khi em lỡ đặt lịch vào khung giờ đã trôi qua trong ngày, hệ thống cảnh báo ngay thay vì xếp vào quá khứ. Thứ ba, khi em cố đặt một lịch trùng với lớp CS252 cố định sáng thứ 4, hệ thống phát hiện xung đột chính xác và không cho ghi đè lớp học. Như vậy em đã demo đủ Happy Flow và 3 luồng ngoại lệ của Trợ lý Chat. Em cảm ơn thầy!"*
+
+> [!WARNING]
+> **Ghi chú cho team member cần kiểm tra/sửa ở Video 1:**
+> 1. **Câu Copilot né ngày:** Khi test thật, hệ thống cập nhật đúng việc nhưng đôi khi gắn thêm cả ngày deadline thành `(tránh Thứ Tư, Thứ Năm)` → nên kiểm tra parser `avoid_days` (khi quay có thể chọn bài có deadline xa hơn như `Làm slide thuyết trình CS252` để tránh bị gắn dư).
+> 2. **Câu gộp 1 việc trùng lịch cố định + 1 việc hợp lệ:** Hệ thống báo trùng chính xác nhưng hiện chặn cả lượt thay vì xếp trước việc hợp lệ rồi hoãn việc trùng (`smartschedule/api/chat/brain_executor.py`).
+
+---
+
+### 🎥 VIDEO 2 (F2) — Phạm Đức Minh (`25125028`)
+**Chức năng:** Thêm việc nhanh (Quick Add 3 trường + AI gợi ý) & Quản lý Lịch cố định / Thói quen  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028. Video thứ 2 này em demo chức năng Thêm việc nhanh 3 trường có AI gợi ý và quản lý Lịch cố định, Giờ ngủ, Thói quen."*
+
+#### Bước 2 — Happy Flow: Nhập đủ 3 trường (35s)
+- **Thao tác:** Bấm **+ Thêm việc** → nhập Tên `Làm báo cáo thí nghiệm Vật Lý`, Thời lượng `90`, Hạn `Thứ 6 20:00` → bấm Lưu → chỉ ô mới hiện trên lịch.
+- **🎙️ Lời thoại:** *"Với những người dùng thích nhập thủ công nhanh gọn, nút Thêm việc chỉ yêu cầu 3 thông tin cơ bản: tên việc, thời lượng và hạn chót. Em nhập đủ 3 trường và lưu — hệ thống lập tức tìm khung giờ trống phù hợp và xếp lên lịch."*
+
+#### Bước 3 — Alternative Flow 1 & 2: AI gợi ý khi bỏ trống + Quản lý Lịch cố định & Thói quen (60s)
+- **Thao tác 1:** Mở lại **+ Thêm việc** → chỉ gõ `Ôn thi giữa kỳ Giải tích`, bỏ trống Thời lượng & Hạn → bấm **Gợi ý AI** → hiện 3 lựa chọn → chọn 1 phương án.
+- **Thao tác 2:** Chuyển sang tab **Lịch cố định & Ngủ** → thêm `Học thêm IELTS` (`T3, T5`, `19:00–20:30`). Chuyển sang tab **Thói quen** → thêm `Tập gym` (3 buổi/tuần, 60 phút, né Thứ 5).
+- **🎙️ Lời thoại:** *"Nếu sinh viên chưa rõ nên học bao lâu hay lúc nào, chỉ cần nhập tên việc rồi bấm Gợi ý AI — hệ thống sẽ dựa trên quỹ giờ trống thật để đề xuất 3 phương án cụ thể. Ngoài ra ngay trong modal này, người dùng có thể thêm hoặc sửa các lớp cố định lặp theo tuần và các thói quen cá nhân linh hoạt."*
+
+#### Bước 4 — Exceptional Flow: Validation & Chặn giờ ngủ < 6 tiếng (35s)
+- **Thao tác:** Để trống tên việc bấm Lưu (chỉ cảnh báo) → sang tab **Lịch cố định & Ngủ**, chỉnh giờ ngủ thành `02:00 → 06:00` (4 tiếng) → bấm Lưu (chỉ thông báo chặn).
+- **🎙️ Lời thoại:** *"Về luồng ngoại lệ, hệ thống kiểm tra dữ liệu đầu vào nếu bỏ trống tên việc; đặc biệt khi em thử ép giờ ngủ xuống còn 4 tiếng mỗi đêm, hệ thống lập tức chặn lại để bảo vệ ngưỡng sức khỏe tối thiểu 6 tiếng ngủ mỗi ngày. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 3 (F3) — Nguyễn Nguyễn Gia Bảo (`25125006`)
+**Chức năng:** Phân tích tệp đề bài (`.pdf`/`.md`/`.txt`) thành Checklist & Chuỗi phụ thuộc (P10)  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Nguyễn Nguyễn Gia Bảo, MSSV 25125006, Nhóm 03. Video này em demo tính năng phân tích tệp đề bài tự động thành Checklist và quản lý chuỗi phụ thuộc công việc theo Pattern 10 và 14."*
+
+#### Bước 2 — Happy Flow: Upload đề bài `.md` → Tách 4 bước Checklist → Xếp lịch (70s)
+- **Thao tác:** Bấm nút `📎` trong khung Chat → chọn [demo_lab03_bst.md](./demo_lab03_bst.md) → chỉ 4 bước tự tách kèm thời lượng & thứ tự → sửa bước 2 từ `90` thành `75` phút → bấm **✨ Xếp lịch các bước đã chọn** → mở Lịch, click vào 1 khối của Lab 03 để show tài liệu đính kèm & danh sách bước.
+- **🎙️ Lời thoại:** *"Sinh viên thường đọc lướt đề bài dài rồi ước lượng sai thời gian. Với SmartSchedule, em chỉ cần đính kèm file đề bài Lab 03 dạng Markdown hoặc PDF có chữ. Hệ thống tự động phân rã thành 4 bước nhỏ kèm ước lượng thời lượng và thứ tự trước sau. Em có thể chỉnh nhanh thời lượng bước 2 rồi bấm Xếp lịch các bước đã chọn. Trên lịch tuần, 4 bước được xếp đúng trình tự, và khi bấm vào khối học em xem lại được ngay file đính kèm cùng các bước cần làm."*
+
+#### Bước 3 — Alternative Flow: Nối thứ tự phụ thuộc P10 bằng ngôn ngữ tự nhiên (35s)
+- **Thao tác:** Nhắn vào Chat:
+  > `Làm bài tập Vật Lý sau khi xong làm đề cương ôn thi Toán`
+- **🎙️ Lời thoại:** *"Ngoài đề bài đính kèm, người dùng có thể tự nối thứ tự phụ thuộc giữa các việc sẵn có qua câu chat tự nhiên. Hệ thống tự động gắn ràng buộc xong Toán mới làm Lý và kéo hạn việc trước sớm hơn để đảm bảo đủ thời gian cho việc sau."*
+
+#### Bước 4 — Exceptional Flows: Chặn vòng lặp phụ thuộc (Cycle Guard) & File rỗng (50s)
+- **Thao tác 1 (Cycle Guard):** Nhắn ngược lại: `Làm đề cương ôn thi Toán sau khi xong làm bài tập Vật Lý`
+- **Thao tác 2 (File lỗi):** Bấm `📎` chọn [demo_empty.txt](./demo_empty.txt) (hoặc 1 file ảnh `.png`).
+- **🎙️ Lời thoại:** *"Về luồng ngoại lệ: Thứ nhất, nếu em cố tình tạo phụ thuộc ngược chiều làm Toán sau khi xong Lý, bộ kiểm tra đồ thị phụ thuộc lập tức phát hiện vòng lặp và chặn lại để thuật toán không bị treo. Thứ hai, khi em tải lên tệp rỗng hoặc file ảnh không có lớp chữ, hệ thống báo lỗi rõ ràng thay vì bị crash. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 4 (F4) — Lê Tiến Bình (`25125007`)
+**Chức năng:** Bàn xếp lịch thủ công (Manual Workbench 2/3–1/3), Kéo thả, Tách/Gộp, Ghim & Undo 10 bước  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Lê Tiến Bình, MSSV 25125007, Nhóm 03. Video này em demo Bàn xếp lịch thủ công Manual Workbench — giúp người dùng toàn quyền tinh chỉnh lịch kéo thả và hoàn tác an toàn."*
+
+#### Bước 2 — Happy Flow: Kéo thả snap 15 phút trên lưới 2/3 (40s)
+- **Thao tác:** Bấm **🛠️ Sửa thủ công** → kéo 1 khối học sang khung trống ngày hôm sau → chỉ vùng hợp lệ báo **xanh** và tự bắt bước nhảy 15 phút → bấm Lưu.
+- **🎙️ Lời thoại:** *"Để giải quyết tâm lý khó chịu khi bị AI ép lịch cứng nhắc, em mở Bàn sửa thủ công gồm 2/3 lưới tuần bên trái và 1/3 khay việc bên phải. Khi em kéo thả một phiên học sang khung giờ trống, hệ thống tự động căn chính xác theo bước 15 phút và hiện viền xanh báo hợp lệ."*
+
+#### Bước 3 — Alternative Flows: Tách/Gộp, Đổi tên/thời lượng, Ghim khóa & 10-Step Undo (60s)
+- **Thao tác:** Mở lại **🛠️ Sửa thủ công** → chuột phải 1 khối chọn **Tách phiên**, đổi tên/thời lượng, chọn 2 khối cùng môn **Gộp lại**, chuột phải chọn **Ghim khóa** 1 khối quan trọng → Lưu → ra lịch chính bấm **↩ Hoàn tác** 2 lần liên tiếp.
+- **🎙️ Lời thoại:** *"Khi chuột phải vào khối học, em có thể tách đôi phiên dài, gộp các phiên cùng môn, đổi tên hoặc ghim khóa cố định để các lần xếp lịch sau không làm dịch chuyển khối này. Đặc biệt nếu lỡ tay chỉnh nhầm, nút Hoàn tác hỗ trợ quay lại tới 10 bước liên tiếp."*
+
+#### Bước 4 — Exceptional Flows: Chặn thả vào Giờ ngủ/Lớp cố định & Conflict Preview Modal (55s)
+- **Thao tác 1:** Kéo 1 khối học thả thẳng vào **Giờ ngủ** hoặc **Lớp học cố định** → chỉ viền **nháy đỏ** & thông báo từ chối.
+- **Thao tác 2:** Kéo khối A thả đè lên khối học B (chưa ghim) → chỉ **Modal xem trước xung đột** hỏi xác nhận dời khối B.
+- **🎙️ Lời thoại:** *"Với các tình huống ngoại lệ: khi em cố kéo bài tập đè vào giờ ngủ hoặc lớp học cố định, hệ thống nháy đỏ chặn ngay lập tức. Còn nếu em thả đè lên một bài tự học chưa ghim, hệ thống sẽ hiện hộp thoại xem trước xung đột để xác nhận dời bài cũ sang ô trống thay vì ghi đè làm mất việc. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 5 (F5) — Nguyễn Trọng Tiến (`25125037`)
+**Chức năng:** Xử lý sự cố đột xuất & Sửa lịch cục bộ ổn định (Disruption & Local Repair)  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Nguyễn Trọng Tiến, MSSV 25125037, Nhóm 03. Video này em demo tính năng Xử lý sự cố đột xuất và Sửa lịch cục bộ Local Repair theo Pattern 8."*
+
+#### Bước 2 — Happy Flow: Báo bận đột xuất qua Modal & Giữ ổn định các ngày khác (60s)
+- **Thao tác:** Chỉ rõ 2 khối không liên quan ở Thứ 6/Thứ 7 → vào **⚙️ Cài đặt → ⚡ Báo bận đột xuất** → nhập `"Đi khám bệnh đột xuất"`, chọn ngày & giờ **trùng đúng 1–2 khối học chiều Thứ 4 hoặc Thứ 5** → bấm Áp dụng → chỉ toast điểm ổn định `stability_score` và so sánh các ngày khác đứng yên.
+- **🎙️ Lời thoại:** *"Vấn đề của nhiều phần mềm xếp lịch là khi sinh viên bận đột xuất 2 tiếng, cả tuần bị đảo lộn hoàn toàn. Ở đây thầy lưu ý các phiên học ở Thứ 6 và Thứ 7 đang nằm yên. Em mở Báo bận đột xuất, thêm lịch đi khám bệnh đè đúng vào khung giờ học. Như thầy thấy, hệ thống khóa sự cố mới, chỉ dời cục bộ đúng phiên bị đụng sang khe trống gần nhất, còn toàn bộ các khối không liên quan giữ nguyên vị trí với điểm ổn định rất cao."*
+
+#### Bước 3 — Alternative Flow: Báo bận đột xuất bằng Chat & Hoàn tác (40s)
+- **Thao tác:** Nhắn vào Copilot bên phải:
+  > `Chiều thứ 5 từ 14h đến 16h mình bị kẹt họp CLB đột xuất`
+  - Sau khi cập nhật, bấm **↩ Hoàn tác** để khôi phục.
+- **🎙️ Lời thoại:** *"Ngoài modal cài đặt, người dùng có thể nhắn trực tiếp bằng câu tự nhiên vào khung Copilot để báo bận đột xuất, và nếu lịch họp bị hủy thì hoàn tác lại chỉ trong 1 chạm."*
+
+#### Bước 4 — Exceptional Flow: Đột xuất sát hạn làm tràn quỹ trống (40s)
+- **Thao tác:** Tạo 1 sự cố dài chắn kín buổi tối ngay trước deadline của 1 bài gấp → chỉ hệ thống không cắt giờ ngủ, báo rõ việc không đủ chỗ dời trước hạn.
+- **🎙️ Lời thoại:** *"Trong trường hợp ngoại lệ khi sự cố đột xuất chiếm hết quỹ thời gian trước deadline của một bài tập gấp, hệ thống tuyệt đối không xâm phạm giờ ngủ hay lớp cố định, mà cảnh báo minh bạch để người dùng chọn hướng xử lý. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 6 (F6) — Hoàng Minh Anh (`25125001`)
+**Chức năng:** Phát hiện quá tải & Gỡ kẹt lịch trình tương tác (Overload Report & Triage O1–O4)  
+
+#### Bước 1 — Mở đầu (10s)
+- **Thao tác:** *(Trước khi quay thêm nhanh 1 thói quen `Tập gym 3 buổi/tuần` để lát demo được `SKIP_HABIT`)*
+- **🎙️ Lời thoại:** *"Chào thầy, em là Hoàng Minh Anh, MSSV 25125001, Nhóm 03. Video này em demo tính năng Phát hiện quá tải và Gỡ kẹt lịch trình tương tác theo Pattern 11."*
+
+#### Bước 2 — Happy Flow: Kích hoạt quá tải tuần thi & Mở Modal Gợi ý gỡ kẹt O1–O4 (60s)
+- **Thao tác:** Nhắn thêm dồn bài nặng sát hạn:
+  > `Thêm đồ án Hệ điều hành 6 tiếng, đồ án Mạng máy tính 6 tiếng, và ôn thi Xác suất 5 tiếng đều trước 22h thứ 5`
+  - Chỉ vào **khay việc chưa xếp được (Unplaced strip)** & báo cáo thiếu giờ → bấm mở Modal **Gợi ý gỡ kẹt lịch trình**.
+- **🎙️ Lời thoại:** *"Vào tuần thi cuối kỳ khi tổng khối lượng vượt quá quỹ giờ trống, nhiều hệ thống sẽ bị lỗi hoặc cắt bớt giờ ngủ. Ở SmartSchedule, hệ thống vẫn bảo vệ cứng 7 tiếng ngủ và toàn bộ lớp học, ưu tiên giữ các môn thi quan trọng nhất, đưa phần dư vào khay việc chưa xếp kèm báo cáo thiếu thời gian. Khi mở Gợi ý gỡ kẹt, hệ thống cung cấp 4 phương án xem trước: giãn hạn việc ưu tiên thấp, rút gọn thời lượng, chia nhỏ phiên hoặc tạm nghỉ thói quen cá nhân."*
+
+#### Bước 3 — Alternative Flow: Áp dụng `SKIP_HABIT` / `POSTPONE_LOWEST` & Hoàn tác (45s)
+- **Thao tác:** Chọn áp dụng **Tạm bỏ thói quen (`SKIP_HABIT`)** hoặc **Giãn hạn việc ưu tiên thấp (`POSTPONE_LOWEST`)** → chỉ bài bị kẹt vừa được giải cứu lên lịch → bấm **↩ Hoàn tác**.
+- **🎙️ Lời thoại:** *"Em chọn phương án tạm nghỉ thói quen tuần này — lịch lập tức tính lại và giải cứu thành công bài tập đang bị kẹt vào khung giờ trống vừa mở ra. Nếu muốn đổi phương án khác, em bấm Hoàn tác để quay lại ngay."*
+
+#### Bước 4 — Exceptional Flow: Yêu cầu AI cắt giờ ngủ để nhét bài (35s)
+- **Thao tác:** Nhắn vào Chat:
+  > `Tuần này nhiều bài quá, xếp bài ôn thi Toán vào lúc 2h đến 4h sáng thứ 3 giúp mình`
+- **🎙️ Lời thoại:** *"Ở luồng ngoại lệ, kể cả khi sinh viên chủ động yêu cầu AI xếp bài vào lúc 2h đến 4h sáng để kịp deadline, hệ thống vẫn kiên quyết từ chối vì vi phạm khung giờ ngủ bảo vệ, đồng thời gợi ý các khung giờ trống hợp lệ khác. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 7 (F7) — Hoàng Minh Anh (`25125001`)
+**Chức năng:** Theo dõi thực thi hằng ngày: Thanh tiến độ, Live Focus Timer (M7) & Khay cứu việc quá khứ  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Hoàng Minh Anh, MSSV 25125001. Video thứ 2 này em demo nhóm tính năng theo dõi thực thi hằng ngày gồm Thanh tiến độ, Đồng hồ tập trung Live Focus Timer và Khay cứu việc quá khứ."*
+
+#### Bước 2 — Happy Flow: Live Focus Timer & Thanh tiến độ hằng ngày (55s)
+- **Thao tác:** Chỉ thanh tiến độ trên cùng (`0%`) → click 1 phiên học hôm nay → bấm **▶ Bắt đầu tập trung** → chỉ thanh Live Focus nổi chạy giờ → bấm **⏸ Tạm dừng** → bấm **✔ Hoàn thành** → chỉ thanh tiến độ tăng `%` → click vào thanh tiến độ mở **📋 Danh sách việc (Đã xong / Chưa xong)**.
+- **🎙️ Lời thoại:** *"Khi bắt đầu học, em nhấp vào phiên học và bật Live Focus Timer. Đồng hồ nổi giúp theo dõi thời gian tập trung thực tế, hỗ trợ tạm dừng và bấm hoàn thành. Ngay khi hoàn thành, thời gian thực tế được ghi vào nhật ký M7 để học thói quen, đồng thời thanh tiến độ phía trên cập nhật phần trăm ngay lập tức."*
+
+#### Bước 3 — Alternative Flow 1: Báo hoàn thành kèm thời gian thực tế qua Chat (30s)
+- **Thao tác:** Nhắn vào Chat:
+  > `Mình làm xong đề Tiếng Anh rồi, thực tế mất 105 phút`
+- **🎙️ Lời thoại:** *"Nếu không dùng đồng hồ bấm giờ, sinh viên cũng có thể nhắn trực tiếp vào khung chat để báo đã xong kèm số phút thực tế."*
+
+#### Bước 4 — Alternative & Exceptional Flow: Khay cứu việc quá khứ (`^`) & Cứu deadline sát hạn (55s)
+- **Thao tác:** Mở khay **Công việc quá khứ chưa xác nhận (`^`)** ở góc dưới phải → chọn 1 việc bấm **Đã xong** → chọn việc thứ 2 bấm **Dời sang lịch tương lai** *(và chỉ Modal 3 phương án cứu nếu việc đã sát/quá deadline)*.
+- **🎙️ Lời thoại:** *"Theo Pattern 16, các phiên bị lỡ trong quá khứ nếu để ngổn ngang trên lịch sẽ gây cảm giác tội lỗi. SmartSchedule tự động thu gọn chúng vào khay góc dưới phải: chỉ cần 1 chạm để xác nhận Đã xong hoặc Dời sang khung trống tương lai. Trong trường hợp ngoại lệ khi việc quá khứ đã sát hạn và không còn đủ chỗ trống, hệ thống sẽ hiện 3 phương án cứu deadline thay vì âm thầm xóa mất bài. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 8 (F8) — Lê Minh Nhật (`25125032`)
+**Chức năng:** Cá nhân hóa Nhịp sinh học: Trắc nghiệm 6 câu, Sóng năng lượng 24h, Giờ ngủ & Thói quen  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Lê Minh Nhật, MSSV 25125032, Nhóm 03. Video này em demo tính năng Cá nhân hóa Nhịp sinh học qua bài trắc nghiệm 6 câu, biểu đồ sóng năng lượng 24 giờ và bảo vệ giờ ngủ."*
+
+#### Bước 2 — Happy Flow: Làm trắc nghiệm 6 câu → Đổi sóng năng lượng & ảnh hưởng lên Lịch (65s)
+- **Thao tác:** Mở tab **🌿 Nhịp Sinh Học** → bấm bắt đầu **Trắc nghiệm 6 câu** → chọn cấu hình **Buổi tối yên tĩnh** & **Thường ước lượng thiếu thời gian** → hoàn tất câu 6 → chỉ **Bảng tổng kết đời thường** (% tỉnh táo + ví dụ thời gian đệm) và **Biểu đồ sóng 24h** đổi đỉnh sang buổi tối → sang tab Lịch chỉ các bài nặng ưu tiên vào buổi tối.
+- **🎙️ Lời thoại:** *"Thay vì bắt sinh viên chỉnh các tham số toán học khó hiểu, hệ thống dùng bài trắc nghiệm 6 câu đời thường. Khi em chọn gu học tập trung buổi tối và hay ước lượng thiếu thời gian, bảng tổng kết hiển thị ngay bằng ngôn ngữ dễ hiểu kèm biểu đồ sóng năng lượng 24 giờ có đỉnh vào buổi tối. Nhờ đó, bộ xếp lịch tự động ưu tiên đặt các môn nặng vào buổi tối và cộng thêm thời gian đệm phù hợp."*
+
+#### Bước 3 — Alternative Flow: Cập nhật giờ ngủ & thêm thói quen qua Chat (40s)
+- **Thao tác:** Nhắn lần lượt 2 câu *(đã test pass 100%)*:
+  - Câu 1: `Đổi giờ ngủ của mình thành 23h đến 6h30 sáng`
+  - Câu 2: `Thêm thói quen chạy bộ 3 buổi/tuần, mỗi buổi 45 phút vào buổi chiều`
+  - Mở lại tab **🌿 Nhịp Sinh Học** chứng minh dữ liệu đã đồng bộ.
+- **🎙️ Lời thoại:** *"Ngoài chỉnh tay trên giao diện, em cũng có thể nhắn trực tiếp qua Chat để đổi giờ ngủ hoặc thêm thói quen mới — mọi thay đổi đều tự đồng bộ sang tab Nhịp sinh học."*
+
+#### Bước 4 — Exceptional Flow: Chặn vi phạm giấc ngủ tối thiểu 6 tiếng (30s)
+- **Thao tác:** Nhắn vào Chat: `Đổi giờ ngủ thành 2h sáng đến 6h sáng giúp mình`
+- **🎙️ Lời thoại:** *"Ở luồng ngoại lệ, khi em thử rút giờ ngủ xuống còn 4 tiếng từ 2h đến 6h sáng, hệ thống lập tức từ chối và nhắc rõ giới hạn bảo vệ tối thiểu 6 tiếng ngủ mỗi đêm. Em cảm ơn thầy!"*
+
+> [!WARNING]
+> **Ghi chú lỗi cần sửa ở Video 8 (phát hiện khi test thực tế):**
+> - Nếu gộp cả đổi giờ ngủ + thêm thói quen trong **cùng 1 câu**, LLM hiện có thể gán nhầm mốc `23:00` của giờ ngủ làm giờ chạy bộ. **Khi quay nhớ nhắn tách 2 câu như trên** (đã test pass 100%), và team member phụ trách NLP (`chat_brain.py` / `brain_executor.py`) cần sửa tách `sleep_schedule` khỏi `personal_habits` trong câu ghép.
+
+---
+
+### 🎥 VIDEO 9 (F9) — Lê Minh Nhật (`25125032`)
+**Chức năng:** Cảm nhận cuối tuần (Weekly Review) & Tự học thói quen xuyên tuần (Cross-Week Adaptation)  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Lê Minh Nhật, MSSV 25125032. Video thứ 2 này em demo tính năng Nhìn lại tuần vừa qua và Tự học thói quen xuyên tuần theo Pattern 12 và 13."*
+
+#### Bước 2 — Happy Flow: Weekly Sunday Review (`🔔 Cảm nhận tuần`) (55s)
+- **Thao tác:** Bấm nút **🔔 Cảm nhận tuần** trên thanh tiêu đề → trả lời 4 câu cảm nhận tuần qua (chọn *"Hơi quá tải"*, *"Thường làm lâu hơn dự kiến"*) → chỉ kết luận kết hợp cảm nhận + dữ liệu thực tế → bấm **Áp dụng**.
+- **🎙️ Lời thoại:** *"Mỗi cuối tuần, nút Cảm nhận tuần cho phép sinh viên phản hồi nhanh 4 câu về mức độ vừa sức. Hệ thống kết hợp cảm nhận chủ quan này với dữ liệu thực tế tuần qua như tỷ lệ bỏ lỡ phiên và thời gian làm thực tế, từ đó đề xuất cập nhật hồ sơ nhịp sinh học chỉ với một nút Áp dụng."*
+
+#### Bước 3 — Alternative Flow: Tự học hệ số đệm theo môn khi sang tuần sau (45s)
+- **Thao tác:** Nhắn hoàn thành 1 bài có vượt thời gian (`Mình làm xong đề Tiếng Anh rồi, thực tế mất 105 phút`), sau đó nhắn:
+  > `Lập lịch cho tuần sau giúp mình`
+- **🎙️ Lời thoại:** *"Khi em yêu cầu lập lịch cho tuần sau và hệ thống đã có nhật ký hoàn thành thực tế M7, thuật toán Empirical Bayes tự động điều chỉnh hệ số dự phòng riêng cho từng nhóm môn học — ví dụ nhóm STUDY được đề xuất tinh chỉnh hệ số đệm việc nhẹ và việc nặng sát thực tế hơn."*
+
+#### Bước 4 — Exceptional Flow: Cold-Start khi chưa có dữ liệu hoàn thành (35s)
+- **Thao tác:** Bấm **⚙️ Cài đặt → 🔄 Đặt lại tuần hiện tại** (trạng thái chưa có log hoàn thành) → nhắn `Lập lịch cho tuần sau giúp mình`.
+- **🎙️ Lời thoại:** *"Còn trong luồng ngoại lệ Cold-Start khi tuần mới tinh chưa có dữ liệu hoàn thành nào, hệ thống thông báo chưa đủ mẫu và giữ nguyên hệ số mặc định an toàn thay vì tự ý suy diễn sai lệch. Em cảm ơn thầy!"*
+
+---
+
+### 🎥 VIDEO 10 (F10) — Trần Nguyên Khánh (`25125019`)
+**Chức năng:** Xem lịch đa góc nhìn (1/3/5/7 ngày, 7/14 ngày, xuyên nửa đêm), Nhập/Xuất `.ics` & Cấu hình AI/Theme  
+
+#### Bước 1 — Mở đầu (10s)
+- **🎙️ Lời thoại:** *"Chào thầy, em là Trần Nguyên Khánh, MSSV 25125019, Nhóm 03. Video cuối này em demo các chế độ xem lịch đa góc nhìn, nhập xuất thời khóa biểu chuẩn ICS và cài đặt AI/giao diện."*
+
+#### Bước 2 — Happy Flow 1: Đa góc nhìn, 7/14 ngày, Ẩn giờ ngủ xuyên nửa đêm & 3 Chủ đề (55s)
+- **Thao tác:** Đổi góc nhìn **7 ngày → 3 ngày → 1 ngày → 7 ngày**, chuyển tab **📋 Danh Sách Việc**; vào **⚙️ Cài đặt** bật **14 ngày** và bật/tắt **Ẩn khung giờ ngủ** (giờ ngủ `23:30–06:30` xuyên nửa đêm hiển thị mượt); đổi 3 theme **Botanical → Light → Dark**.
+- **🎙️ Lời thoại:** *"SmartSchedule hỗ trợ xem linh hoạt theo 1, 3, 5 hoặc 7 ngày, mở rộng cửa sổ lập lịch lên 14 ngày, cùng chế độ Danh sách việc gọn gàng. Tính năng ẩn khung giờ ngủ xử lý chính xác cả khoảng ngủ vắt qua nửa đêm 00:00 theo Pattern 9, và người dùng có thể đổi nhanh 3 chủ đề Botanical, Sáng và Rừng đêm."*
+
+#### Bước 3 — Happy Flow 2: Nhập/Xuất `.ics`, `.csv`, `.json` & Lưu bền vững SQLite (50s)
+- **Thao tác:** Vào **⚙️ Cài đặt → 📅 Nhập .ics** chọn [demo_tkb_full.ics](./demo_tkb_full.ics) → bấm **Lưu lịch** → ấn `F5` tải lại trang (lịch còn nguyên) → bấm **Xuất `.ics`** và **Xuất `.csv`** → mở nhanh file `.ics` vừa tải cho thấy chuẩn RFC 5545.
+- **🎙️ Lời thoại:** *"Người dùng có thể nhập toàn bộ thời khóa biểu, bữa ăn và deadline từ file chuẩn ICS chỉ trong một chạm. Dữ liệu được lưu bền vững vào SQLite nên tải lại trang vẫn giữ nguyên, đồng thời hỗ trợ xuất ngược ra file ICS chuẩn RFC 5545 để đồng bộ thẳng lên Google Calendar hoặc Apple Calendar."*
+
+#### Bước 4 — Exceptional Flows: File `.ics` hỏng, Chế độ Offline Fallback & Xác nhận Xóa tất cả (55s)
+- **Thao tác 1 (Bad ICS):** Nhập file [demo_bad.ics](./demo_bad.ics) → chỉ thông báo cảnh báo an toàn, không mất lịch hiện tại.
+- **Thao tác 2 (Offline Mode):** Vào **⚙️ → 🤖 AI Chatbot**, xóa key (hoặc nhập key sai) để sang chế độ Offline → nhắn `"Ôn bài Hóa 1 tiếng trước 22h thứ 6"` → vẫn xếp lịch thành công.
+- **Thao tác 3 (Delete Guard):** Bấm **Xóa tất cả lịch…** → chỉ modal xác nhận bảo vệ có tùy chọn giữ lại lịch cố định → bấm **Hủy**.
+- **🎙️ Lời thoại:** *"Về các luồng ngoại lệ: Thứ nhất, khi nhập file ICS lỗi định dạng, hệ thống cảnh báo an toàn và không làm mất lịch đang có. Thứ hai, khi không có API Key hoặc key bị lỗi, ứng dụng tự chuyển sang chế độ Offline vẫn xếp lịch bình thường. Cuối cùng, thao tác Xóa tất cả lịch luôn có hộp thoại xác nhận để chống bấm nhầm. Em cảm ơn thầy!"*
+
+---
+
+## 4. Checklist Nộp Bài Trước 23:59 Thứ Bảy Tuần Sau
+
+- [ ] **10 video tách riêng** trên YouTube ở chế độ **Unlisted** hoặc **Public** *(kiểm tra mở thử bằng tab ẩn danh)*.
+- [ ] **Đủ 7/7 thành viên** nói bằng **giọng thật**.
+- [ ] **File nén `Group03.zip`** (nếu > **20MB** phải chia nhỏ nộp trực tiếp, không nộp link Drive):
+  1. *(Tùy chọn)* Minh chứng phân công công việc.
+  2. **Git Commit Log:** Section 0 tổng hợp (MSSV, Họ tên, **đủ tất cả Git username** — nhớ ghi cả `TrendBattles` và `Nguyen Nguyen Gia Bao` cho Gia Bảo, số commit, `%` đóng góp tổng = `100%`, giải thích *reasoning* nếu `%` lệch nhiều so với commit, tóm tắt công việc, **link YouTube các video của từng người**) + Section 1–7 full commit log.
+  3. **AI Usage:** Section 0 tổng hợp + Section 1–7 full log AI.
+  4. **Source Code sạch:** Link Git + code sạch *(nhớ xóa `.venv/`, `__pycache__/`, `.pytest_cache/`, `environments/.env`, `data/runtime/*.db` trước khi nén)*.
+
