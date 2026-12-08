@@ -775,11 +775,26 @@ def load_test_suite(
     raise ValueError(f"Unsupported test suite source '{source}'.")
 
 
-def _parse_ics_dt(raw: str) -> Optional[datetime]:
-    cleaned = raw.strip().upper().rstrip("Z")
+_ICS_V3_UNESCAPE_RE = re.compile(r"\\([nN,;\\])")
+
+
+def _unescape_v3_ics_text(text: str) -> str:
+    return _ICS_V3_UNESCAPE_RE.sub(
+        lambda m: " " if m.group(1) in ("n", "N") else m.group(1),
+        text,
+    ).strip()
+
+
+def _parse_ics_dt(raw: str, tz_offset_hours: int = 7) -> Optional[datetime]:
+    s = (raw or "").strip().upper()
+    is_utc = s.endswith("Z")
+    cleaned = s[:-1] if is_utc else s
     for fmt in ("%Y%m%dT%H%M%S", "%Y%m%dT%H%M", "%Y%m%d"):
         try:
-            return datetime.strptime(cleaned, fmt)
+            dt = datetime.strptime(cleaned, fmt)
+            if is_utc and fmt != "%Y%m%d":
+                dt = dt + timedelta(hours=tz_offset_hours)
+            return dt
         except ValueError:
             continue
     return None
@@ -808,7 +823,7 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
             key_base = k.split(";", 1)[0].strip().upper()
             fields[key_base] = v.strip()
 
-        summary = fields.get("SUMMARY", f"Sự kiện #{idx}").replace("\\,", ",").replace("\\n", " ")
+        summary = _unescape_v3_ics_text(fields.get("SUMMARY", f"Sự kiện #{idx}"))
         dtstart = _parse_ics_dt(fields.get("DTSTART", ""))
         dtend = _parse_ics_dt(fields.get("DTEND", "")) if fields.get("DTEND") else None
         if dtstart is None:
@@ -820,14 +835,17 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
         )
 
         if is_deadline_like and not rrule:
+            raw_due_field = fields.get("DTEND", "") if dtend is not None else fields.get("DTSTART", "")
             due_dt = dtend or dtstart
+            if "T" not in str(raw_due_field).upper():
+                due_dt = due_dt.replace(hour=23, minute=59)
             tasks.append(
                 {
                     "task_id": f"ICS_T{idx:02d}",
                     "title": summary,
                     "duration_min": 90,
                     "deadline_day": weekday_names[due_dt.weekday()],
-                    "deadline_time": due_dt.strftime("%H:%M") if (due_dt.hour or due_dt.minute) else "23:59",
+                    "deadline_time": due_dt.strftime("%H:%M"),
                     "due": due_dt.strftime("%Y-%m-%dT%H:%M:00+07:00"),
                     "priority": 4 if any(w in summary.lower() for w in ("exam", "thi", "final", "midterm")) else 3,
                     "category": "EXAM" if any(w in summary.lower() for w in ("exam", "thi")) else "ASSIGNMENT",

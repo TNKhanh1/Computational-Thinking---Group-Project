@@ -5,7 +5,7 @@ SmartSchedule Baseline (V0) — Command-Line Execution & Verification Runner.
 Supports:
   - Running Minh's Week or Lan's Week presets (`--preset minh|lan`)
   - Running any of the 10 test scenarios T01–T10 (`--scenario T01..T10`)
-  - Selecting solver (`--solver EDF|LST|WSPT|BACKTRACK|SCORED_GREEDY`)
+  - Selecting solver (`--solver EDF|LST|WSPT|BACKTRACK|SCORED_GREEDY|HYBRID_ALNS`)
   - Running 3x Determinism Verification (`--check-determinism`)
   - Exporting output to JSON, CSV, or RFC 5545 iCalendar `.ics`
 """
@@ -108,7 +108,7 @@ def main():
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload when running --serve")
     parser.add_argument("--preset", choices=["minh", "lan", "empty"], default="minh", help="Preset dataset to load (minh, lan, or empty)")
     parser.add_argument("--scenario", type=str, default=None, help="Run a specific scenario ID (T01..T10)")
-    parser.add_argument("--solver", choices=["EDF", "LST", "WSPT", "BACKTRACK", "SCORED_GREEDY"], default="EDF", help="Solver engine")
+    parser.add_argument("--solver", choices=["EDF", "LST", "WSPT", "BACKTRACK", "SCORED_GREEDY", "HYBRID_ALNS"], default="EDF", help="Solver engine")
     parser.add_argument("--check-determinism", action="store_true", help="Run 3x determinism verification")
     parser.add_argument("--export-json", type=str, default=None, help="File path to export JSON schedule")
     parser.add_argument("--export-csv", type=str, default=None, help="File path to export CSV schedule")

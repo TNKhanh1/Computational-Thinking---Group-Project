@@ -89,24 +89,17 @@ export function renderCalendarView(container, callbacks) {
         visibleOccupiedRanges.push({ startMin: fe.startMin, endMin: fe.endMin });
       }
       if (!inPlan(d)) continue;
-      for (const blk of blocks) {
-        if (slotToDayIndex(blk.start_slot) === d) {
-          const bStartMin = slotToMinuteInDay(blk.start_slot);
-          const bDurMin = Number(blk.duration_min || (blk.end_slot - blk.start_slot) * 15);
-          const bEndMin = Math.min(1440, bStartMin + Math.max(15, bDurMin));
-          if (bEndMin > bStartMin) {
-            visibleOccupiedRanges.push({ startMin: bStartMin, endMin: bEndMin });
-          }
-        }
-      }
-      for (const pb of pastBlocks) {
-        if (slotToDayIndex(pb.start_slot) === d) {
-          const pStartMin = slotToMinuteInDay(pb.start_slot);
-          const pDurMin = Number(pb.duration_min || (pb.end_slot - pb.start_slot) * 15);
-          const pEndMin = Math.min(1440, pStartMin + Math.max(15, pDurMin));
-          if (pEndMin > pStartMin) {
-            visibleOccupiedRanges.push({ startMin: pStartMin, endMin: pEndMin });
-          }
+      const dayStartSlot = d * 96;
+      const dayEndSlot = (d + 1) * 96;
+      for (const blk of [...blocks, ...pastBlocks]) {
+        if (blk?.start_slot == null || blk?.end_slot == null) continue;
+        const ovStart = Math.max(dayStartSlot, Number(blk.start_slot));
+        const ovEnd = Math.min(dayEndSlot, Number(blk.end_slot));
+        if (ovEnd > ovStart) {
+          visibleOccupiedRanges.push({
+            startMin: (ovStart - dayStartSlot) * 15,
+            endMin: (ovEnd - dayStartSlot) * 15,
+          });
         }
       }
     }

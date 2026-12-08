@@ -806,12 +806,14 @@ export function renderDisruptionModal(modalEl, callbacks) {
 export function renderOverloadModal(modalEl, callbacks) {
   const isDev = Boolean(state.developerMode);
   const sched = state.currentSchedule;
-  const options = sched?.overload_options || [
-    { option_id: "O1", code: "DEFER_LOW_PRIORITY", title: "Tạm hoãn việc ít quan trọng hơn", description: "Giữ lại các việc quan trọng để kịp hạn chót." },
-    { option_id: "O2", code: "REDUCE_SCOPE", title: "Rút gọn thời lượng dự kiến", description: "Giảm thời lượng việc linh hoạt cho vừa quỹ thời gian." },
-    { option_id: "O3", code: "SPLIT_CHUNKS", title: "Bật chia nhỏ thành nhiều buổi", description: "Cho phép cắt nhỏ các việc dài để lấp vừa khe trống." },
-    { option_id: "O4", code: "RELAX_BUFFER", title: "Giảm bớt thời gian dự phòng", description: "Giải phóng thêm thời gian trống trong tuần quá tải." },
-  ];
+  const options =
+    (sched?.overload?.options?.length ? sched.overload.options : null) ||
+    (sched?.overload_reports?.[0]?.options?.length ? sched.overload_reports[0].options : null) || [
+      { id: "O1", code: "POSTPONE_LOWEST", title: "Tạm hoãn việc ít quan trọng hơn", description: "Giữ lại các việc quan trọng để kịp hạn chót." },
+      { id: "O2", code: "SHORTEN_TASK", title: "Rút gọn thời lượng dự kiến", description: "Giảm thời lượng việc linh hoạt cho vừa quỹ thời gian." },
+      { id: "O3", code: "ALLOW_SPLIT", title: "Bật chia nhỏ thành nhiều buổi", description: "Cho phép cắt nhỏ các việc dài để lấp vừa khe trống." },
+      { id: "O4", code: "SKIP_HABIT", title: "Tạm bỏ qua thói quen linh hoạt tuần này", description: "Giải phóng thêm thời gian trống trong tuần quá tải." },
+    ];
 
   const body = modalEl.querySelector("#overloadModalBody");
   body.innerHTML = `
@@ -826,10 +828,10 @@ export function renderOverloadModal(modalEl, callbacks) {
           (opt, idx) => `
           <div class="card interactive-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div style="flex:1;min-width:220px;">
-              <strong>${esc(opt.title || opt.label || opt.option_id || `O${idx + 1}`)}</strong>
-              <div style="font-size:12px;color:var(--p-muted);margin-top:2px;">${esc(opt.description || opt.summary || opt.rationale || "")}</div>
+              <strong>${esc(opt.label || opt.title || opt.id || opt.option_id || `O${idx + 1}`)}</strong>
+              <div style="font-size:12px;color:var(--p-muted);margin-top:2px;">${esc(opt.description || opt.summary || opt.rationale || (opt.label && opt.title && !String(opt.label).includes(opt.title) ? `Công việc: ${opt.title}` : ""))}</div>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" data-preview-opt="${esc(opt.option_id || `O${idx + 1}`)}" data-preview-code="${esc(opt.code || opt.option_code || "")}" data-preview-task="${esc(opt.target_task_id || "")}">
+            <button type="button" class="btn btn-primary btn-sm" data-preview-opt="${esc(opt.id || opt.option_id || `O${idx + 1}`)}" data-preview-code="${esc(opt.code || opt.option_code || "")}" data-preview-task="${esc(opt.task || opt.target_task_id || "")}">
               👁️ Xem thử
             </button>
           </div>`

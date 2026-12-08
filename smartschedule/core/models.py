@@ -90,14 +90,20 @@ class FixedEvent(BaseModel):
     @classmethod
     def normalize_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            if "id" in data and "event_id" not in data:
-                data["event_id"] = data["id"]
-            if "days" in data and "day_of_week" not in data:
-                data["day_of_week"] = data["days"]
-            if "start" in data and "start_time" not in data:
-                data["start_time"] = data["start"]
-            if "end" in data and "end_time" not in data:
-                data["end_time"] = data["end"]
+            out = dict(data)
+            if out.get("id") and not out.get("event_id"):
+                out["event_id"] = out["id"]
+            if out.get("days") and not out.get("day_of_week"):
+                out["day_of_week"] = out["days"]
+            elif out.get("day") and not out.get("day_of_week"):
+                out["day_of_week"] = out["day"]
+            if out.get("event_type") and not out.get("category"):
+                out["category"] = out["event_type"]
+            if out.get("start") and not out.get("start_time"):
+                out["start_time"] = out["start"]
+            if out.get("end") and not out.get("end_time"):
+                out["end_time"] = out["end"]
+            return out
         return data
 
 
@@ -426,6 +432,8 @@ class Task(BaseModel):
             out["depends_on"] = list(out["after"] or [])
         if "type" in out and "category" not in out:
             out["category"] = str(out["type"]).upper()
+        if "deadline_iso" in out and ("due" not in out or out["due"] is None) and out["deadline_iso"]:
+            out["due"] = str(out["deadline_iso"])
 
         # Priority inference from grade_weight if priority not explicitly set
         if "priority_override" in out and out["priority_override"] is not None:

@@ -43,7 +43,7 @@ function _renderQuickFixedPane(bodyEl, modalRoot, callbacks) {
       ? new Set(editingEv.day_of_week)
       : String(editingEv.day_of_week || "").toUpperCase() === "ALL"
         ? new Set(WEEKDAYS_EN)
-        : new Set([editingEv.day_of_week])
+        : new Set(String(editingEv.day_of_week || "").split(",").map((d) => d.trim()).filter(Boolean))
     : new Set(WEEKDAYS_EN);
 
   const rowsHtml = fixedList.length

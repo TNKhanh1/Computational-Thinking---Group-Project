@@ -56,15 +56,14 @@ def _unfold_ics_lines(ics_text: str) -> List[str]:
     return unfolded
 
 
+_ICS_UNESCAPE_RE = re.compile(r"\\([nN,;\\])")
+
+
 def _unescape_ics_text(text: str) -> str:
-    return (
-        text.replace("\\n", " ")
-        .replace("\\N", " ")
-        .replace("\\,", ",")
-        .replace("\\;", ";")
-        .replace("\\\\", "\\")
-        .strip()
-    )
+    return _ICS_UNESCAPE_RE.sub(
+        lambda m: " " if m.group(1) in ("n", "N") else m.group(1),
+        text,
+    ).strip()
 
 
 def _parse_ics_datetime(

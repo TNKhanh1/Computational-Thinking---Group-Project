@@ -552,13 +552,14 @@ def api_evaluate_schedule(payload: Dict[str, Any] = Body(...)):
 
 
 @app.post("/api/repair")
-def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
+def api_repair_schedule(payload: Dict[str, Any] = Body(...), request: Request = None):
     """
     Run Disruption Rescheduling (Scenario T04).
     Supports mode: 'LOCAL_INSERTION' | 'FULL_REBUILD' | 'RIPPLE_SHIFT' | 'COMPARE_BOTH'.
     """
     try:
         profile, tasks, algorithm, pinned_blocks = _extract_profile_and_tasks(payload)
+        raw_tasks = _extract_raw_tasks(payload)
         if "schedule" in payload and isinstance(payload["schedule"], dict):
             current_schedule = ScheduleOutput.model_validate(payload["schedule"])
         else:
@@ -575,6 +576,18 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
         }
         disruption = DisruptionEvent.model_validate(disruption_raw)
         mode = str(payload.get("mode") or "LOCAL_INSERTION").upper()
+        repaired_profile = profile.model_copy(deep=True)
+        repaired_profile.fixed_events = [
+            *repaired_profile.fixed_events,
+            FixedEvent(
+                event_id=disruption.event_id,
+                title=disruption.title,
+                day_of_week=disruption.day_of_week,
+                start_time=disruption.start_time,
+                end_time=disruption.end_time,
+                category="DISRUPTION",
+            ),
+        ]
 
         if mode in ("COMPARE_BOTH", "COMPARE"):
             comp = ScheduleController.compare_repair_modes(
@@ -584,10 +597,24 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
                 disruption=disruption,
                 algorithm=algorithm,
             )
+            local_dump = comp["local_repair"].model_dump()
+            local_dump["schedule"] = _enrich_response(
+                comp["local_repair"].schedule,
+                profile=repaired_profile,
+                raw_tasks=raw_tasks,
+                pinned_blocks=pinned_blocks,
+            )
+            rebuild_dump = comp["full_rebuild"].model_dump()
+            rebuild_dump["schedule"] = _enrich_response(
+                comp["full_rebuild"].schedule,
+                profile=repaired_profile,
+                raw_tasks=raw_tasks,
+                pinned_blocks=pinned_blocks,
+            )
             return {
                 "original_schedule": _enrich_response(current_schedule, profile=profile),
-                "local_repair": comp["local_repair"].model_dump(),
-                "full_rebuild": comp["full_rebuild"].model_dump(),
+                "local_repair": local_dump,
+                "full_rebuild": rebuild_dump,
                 "comparison": comp["comparison"],
             }
 
@@ -600,7 +627,7 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
             algorithm=algorithm,
         )
         if payload.get("workspace_id"):
-            ws_id = str(payload["workspace_id"]).strip()
+            ws_id = resolve_workspace_id(request, str(payload["workspace_id"]))
             rec = load_workspace_state(workspace_id=ws_id)
             if isinstance(rec, dict) and isinstance(rec.get("state"), dict):
                 st = dict(rec["state"])
@@ -617,7 +644,16 @@ def api_repair_schedule(payload: Dict[str, Any] = Body(...)):
                 )
                 st["disruption_logs"] = d_logs[-50:]
                 save_workspace_state(st, workspace_id=ws_id)
-        return rep_out.model_dump()
+        rep_dump = rep_out.model_dump()
+        rep_dump["schedule"] = _enrich_response(
+            rep_out.schedule,
+            profile=repaired_profile,
+            raw_tasks=raw_tasks,
+            pinned_blocks=pinned_blocks,
+        )
+        return rep_dump
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -864,6 +900,8 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
             run_inner_turn=_run_core_turn,
             enrich_fn=_enrich_response,
         )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1150,6 +1188,8 @@ def api_biorhythm_weekly_review(payload: Dict[str, Any] = Body(...), request: Re
             request, str(payload.get("workspace_id") or "default")
         )
         return evaluate_weekly_biorhythm_review(enriched)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1225,6 +1265,8 @@ def api_task_complete(payload: Dict[str, Any] = Body(...), request: Request = No
             }
 
         return response
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1637,6 +1679,8 @@ def api_init_real_week(payload: Dict[str, Any] = Body(default={}), request: Requ
             "pinned_blocks": [],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1698,6 +1742,8 @@ def api_delete_task(payload: Dict[str, Any] = Body(...), request: Request = None
             "updated_pinned_blocks": [pb.model_dump() for pb in kept_pins],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1760,6 +1806,8 @@ def api_upsert_fixed_event(payload: Dict[str, Any] = Body(...), request: Request
             "updated_commitments": updated_profile.model_dump(),
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1805,6 +1853,8 @@ def api_delete_fixed_event(payload: Dict[str, Any] = Body(...), request: Request
             "updated_commitments": updated_profile.model_dump(),
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1842,20 +1892,34 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
                     if nt.due:
                         try:
                             due_dt = datetime.fromisoformat(str(nt.due).replace("Z", "+00:00"))
-                            if due_dt < next_monday:
+                            if due_dt.tzinfo is None and next_monday.tzinfo is not None:
+                                due_dt = due_dt.replace(tzinfo=next_monday.tzinfo)
+                            cmp_monday = (
+                                next_monday.replace(tzinfo=due_dt.tzinfo)
+                                if due_dt.tzinfo is not None and next_monday.tzinfo is None
+                                else next_monday
+                            )
+                            if due_dt < cmp_monday:
                                 upd_fields["due"] = (due_dt + timedelta(days=7)).isoformat()
-                        except ValueError:
+                        except (ValueError, TypeError):
                             pass
                     if nt.start_after and "T" in str(nt.start_after):
                         try:
                             sa_dt = datetime.fromisoformat(str(nt.start_after).replace("Z", "+00:00"))
-                            if sa_dt < next_monday:
+                            if sa_dt.tzinfo is None and next_monday.tzinfo is not None:
+                                sa_dt = sa_dt.replace(tzinfo=next_monday.tzinfo)
+                            cmp_monday = (
+                                next_monday.replace(tzinfo=sa_dt.tzinfo)
+                                if sa_dt.tzinfo is not None and next_monday.tzinfo is None
+                                else next_monday
+                            )
+                            if sa_dt < cmp_monday:
                                 upd_fields["start_after"] = (sa_dt + timedelta(days=7)).isoformat()
-                        except ValueError:
+                        except (ValueError, TypeError):
                             pass
                     shifted_tasks.append(nt.model_copy(update=upd_fields, deep=True) if upd_fields else nt)
                 next_tasks = shifted_tasks
-            except ValueError:
+            except (ValueError, TypeError):
                 pass
 
         provided_logs = payload.get("timeline_logs") if isinstance(payload.get("timeline_logs"), list) else None
@@ -1904,6 +1968,8 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
             "pattern_rules": adapt_res["pattern_rules"],
             "schedule": enriched,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

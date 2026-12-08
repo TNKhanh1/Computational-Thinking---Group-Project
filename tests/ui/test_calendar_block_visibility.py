@@ -31,10 +31,10 @@ def test_render_calendar_uses_slot_day_index_not_string_day_equality():
     assert "blk.day === d" not in cal_js
     assert "pb.day === d" not in cal_js
 
-    # Must match both currentSchedule and overloadPreview blocks via slotToDayIndex
-    assert "slotToDayIndex(blk.start_slot) === d" in cal_js
-    assert "slotToDayIndex(pb.start_slot) === d" in cal_js
-    assert "for (const blk of blocks)" in cal_js
+    # Must match both currentSchedule/overloadPreview blocks and pastBlocks via slot-range clamping
+    assert "dayStartSlot = d * 96" in cal_js
+    assert "dayEndSlot = (d + 1) * 96" in cal_js
+    assert "for (const blk of [...blocks, ...pastBlocks])" in cal_js
     assert "const maxBlockDay = blocks.reduce(" in cal_js
 
 

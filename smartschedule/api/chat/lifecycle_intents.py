@@ -418,8 +418,8 @@ def handle_delete_item(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, A
         if len(kw_phrase) >= 2:
             matched_multi = [
                 t for t in ctx.tasks_raw
-                if kw_phrase in _fold(str(t.get("title") or ""))
-                or (kw_tokens and all(w in _fold(str(t.get("title") or "")) for w in kw_tokens))
+                if kw_phrase in fold(str(t.get("title") or ""))
+                or (kw_tokens and all(w in fold(str(t.get("title") or "")) for w in kw_tokens))
             ]
             if len(matched_multi) >= 2:
                 del_ids = {str(t.get("task_id") or "") for t in matched_multi}

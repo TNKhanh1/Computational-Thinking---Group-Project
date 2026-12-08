@@ -160,10 +160,10 @@ function _renderFixedCategoryTab(commitments, fixedEvents) {
   const editingEv = editingListFixedId ? fixedEvents.find((e) => e.event_id === editingListFixedId) : null;
   const editingDays = Array.isArray(editingEv?.day_of_week)
     ? new Set(editingEv.day_of_week)
-    : editingEv?.day_of_week === "ALL"
+    : String(editingEv?.day_of_week || "").toUpperCase() === "ALL"
       ? new Set(WEEKDAYS_EN)
       : editingEv?.day_of_week
-        ? new Set([editingEv.day_of_week])
+        ? new Set(String(editingEv.day_of_week || "").split(",").map((d) => d.trim()).filter(Boolean))
         : new Set(["Monday", "Wednesday", "Friday"]);
 
   const formHtml =
