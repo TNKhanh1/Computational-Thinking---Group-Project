@@ -93,17 +93,36 @@ export function buildSlotOccupancyMasks(state, options = {}) {
   };
 
   // Sleep window
-  const sleepStartMin = Number(options.sleepStartMin ?? state?.sleepStartMin ?? 0);
-  const sleepEndMin = Number(options.sleepEndMin ?? state?.sleepEndMin ?? 360);
-  const sleepStartSlot = Math.floor(sleepStartMin / 15);
-  const sleepEndSlot = Math.ceil(sleepEndMin / 15);
-  for (let d = 0; d < numDays; d++) {
-    const base = d * SLOTS_PER_DAY;
-    if (sleepEndSlot >= sleepStartSlot) {
-      markRange(base + sleepStartSlot, base + sleepEndSlot, SLOT_LOCKED, "Giờ ngủ");
-    } else {
-      markRange(base, base + sleepEndSlot, SLOT_LOCKED, "Giờ ngủ");
-      markRange(base + sleepStartSlot, base + SLOTS_PER_DAY, SLOT_LOCKED, "Giờ ngủ");
+  const sleepSegments = Array.isArray(options.sleepSegments) && options.sleepSegments.length > 0
+    ? options.sleepSegments
+    : [
+        {
+          startMin: Number(options.sleepStartMin ?? state?.sleepStartMin ?? 0),
+          endMin: Number(options.sleepEndMin ?? state?.sleepEndMin ?? 360),
+        },
+      ];
+  for (const seg of sleepSegments) {
+    const sleepStartSlot = Math.floor(Number(seg.startMin || 0) / 15);
+    const sleepEndSlot = Math.ceil(Number(seg.endMin || 0) / 15);
+    for (let d = 0; d < numDays; d++) {
+      const base = d * SLOTS_PER_DAY;
+      if (sleepEndSlot >= sleepStartSlot) {
+        markRange(base + sleepStartSlot, base + sleepEndSlot, SLOT_LOCKED, "Giờ ngủ");
+      } else {
+        markRange(base, base + sleepEndSlot, SLOT_LOCKED, "Giờ ngủ");
+        markRange(base + sleepStartSlot, base + SLOTS_PER_DAY, SLOT_LOCKED, "Giờ ngủ");
+      }
+    }
+  }
+
+  // Post-wake-up 15-min recovery buffer (locked against study tasks; fixedEvents below may overlap)
+  for (const wSeg of options.wakeBufferSegments || []) {
+    const wStartSlot = Math.floor(Number(wSeg.startMin || 0) / 15);
+    const wEndSlot = Math.ceil(Number(wSeg.endMin || 0) / 15);
+    if (wEndSlot <= wStartSlot) continue;
+    for (let d = 0; d < numDays; d++) {
+      const base = d * SLOTS_PER_DAY;
+      markRange(base + wStartSlot, base + wEndSlot, SLOT_LOCKED, wSeg.label || "15p nghỉ sau thức dậy");
     }
   }
 

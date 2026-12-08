@@ -51,6 +51,9 @@ def audit_hard_constraint_violations(
             if locked_state == TimeGridManager.STATE_SLEEP:
                 violation_count += 1
                 violations.append(f"H2 Violation: Block {b.block_id} overlaps SLEEP at slot {s}")
+            elif locked_state == TimeGridManager.STATE_WAKE_BUFFER:
+                violation_count += 1
+                violations.append(f"H2B Violation: Block {b.block_id} overlaps WAKE_BUFFER at slot {s}")
             elif locked_state.startswith(TimeGridManager.STATE_OCCUPIED):
                 violation_count += 1
                 violations.append(f"H1 Violation: Block {b.block_id} overlaps {locked_state} at slot {s}")

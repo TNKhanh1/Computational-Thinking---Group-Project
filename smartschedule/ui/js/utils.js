@@ -385,6 +385,43 @@ export function getSleepSegmentsForDay(sleepSchedule) {
   return [];
 }
 
+export function getWakeBufferSegmentsForDay(sleepSchedule) {
+  const endMin = parseHHMMToMin(sleepSchedule?.daily_end_time || "06:30");
+  const rawBuf = sleepSchedule?.wake_up_buffer_min;
+  const bufMin =
+    rawBuf !== undefined && rawBuf !== null && Number.isFinite(Number(rawBuf))
+      ? Math.max(0, Math.round(Number(rawBuf)))
+      : 15;
+  if (bufMin <= 0) return [];
+  const startMin = ((endMin % 1440) + 1440) % 1440;
+  const rawEnd = startMin + bufMin;
+  if (rawEnd <= 1440) {
+    return [
+      {
+        startMin,
+        endMin: rawEnd,
+        label: `Nghỉ sau thức dậy (${minToHHMM(startMin)}–${minToHHMM(rawEnd)})`,
+        shortLabel: `Nghỉ sau thức dậy · ${bufMin}p`,
+      },
+    ];
+  }
+  const rem = rawEnd - 1440;
+  return [
+    {
+      startMin,
+      endMin: 1440,
+      label: `Nghỉ sau thức dậy (${minToHHMM(startMin)}–24:00)`,
+      shortLabel: `Nghỉ sau thức dậy · ${1440 - startMin}p`,
+    },
+    {
+      startMin: 0,
+      endMin: rem,
+      label: `Nghỉ sau thức dậy (00:00–${minToHHMM(rem)})`,
+      shortLabel: `Nghỉ sau thức dậy · ${rem}p`,
+    },
+  ];
+}
+
 export function computeSleepHours(startHHMM, endHHMM) {
   const s = parseHHMMToMin(startHHMM);
   const e = parseHHMMToMin(endHHMM);

@@ -18,7 +18,7 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT
+from smartschedule.core.config import ALPHA_HEAVY_DEFAULT, ALPHA_LIGHT_DEFAULT, WAKE_UP_BUFFER_SLOTS
 from smartschedule.core.estimate_buffer import habit_for_alpha_heavy, multiplier_for_load
 from smartschedule.core.models import (
     CIRCADIAN_PROFILE_DEFAULTS,
@@ -235,6 +235,13 @@ def _parse_disruption_zone(raw_zone: Any) -> Optional[Tuple[str, str, str]]:
     return day_canon, f"{sh:02d}:{sm:02d}", f"{eh:02d}:{em:02d}"
 
 
+def _wake_buffer_slots_for_profile(profile: CommitmentsProfile) -> int:
+    buf_min = getattr(profile.sleep_schedule, "wake_up_buffer_min", None)
+    if buf_min is None:
+        return WAKE_UP_BUFFER_SLOTS
+    return max(0, int(buf_min) // 15)
+
+
 def _estimate_weekly_load_ratio(profile: CommitmentsProfile, tasks: Sequence[Task]) -> float:
     """Fast Layer-1 weekly load ratio estimate (rho) to guard advisory buffer insertion."""
     sleep_s = parse_time_to_slot_offset(profile.sleep_schedule.daily_start_time, is_end_or_deadline=False)
@@ -242,10 +249,11 @@ def _estimate_weekly_load_ratio(profile: CommitmentsProfile, tasks: Sequence[Tas
     sleep_slots_per_day = (sleep_e - sleep_s) % 96
     if sleep_slots_per_day <= 0:
         sleep_slots_per_day = 28
+    wake_buf_slots = _wake_buffer_slots_for_profile(profile)
 
     horizon_days = max(7, int(getattr(profile, "horizon_days", 7) or 7))
     total_slots = 96 * horizon_days
-    occupied_slots = sleep_slots_per_day * horizon_days
+    occupied_slots = (sleep_slots_per_day + wake_buf_slots) * horizon_days
 
     for ev in profile.fixed_events:
         try:
@@ -298,6 +306,9 @@ def _occupied_day_offsets(profile: CommitmentsProfile, day_canon: str) -> Set[in
         locked.update(range(0, sleep_e))
     elif sleep_s < sleep_e:
         locked.update(range(sleep_s, sleep_e))
+
+    for k in range(_wake_buffer_slots_for_profile(profile)):
+        locked.add((sleep_e + k) % 96)
 
     for fe in profile.fixed_events:
         if str(fe.category or "").strip().upper() == "ADVISORY_BUFFER":

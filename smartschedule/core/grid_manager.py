@@ -17,6 +17,7 @@ from smartschedule.core.config import (
     MANDATORY_REST_SLOTS,
     MIN_SLEEP_HOURS,
     MIN_SLEEP_SLOTS,
+    WAKE_UP_BUFFER_SLOTS,
 )
 from smartschedule.core.models import CircadianEnergyProfile, CommitmentsProfile, FixedEvent, SleepSchedule
 from smartschedule.core.utils import (
@@ -35,6 +36,7 @@ class TimeGridManager:
 
     STATE_FREE = "FREE"
     STATE_SLEEP = "SLEEP"
+    STATE_WAKE_BUFFER = "WAKE_BUFFER"
     STATE_OCCUPIED = "OCCUPIED"
     STATE_BLOCK = "BLOCK"
     STATE_REST = "REST"
@@ -95,6 +97,7 @@ class TimeGridManager:
             offsets = []
 
         label = f"Sleep ({sleep.daily_start_time}–{sleep.daily_end_time})"
+        effective_end_offset = end_offset
         if len(offsets) < MIN_SLEEP_SLOTS:
             orig_hours = (len(offsets) * MINUTES_PER_SLOT) / 60.0
             self.sleep_warnings.append(
@@ -103,6 +106,7 @@ class TimeGridManager:
             )
             if not offsets:
                 offsets = list(range(0, MIN_SLEEP_SLOTS))
+                effective_end_offset = MIN_SLEEP_SLOTS
             else:
                 needed = MIN_SLEEP_SLOTS - len(offsets)
                 first_offset = offsets[0]
@@ -119,6 +123,29 @@ class TimeGridManager:
                     self.grid[idx] = self.STATE_SLEEP
                     self._locked_mask[idx] = self.STATE_SLEEP
                     self.labels[idx] = label
+
+        # Post-wake-up recovery buffer (default 15m / 1 slot immediately after waking up).
+        # Locked against study/task placement; FixedEvents (official classes, etc.) may still claim it.
+        buf_min = getattr(sleep, "wake_up_buffer_min", None)
+        wake_buf_slots = (
+            WAKE_UP_BUFFER_SLOTS
+            if buf_min is None
+            else max(0, int(buf_min) // MINUTES_PER_SLOT)
+        )
+        if wake_buf_slots > 0:
+            w_start_off = effective_end_offset % SLOTS_PER_DAY
+            w_end_off = (effective_end_offset + wake_buf_slots) % SLOTS_PER_DAY
+            w_start_hhmm = f"{(w_start_off * MINUTES_PER_SLOT) // 60:02d}:{(w_start_off * MINUTES_PER_SLOT) % 60:02d}"
+            w_end_hhmm = f"{(w_end_off * MINUTES_PER_SLOT) // 60:02d}:{(w_end_off * MINUTES_PER_SLOT) % 60:02d}"
+            wake_label = f"Nghỉ sau thức dậy ({w_start_hhmm}–{w_end_hhmm})"
+            for day_idx in range(num_days):
+                day_base = day_idx * SLOTS_PER_DAY
+                for k in range(wake_buf_slots):
+                    idx = day_base + effective_end_offset + k
+                    if 0 <= idx < self.total_slots and self.grid[idx] != self.STATE_SLEEP:
+                        self.grid[idx] = self.STATE_WAKE_BUFFER
+                        self._locked_mask[idx] = self.STATE_WAKE_BUFFER
+                        self.labels[idx] = wake_label
 
     def lock_fixed_event(self, event: FixedEvent) -> None:
         """
@@ -253,12 +280,15 @@ class TimeGridManager:
             })
 
         hit_sleep = False
+        hit_wake_buffer = False
         hit_occupied = False
         hit_block = False
         for s in range(start_slot, end_slot):
             state = self.grid[s]
             if state == self.STATE_SLEEP:
                 hit_sleep = True
+            elif state == self.STATE_WAKE_BUFFER:
+                hit_wake_buffer = True
             elif state.startswith(self.STATE_OCCUPIED):
                 hit_occupied = True
             elif state.startswith(self.STATE_BLOCK):
@@ -268,6 +298,11 @@ class TimeGridManager:
             violations.append({
                 "code": "H2_SLEEP_VIOLATION",
                 "message": "Không thể đặt vào khung giờ ngủ được bảo vệ (SLEEP).",
+            })
+        if hit_wake_buffer:
+            violations.append({
+                "code": "H2B_WAKE_BUFFER_VIOLATION",
+                "message": "Không thể đặt công việc trong 15 phút đầu tiên sau khi thức dậy (khung nghỉ khởi động).",
             })
         if hit_occupied:
             violations.append({
@@ -405,7 +440,7 @@ class TimeGridManager:
                 counts["OCCUPIED"] += 1
             elif st.startswith(self.STATE_BLOCK):
                 counts["BLOCK"] += 1
-            elif st.startswith(self.STATE_REST):
+            elif st.startswith(self.STATE_REST) or st == self.STATE_WAKE_BUFFER:
                 counts["REST"] += 1
             else:
                 counts["FREE"] += 1

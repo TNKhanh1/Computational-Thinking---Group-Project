@@ -90,14 +90,59 @@ def _timeout_sec() -> float:
 
 
 def _json_contract_instruction() -> str:
-    from smartschedule.nlp.chat_brain import ChatBrainPlan
-
-    schema = json.dumps(ChatBrainPlan.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
     return (
-        "\n\nOUTPUT FORMAT: respond with exactly ONE json object (no markdown, no prose) that validates "
-        "against this JSON Schema. Emit `thinking_summary_vi` FIRST (1-2 short Vietnamese sentences reasoning about "
-        "intent, target task/date, and constraints) before `action`, and use exact enum strings:\n"
-        f"{schema}"
+        "\n\nOUTPUT FORMAT: Respond with strictly ONE valid JSON object (no markdown fences, no extra prose). "
+        "Emit `thinking_summary_vi` FIRST (1-3 concise Vietnamese sentences reasoning about intent, target task/date, "
+        "and constraints) BEFORE `action`. Omit unused optional/null fields or set null.\n"
+        "Top-level keys of `ChatBrainPlan`:\n"
+        "- thinking_summary_vi: string (FIRST)\n"
+        "- action: one of ADD_TASKS | ADD_FIXED_EVENT | UPDATE_FIXED_EVENT | UPDATE_TASK | REARRANGE_TASKS | "
+        "DELETE_ITEM | COMPLETE_TASK | REPORT_DISRUPTION | UPDATE_PROFILE | LINK_DEPENDENCY | "
+        "ADAPT_NEXT_WEEK | QUERY_OR_CHAT | ASK_CLARIFICATION\n"
+        "- reply_vi: string\n"
+        "- tasks_to_add: [BrainTaskSpec]\n"
+        "- fixed_event_to_add: BrainFixedEventSpec | null\n"
+        "- fixed_events_to_add: [BrainFixedEventSpec]\n"
+        "- fixed_event_update: BrainFixedEventUpdateSpec | null\n"
+        "- task_update: BrainTaskUpdateSpec | null\n"
+        "- rearrange_spec: BrainRearrangeSpec | null\n"
+        "- delete_target: BrainDeleteSpec | null\n"
+        "- complete_target: BrainCompleteSpec | null\n"
+        "- disruption: BrainDisruptionSpec | null\n"
+        "- profile_update: BrainProfileSpec | null\n"
+        "- dependency_link: BrainDependencySpec | null\n"
+        "- clarification_draft: BrainTaskSpec | null\n"
+        "- clarification_fixed_event: BrainFixedEventSpec | null\n"
+        "- additional_actions: up to 2 from [DELETE_ITEM, COMPLETE_TASK, UPDATE_TASK, UPDATE_FIXED_EVENT, "
+        "ADD_FIXED_EVENT, ADD_TASKS, LINK_DEPENDENCY, UPDATE_PROFILE]\n"
+        "- quick_chips: [{\"label\": str, \"prompt\": str}]\n"
+        "- missing_fields: [str]\n"
+        "Nested specs (exact field names):\n"
+        "- BrainTaskSpec: {title!, duration_min:int(15..720,def 60), deadline_day:Monday..Sunday|'Next ...'|null, "
+        "deadline_time:'HH:MM'(def '23:59'), start_time:'HH:MM'|null, end_time:'HH:MM'|null, "
+        "start_after_day:str|null, start_after_time:'HH:MM'|null, priority:1..5(def 3), category:str(def 'ASSIGNMENT'), "
+        "cognitive_load:1..3(def 2), is_splittable:bool|null, preferred_window:'MORNING'|'AFTERNOON'|'EVENING'|'ANYTIME'|null, "
+        "avoid_windows:['MORNING'|'AFTERNOON'|'EVENING'], avoid_days:[day_str], depends_on_task_id:str|null, "
+        "max_days_span:1..14|null, target_chunk_count:1..14|null}\n"
+        "- BrainFixedEventSpec: {title!, day_of_week:['ALL']|[day_str], start_time:'HH:MM'|null, "
+        "end_time:'HH:MM'|null, category:'ACADEMIC_CLASS'|'MEAL'|'WORK'|'MEETING'|'PERSONAL'}\n"
+        "- BrainFixedEventUpdateSpec: {target_event_id, target_title_hint, new_title, new_day_of_week:[day_str]|null, "
+        "new_start_time, new_end_time, new_duration_min:int(15..720), new_category}\n"
+        "- BrainTaskUpdateSpec: {target_task_id, target_title_hint, new_title, new_duration_min, new_deadline_day, "
+        "new_deadline_time, new_start_time, new_end_time, new_start_after_day, new_start_after_time, clear_time_lock:bool, "
+        "new_priority, new_cognitive_load, new_is_splittable:bool, new_preferred_window, new_avoid_windows:[str], "
+        "new_avoid_days:[str], new_max_days_span:1..14, new_target_chunk_count:1..14, clear_avoid_days:bool}\n"
+        "- BrainRearrangeSpec: {mode:'DIFFICULTY_ASC'|'DIFFICULTY_DESC'|'DIFFICULTY_PARETO'|'PRIORITY_DESC'|"
+        "'DURATION_ASC'|'DURATION_DESC'|'ALTERNATIVE_SLOTS', target_title_hint}\n"
+        "- BrainDeleteSpec: {target_type:'TASK'|'FIXED_EVENT'|'HABIT'|'ALL_TASKS', target_id, target_ids:[str], target_title_hint}\n"
+        "- BrainCompleteSpec: {target_task_id, target_title_hint, actual_min:int|null}\n"
+        "- BrainDisruptionSpec: {title!, day_of_week:str|null, start_time:'HH:MM'|null, end_time:'HH:MM'|null}\n"
+        "- BrainProfileSpec: {sleep_start, sleep_end, focus_preference, estimate_habit, "
+        "default_work_rhythm:'LIGHT'|'BALANCED'|'FLOW', pacing_style:'EARLY_FINISH'|'EVEN_SPREAD'|'DEADLINE_DRIVEN', "
+        "recovery_style:'SHORT_BREAK'|'MODERATE_BREAK'|'SEPARATE_SESSION', morning_level:1..3, afternoon_level:1..3, "
+        "evening_level:1..3, night_level:1..3, add_habit_name, add_habit_window, add_habit_freq:1..7, add_habit_dur:int, "
+        "add_habit_avoid_days:[str], remove_habit_name}\n"
+        "- BrainDependencySpec: {prerequisite_task_id, prerequisite_title_hint, dependent_task_id, dependent_title_hint}"
     )
 
 
@@ -122,6 +167,7 @@ def plan_with_openai_compatible(
     prompt: str,
     workspace_id: str,
     parse_fn: Callable[[str], Any],
+    chat_history: Optional[List[Dict[str, Any]]] = None,
     error_out: Optional[Dict[str, Any]] = None,
     http_post: Optional[Callable[..., Any]] = None,
 ) -> Optional[Tuple[Any, Dict[str, Any]]]:
@@ -155,12 +201,29 @@ def plan_with_openai_compatible(
             return None
         http_post = httpx.post
 
+    messages: List[Dict[str, str]] = [
+        {"role": "system", "content": system_instruction + _json_contract_instruction()},
+    ]
+    if chat_history:
+        for msg in list(chat_history)[-6:]:
+            if not isinstance(msg, dict):
+                continue
+            txt = str(msg.get("text") or msg.get("content") or "").strip()
+            if not txt:
+                continue
+            role = "assistant" if str(msg.get("role") or "").lower() == "assistant" else "user"
+            if messages[-1]["role"] == role and role != "system":
+                messages[-1]["content"] = f"{messages[-1]['content']}\n{txt[:600]}"
+            else:
+                messages.append({"role": role, "content": txt[:600]})
+    if messages[-1]["role"] == "user":
+        # Keep the live snapshot + current prompt as its own clean user turn if last history msg was user
+        messages.append({"role": "assistant", "content": "Đã ghi nhận ngữ cảnh trước đó."})
+    messages.append({"role": "user", "content": user_context})
+
     body = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_instruction + _json_contract_instruction()},
-            {"role": "user", "content": user_context},
-        ],
+        "messages": messages,
         "temperature": 0.1,
         "max_tokens": 2048,
         "response_format": {"type": "json_object"},

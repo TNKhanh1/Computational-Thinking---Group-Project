@@ -146,7 +146,7 @@ def test_fail_edge_sprint_mode_compression_recovery():
     """
     from smartschedule.core.overload_triage import OverloadTriageEngine
 
-    # 90m task needing 90m before 08:00, while only 75m is free (06:30-07:45)
+    # 90m task needing 90m before 08:00, while only 60m is free (06:45-07:45 after 15m wake buffer)
     profile = _make_profile([
         FixedEvent(event_id="C_SPRINT", title="Early Class", day_of_week="Monday", start_time="07:45", end_time="12:00")
     ])
@@ -158,7 +158,7 @@ def test_fail_edge_sprint_mode_compression_recovery():
     assert out.overload is not None
     assert out.summary.early_extension_alerts, "Expected caution notification via Early Extension Alert"
     shorten_opts = [o for o in out.overload.options if o.get("code") == "SHORTEN_TASK"]
-    assert shorten_opts and shorten_opts[0]["new_duration_min"] == 75
+    assert shorten_opts and shorten_opts[0]["new_duration_min"] == 60
 
     # Confirm user-approved SHORTEN_TASK triage option -> task is now cleanly placed
     resolved_tasks, action_meta = OverloadTriageEngine.apply_triage_option(
@@ -168,18 +168,18 @@ def test_fail_edge_sprint_mode_compression_recovery():
         target_task_id="T_SPRINT",
         available_options=out.overload.options,
     )
-    assert action_meta["new_duration_min"] == 75
+    assert action_meta["new_duration_min"] == 60
     recovered_out, _ = ScheduleController.solve_schedule(profile, resolved_tasks, algorithm="EDF")
     assert recovered_out.summary.tasks_placed == 1
     assert recovered_out.summary.hard_constraint_violations == 0
 
     # Tier-1 Sprint Mode ('Cut breaks') auto-rescues when raw duration fits if 15m rest break is shed:
-    # 06:30-08:30 (120m free) with two 60m DEEP tasks due 08:30 -> Tier 0 needs 60+15+60=135m, Tier 1 fits 120m!
+    # 06:45-08:45 (120m free after 15m wake buffer) with two 60m DEEP tasks due 08:45 -> Tier 0 needs 60+15+60=135m, Tier 1 fits 120m!
     profile_breaks = _make_profile([
-        FixedEvent(event_id="C_DAY", title="All Day Class", day_of_week="Monday", start_time="08:30", end_time="23:30")
+        FixedEvent(event_id="C_DAY", title="All Day Class", day_of_week="Monday", start_time="08:45", end_time="23:30")
     ])
-    t1 = Task(task_id="T_SP1", title="Deep Drill 1", duration_min=60, deadline_day="Monday", deadline_time="08:30", priority=5, cognitive_load=3)
-    t2 = Task(task_id="T_SP2", title="Deep Drill 2", duration_min=60, deadline_day="Monday", deadline_time="08:30", priority=4, cognitive_load=3)
+    t1 = Task(task_id="T_SP1", title="Deep Drill 1", duration_min=60, deadline_day="Monday", deadline_time="08:45", priority=5, cognitive_load=3)
+    t2 = Task(task_id="T_SP2", title="Deep Drill 2", duration_min=60, deadline_day="Monday", deadline_time="08:45", priority=4, cognitive_load=3)
     sp_out, _ = ScheduleController.solve_schedule(profile_breaks, [t1, t2], algorithm="EDF")
     assert sp_out.summary.tasks_placed == 2
     assert sp_out.summary.crunch_tier_used == 1

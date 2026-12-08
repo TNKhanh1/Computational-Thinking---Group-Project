@@ -1330,6 +1330,29 @@ def intercept_chat_turn_for_options(
         candidate_profile=cand_profile,
         explicit_target_ids=options[0].get("target_task_ids") or explicit_tids or None,
     )
+    deferred_conflicts = res.get("deferred_conflicts") or []
+    if isinstance(deferred_conflicts, list) and deferred_conflicts:
+        seen_tray_titles = {str(c.get("title") or "").strip().lower() for c in seed_tray if isinstance(c, dict)}
+        for df_i, df_item in enumerate(deferred_conflicts):
+            if not isinstance(df_item, dict) or df_item.get("kind") != "TASK":
+                continue
+            df_title = str(df_item.get("title") or "").strip()
+            if not df_title or df_title.lower() in seen_tray_titles:
+                continue
+            seen_tray_titles.add(df_title.lower())
+            seed_tray.append(
+                {
+                    "cell_id": f"DEFERRED_{df_i + 1}_{uuid.uuid4().hex[:4].upper()}",
+                    "task_id": f"DEFERRED_TASK_{df_i + 1}",
+                    "title": df_title,
+                    "duration_min": int(df_item.get("duration_min") or 60),
+                    "category": str(df_item.get("category") or "ASSIGNMENT"),
+                    "priority": int(df_item.get("priority") or 3),
+                    "cognitive_load": int(df_item.get("cognitive_load") or 2),
+                    "deadline_day": df_item.get("deadline_day"),
+                    "deadline_time": df_item.get("deadline_time") or "23:59",
+                }
+            )
     opt_count = len(options)
     if hydrated_from_pending and intent in ("MODIFY_SCHEDULE", "MODIFY_TASK", "MODIFY_HIDDEN", "ADJUST_DEADLINE", "REARRANGE_TASKS"):
         base_reply = str(res.get("reply_vi") or "").strip()
@@ -1363,6 +1386,19 @@ def intercept_chat_turn_for_options(
             f"Đã chuẩn bị {opt_count} phương án khả thi nhất "
             f"(lưu ý: chưa xếp được {missing_str} do thiếu giờ trống trước hạn)."
         )
+
+    if isinstance(deferred_conflicts, list) and deferred_conflicts:
+        def_lines = [
+            f"• **{d.get('title')}** ({d.get('start_time')}–{d.get('end_time')} · {d.get('days_vi')}) — trùng **{d.get('reason')}**"
+            for d in deferred_conflicts
+            if isinstance(d, dict) and d.get("title")
+        ]
+        if def_lines:
+            def_notice = (
+                f"⚠️ Chưa xếp được **{len(def_lines)}** lịch bị trùng (đã đưa vào mục **Chưa xếp được**):\n"
+                + "\n".join(def_lines)
+            )
+            proposal_reply = f"{proposal_reply}\n\n{def_notice}"
 
     skipped_past = res.get("skipped_past_tasks") or []
     if isinstance(skipped_past, list) and skipped_past:
@@ -1413,6 +1449,15 @@ def intercept_chat_turn_for_options(
         if can_auto:
             top_opt = options[0]
             chosen_sched = top_opt.get("schedule") if isinstance(top_opt.get("schedule"), dict) else res.get("schedule")
+            def_unp = res.get("deferred_unplaced_items") or []
+            if isinstance(chosen_sched, dict) and isinstance(def_unp, list) and def_unp:
+                chosen_sched = dict(chosen_sched)
+                existing_ids = {str(u.get("task_id") or "") for u in (chosen_sched.get("unplaced_tasks") or []) if isinstance(u, dict)}
+                merged_unp = list(chosen_sched.get("unplaced_tasks") or []) + [
+                    item for item in def_unp if isinstance(item, dict) and str(item.get("task_id") or "") not in existing_ids
+                ]
+                chosen_sched["unplaced_tasks"] = merged_unp
+                chosen_sched["unplaced"] = merged_unp
             if orig_auto_save:
                 next_state = dict(saved_state)
                 next_state.update(
@@ -1445,6 +1490,8 @@ def intercept_chat_turn_for_options(
                     "updated_tasks": cand_tasks,
                     "updated_pinned_blocks": cand_pinned,
                     "schedule": chosen_sched,
+                    "deferred_conflicts": deferred_conflicts,
+                    "quick_chips": list(res.get("quick_chips") or res.get("deferred_quick_chips") or []),
                 }
             )
             return out_res
@@ -1466,7 +1513,8 @@ def intercept_chat_turn_for_options(
             "updated_tasks": baseline_tasks,
             "updated_pinned_blocks": baseline_pinned,
             "schedule": None,
-            "quick_chips": [],
+            "deferred_conflicts": deferred_conflicts,
+            "quick_chips": list(res.get("deferred_quick_chips") or []) if deferred_conflicts else [],
             "post_actions": [],
         }
     )
@@ -1522,6 +1570,14 @@ def _check_hard_slot_collision(
                 "target_id": f"SLEEP_DAY_{d_idx}",
                 "day_index": d_idx,
                 "reason_vi": f"Không thể đè lên khung Giờ ngủ cố định ({profile.sleep_schedule.daily_start_time}–{profile.sleep_schedule.daily_end_time}).",
+            }
+        if cell_state == gm.STATE_WAKE_BUFFER:
+            return {
+                "blocked": True,
+                "target_type": "WAKE_BUFFER",
+                "target_id": f"WAKE_BUFFER_DAY_{d_idx}",
+                "day_index": d_idx,
+                "reason_vi": f"Không thể xếp công việc vào {gm.labels[s] or '15 phút đầu tiên sau khi thức dậy'}.",
             }
         if cell_state.startswith(f"{gm.STATE_OCCUPIED}:"):
             ev_id = cell_state.split(":", 1)[1]

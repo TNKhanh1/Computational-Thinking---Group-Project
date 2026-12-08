@@ -146,7 +146,12 @@ function _renderQuickFixedPane(bodyEl, modalRoot, callbacks) {
     }
     await callbacks.onMutateCommitments?.(
       () => {
-        state.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+        state.commitments.sleep_schedule = {
+          ...(state.commitments.sleep_schedule || {}),
+          daily_start_time: s,
+          daily_end_time: e,
+          is_hard_lock: true,
+        };
       },
       "cập nhật giờ ngủ",
       `😴 Đã lưu khung giờ ngủ ${s} – ${e}!`
@@ -417,11 +422,185 @@ function resolveNowDate() {
   return new Date();
 }
 
-export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = null } = {}) {
+function _parseDaysToSet(dayOfWeek, daysVi = "") {
+  const out = new Set();
+  const mapToken = (tok) => {
+    const clean = String(tok || "").trim().toLowerCase();
+    if (!clean) return null;
+    if (clean === "all") return "ALL";
+    const enMatch = WEEKDAYS_EN.find(
+      (w) => w.toLowerCase() === clean || clean.startsWith(w.toLowerCase())
+    );
+    if (enMatch) return enMatch;
+    if (clean.includes("thứ hai") || clean === "t2" || clean === "thu 2") return "Mon";
+    if (clean.includes("thứ ba") || clean === "t3" || clean === "thu 3") return "Tue";
+    if (clean.includes("thứ tư") || clean.includes("thứ tu") || clean === "t4" || clean === "thu 4") return "Wed";
+    if (clean.includes("thứ năm") || clean.includes("thứ nam") || clean === "t5" || clean === "thu 5") return "Thu";
+    if (clean.includes("thứ sáu") || clean.includes("thứ sau") || clean === "t6" || clean === "thu 6") return "Fri";
+    if (clean.includes("thứ bảy") || clean.includes("thứ bay") || clean === "t7" || clean === "thu 7") return "Sat";
+    if (clean.includes("chủ nhật") || clean.includes("chu nhat") || clean === "cn") return "Sun";
+    return null;
+  };
+
+  if (Array.isArray(dayOfWeek)) {
+    for (const d of dayOfWeek) {
+      const m = mapToken(d);
+      if (m === "ALL") return new Set(WEEKDAYS_EN);
+      if (m) out.add(m);
+    }
+  } else if (dayOfWeek) {
+    for (const part of String(dayOfWeek).split(/[,;|]+/)) {
+      const m = mapToken(part);
+      if (m === "ALL") return new Set(WEEKDAYS_EN);
+      if (m) out.add(m);
+    }
+  }
+
+  if (out.size === 0 && daysVi) {
+    for (const part of String(daysVi).split(/[,;|]+/)) {
+      const m = mapToken(part);
+      if (m === "ALL") return new Set(WEEKDAYS_EN);
+      if (m) out.add(m);
+    }
+  }
+  return out;
+}
+
+function _findFixedEventOverlap(days, startMin, endMin, excludeEventId = null) {
+  const daySet = new Set((days || []).map((d) => String(d).trim().toLowerCase()));
+  const fixedList = Array.isArray(state.commitments?.fixed_events) ? state.commitments.fixed_events : [];
+  for (const ev of fixedList) {
+    if (!ev || (excludeEventId && ev.event_id === excludeEventId)) continue;
+    const evDays = _parseDaysToSet(ev.day_of_week);
+    const sharesDay = [...evDays].some((d) => daySet.has(d.toLowerCase()));
+    if (!sharesDay) continue;
+    const exStart = parseHHMMToMin(ev.start_time || "00:00");
+    const exEnd = parseHHMMToMin(ev.end_time || "00:00");
+    if (startMin < exEnd && endMin > exStart) {
+      return ev;
+    }
+  }
+  return null;
+}
+
+export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = null, prefillFixedEvent = null } = {}) {
   const bodyEl = modalRoot.querySelector("#quickAddTaskModalBody");
   if (!bodyEl) return;
 
+  const wireCloseButtons = () => {
+    modalRoot.querySelectorAll('[data-close-modal="quickAddTaskModal"]').forEach((btn) => {
+      btn.onclick = () => modalRoot.classList.remove("open");
+    });
+  };
+
   const titleHeadEl = modalRoot.querySelector("#quickAddTaskModalTitle");
+  if (prefillFixedEvent) {
+    if (titleHeadEl) {
+      titleHeadEl.textContent = "Sửa lịch cố định chưa xếp được";
+    }
+    const selDays = _parseDaysToSet(prefillFixedEvent.day_of_week, prefillFixedEvent.days_vi);
+    const initCat = prefillFixedEvent.category || "ACADEMIC_CLASS";
+    const initStart = prefillFixedEvent.start_time || "19:00";
+    const initEnd = prefillFixedEvent.end_time || "21:00";
+    const conflictNoticeHtml = prefillFixedEvent.conflictReason
+      ? `<div class="alert-banner warn" style="margin-bottom:4px;">
+           <div>⚠️ Lý do chưa xếp được: ${esc(prefillFixedEvent.conflictReason)} — Hãy đổi khung giờ hoặc ngày lặp khác bên dưới rồi lưu.</div>
+         </div>`
+      : "";
+
+    bodyEl.innerHTML = `
+      <form id="frmDeferredFixedEdit" class="quick-add-form" novalidate>
+        ${conflictNoticeHtml}
+        <div class="field">
+          <label for="inpQuickFixedTitle">Tên hoạt động *</label>
+          <input type="text" id="inpQuickFixedTitle" class="input" value="${esc(prefillFixedEvent.title || "")}" placeholder="VD: Học thêm Toán, Đá bóng..." required />
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(145px, 1fr));gap:10px;">
+          <div class="field">
+            <label for="selQuickFixedCat">Phân loại</label>
+            <select id="selQuickFixedCat" class="select">
+              <option value="ACADEMIC_CLASS" ${initCat === "ACADEMIC_CLASS" ? "selected" : ""}>🏫 Lớp học / Học thêm</option>
+              <option value="MEAL" ${initCat === "MEAL" ? "selected" : ""}>🍽️ Bữa ăn hằng ngày</option>
+              <option value="WORK" ${initCat === "WORK" ? "selected" : ""}>💼 Làm thêm / Họp</option>
+              <option value="PERSONAL" ${initCat === "PERSONAL" ? "selected" : ""}>🏠 Sinh hoạt / Thể thao</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="inpQuickFixedStart">Từ giờ</label>
+            <input type="time" id="inpQuickFixedStart" class="input mono" value="${esc(initStart)}" required />
+          </div>
+          <div class="field">
+            <label for="inpQuickFixedEnd">Đến giờ</label>
+            <input type="time" id="inpQuickFixedEnd" class="input mono" value="${esc(initEnd)}" required />
+          </div>
+        </div>
+        <div class="field">
+          <label>Lặp vào các ngày *</label>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            ${WEEKDAYS_EN.map(
+              (en, i) => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;cursor:pointer;">
+                <input type="checkbox" data-deferred-fixed-day="${en}" ${selDays.has(en) ? "checked" : ""} />
+                <span>${WEEKDAYS_VI_SHORT[i]}</span>
+              </label>`
+            ).join("")}
+          </div>
+        </div>
+        <div class="quick-add-actions" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost" data-close-modal="quickAddTaskModal">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveDeferredFixed">💾 Lưu &amp; Xếp lên lịch</button>
+        </div>
+      </form>
+    `;
+    wireCloseButtons();
+
+    bodyEl.querySelector("#frmDeferredFixedEdit")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const title = bodyEl.querySelector("#inpQuickFixedTitle")?.value.trim();
+      const category = bodyEl.querySelector("#selQuickFixedCat")?.value || "ACADEMIC_CLASS";
+      const start_time = bodyEl.querySelector("#inpQuickFixedStart")?.value || "19:00";
+      const end_time = bodyEl.querySelector("#inpQuickFixedEnd")?.value || "21:00";
+      const days = [...bodyEl.querySelectorAll("[data-deferred-fixed-day]:checked")].map((c) =>
+        c.getAttribute("data-deferred-fixed-day")
+      );
+      if (!title || days.length === 0 || end_time <= start_time) {
+        callbacks.onToast?.("Vui lòng nhập tên, chọn ít nhất 1 ngày và giờ kết thúc sau giờ bắt đầu.", "warn");
+        return;
+      }
+      const evStartMin = parseHHMMToMin(start_time);
+      const evEndMin = parseHHMMToMin(end_time);
+      const sleepCfg = state.commitments?.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30" };
+      const overlapsSleep = getSleepSegmentsForDay(sleepCfg).some((seg) => evStartMin < seg.endMin && evEndMin > seg.startMin);
+      if (overlapsSleep) {
+        callbacks.onToast?.(
+          `⏰ Khung giờ ${start_time}–${end_time} bị trùng với giờ ngủ cố định (${sleepCfg.daily_start_time || "23:30"}–${sleepCfg.daily_end_time || "06:30"}).`,
+          "danger"
+        );
+        return;
+      }
+      const hit = _findFixedEventOverlap(days, evStartMin, evEndMin);
+      if (hit) {
+        callbacks.onToast?.(
+          `⏰ Khung giờ ${start_time}–${end_time} vẫn bị trùng với "${hit.title}" (${hit.start_time}–${hit.end_time}). Hãy chọn khung giờ khác hoặc đổi lịch kia trước.`,
+          "warn"
+        );
+        return;
+      }
+      const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
+      await callbacks.onSaveDeferredFixedEvent?.(
+        {
+          event_id: `FE_${Date.now().toString().slice(-5)}`,
+          title,
+          category,
+          start_time,
+          end_time,
+          day_of_week,
+        },
+        prefillFixedEvent.deferredId
+      );
+    });
+    return;
+  }
+
   if (titleHeadEl) {
     titleHeadEl.textContent = editingTask ? "Sửa công việc" : "Thêm công việc mới";
   }
@@ -487,6 +666,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
 
   if (!editingTask && activeQuickTab !== "task") {
     bodyEl.innerHTML = `${tabsHtml}<div id="quickSubPaneBody"></div>`;
+    wireCloseButtons();
     bodyEl.querySelectorAll("[data-quick-mode-tab]").forEach((tBtn) =>
       tBtn.addEventListener("click", () => {
         activeQuickTab = tBtn.getAttribute("data-quick-mode-tab") || "task";
@@ -501,9 +681,16 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     return;
   }
 
+  const taskConflictNoticeHtml = editingTask?._conflictReason
+    ? `<div class="alert-banner warn" style="margin-bottom:4px;">
+         <div>⚠️ Lý do chưa xếp được: ${esc(editingTask._conflictReason)}</div>
+       </div>`
+    : "";
+
   bodyEl.innerHTML = `
     ${tabsHtml}
     <form id="frmQuickAddTask" class="quick-add-form" novalidate>
+      ${taskConflictNoticeHtml}
       <div class="doc-upload-bar">
         <span>📄 Có đề bài / đề cương (<code>.pdf</code>, <code>.md</code>, <code>.txt</code>)?</span>
         <div>
@@ -1137,9 +1324,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
   suggestBtn.addEventListener("click", () => fetchAiSuggestions({ autoTriggered: false }));
 
   // Close buttons inside this modal
-  modalRoot.querySelectorAll('[data-close-modal="quickAddTaskModal"]').forEach((btn) => {
-    btn.addEventListener("click", () => modalRoot.classList.remove("open"));
-  });
+  wireCloseButtons();
 
   formEl.addEventListener("submit", (e) => {
     e.preventDefault();

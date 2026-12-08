@@ -58,10 +58,10 @@ def test_t03_fragmented_slots():
 
 def test_t06_overload_capacity_exact_shortage():
     """
-    Verifies T06 mathematical overload proof:
-      - Free capacity before Tuesday 23:59 = 1,365 minutes
+    Verifies T06 mathematical overload proof (with 15m post-wake-up buffer on Mon & Tue = 30m):
+      - Free capacity before Tuesday 23:59 = 1,335 minutes
       - Total planned task duration before Tuesday 23:59 = 1,470 minutes
-      - Exact shortage = 105 minutes -> CAPACITY_SHORTAGE
+      - Exact shortage = 135 minutes -> CAPACITY_SHORTAGE
     """
     _, profile, tasks = _load_scenario("t06")
     out, _ = ScheduleController.solve_schedule(profile, tasks, algorithm="EDF")
@@ -69,7 +69,7 @@ def test_t06_overload_capacity_exact_shortage():
     assert len(out.unplaced_tasks) >= 1
     assert out.overload is not None
     assert out.overload.error_type == "CAPACITY_SHORTAGE"
-    assert out.overload.shortage_minutes == 105
+    assert out.overload.shortage_minutes == 135
 
 
 def test_t07_incomplete_metadata_normalization():

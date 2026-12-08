@@ -585,6 +585,9 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
           <input type="time" id="inpSleepEnd" class="input mono" value="${esc(sleep.daily_end_time)}" />
         </div>
       </div>
+      <div style="font-size:11.5px;color:var(--p-muted);">
+        ☀️ Tự động dành <strong>15 phút đầu sau khi thức dậy</strong> để nghỉ khởi động (không xếp việc tự học; vẫn tôn trọng lịch cố định/lớp chính khóa).
+      </div>
     </div>
 
     <!-- 2. Thêm / Sửa sự kiện cố định -->
@@ -668,7 +671,12 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
   const updateSleep = () => {
     const s = bodyEl.querySelector("#inpSleepStart").value || "23:30";
     const e = bodyEl.querySelector("#inpSleepEnd").value || "06:30";
-    state.commitments.sleep_schedule = { daily_start_time: s, daily_end_time: e, is_hard_lock: true };
+    state.commitments.sleep_schedule = {
+      ...(state.commitments.sleep_schedule || {}),
+      daily_start_time: s,
+      daily_end_time: e,
+      is_hard_lock: true,
+    };
     const hrs = computeSleepHours(s, e);
     const badge = bodyEl.querySelector("#sleepHoursBadge");
     badge.className = `badge ${hrs < 6 ? "badge-danger" : "badge-ok"} mono`;

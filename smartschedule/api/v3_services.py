@@ -574,6 +574,8 @@ def compute_solver_weights(
         "CONTEXT_SWITCH_PENALTY": app_config.CONTEXT_SWITCH_PENALTY,
         "DEAD_ZONE_MAX_SLOTS": app_config.DEAD_ZONE_MAX_SLOTS,
         "MIN_SLEEP_HOURS": app_config.MIN_SLEEP_HOURS,
+        "WAKE_UP_BUFFER_MIN": app_config.WAKE_UP_BUFFER_MIN,
+        "WAKE_UP_BUFFER_SLOTS": app_config.WAKE_UP_BUFFER_SLOTS,
         "GAMMA_URGENCY_HOURS": app_config.GAMMA_URGENCY_HOURS,
         "OVERDUE_URGENCY_CAP": app_config.OVERDUE_URGENCY_CAP,
         "HABIT_BASE_URGENCY": app_config.HABIT_BASE_URGENCY,
@@ -631,6 +633,12 @@ def compute_solver_weights(
             "formula": f"Rest = {app_config.MANDATORY_REST_SLOTS} slot (15p) sau >= {app_config.MIN_DEEP_WORK_BREAK_TRIGGER_MIN}p / load=3; Dead-zone <= {app_config.DEAD_ZONE_MAX_SLOTS} slot (<30p)",
             "definition_vi": "Khoảng nghỉ phục hồi bắt buộc và quy tắc chuyển khe vụn <30p thành REST.",
             "decision_impact_vi": "Ngăn phân mảnh lịch vụn vặt và bảo toàn tỷ lệ phục hồi nhận thức (P2.2).",
+        },
+        {
+            "name": "WAKE_UP_BUFFER",
+            "formula": f"Buffer = {app_config.WAKE_UP_BUFFER_SLOTS} slot ({app_config.WAKE_UP_BUFFER_MIN}p) ngay sau giờ thức dậy",
+            "definition_vi": "Không xếp công việc học hay thói quen tự học trong 15 phút đầu tiên sau khi thức dậy (vẫn tôn trọng lịch cố định / lớp chính khóa).",
+            "decision_impact_vi": "Giảm quán tính giấc ngủ (sleep inertia) đầu ngày và giữ khoảng đệm khởi động trước khi học.",
         },
         {
             "name": "CATEGORY_BATCH_BONUS / CONTEXT_SWITCH_PENALTY",
