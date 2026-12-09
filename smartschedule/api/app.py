@@ -185,6 +185,17 @@ def _extract_profile_and_tasks_impl(
             profile_kwargs["alpha_heavy"] = float(prof_part.get("alpha_heavy") or payload.get("alpha_heavy"))
         if prof_part.get("horizon_days") is not None or payload.get("horizon_days") is not None:
             profile_kwargs["horizon_days"] = int(prof_part.get("horizon_days") or payload.get("horizon_days"))
+        for bio_key in (
+            "energy_profile",
+            "default_work_rhythm",
+            "pacing_style",
+            "recovery_style",
+            "late_evening_energy",
+            "bio_quiz_meta",
+        ):
+            val = prof_part.get(bio_key) if prof_part.get(bio_key) is not None else payload.get(bio_key)
+            if val is not None:
+                profile_kwargs[bio_key] = val
         profile = CommitmentsProfile(**profile_kwargs)
 
     raw_tasks = payload.get("tasks") or []

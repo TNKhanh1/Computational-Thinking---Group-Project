@@ -412,3 +412,125 @@ def test_biorhythm_summary_habit_multipliers_and_afternoon_default():
     assert not wk["headline_vi"].startswith(" ")
     assert wk["updated_commitments"]["alpha_heavy"] == 1.5
     assert wk["updated_commitments"]["energy_profile"]["evening_level"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Commit 5: Clear stale hourly_levels, forward §7.3 profile fields,
+#           sync compute_solver_weights rhythm, and wrap midnight wake-up buffer
+# ---------------------------------------------------------------------------
+
+
+def test_parse_plan_request_section_7_3_forwards_biorhythm_fields():
+    from smartschedule.api.app import _extract_profile_and_tasks_impl
+
+    payload = {
+        "profile": {
+            "student_id": "S73",
+            "sleep": {"daily_start_time": "23:30", "daily_end_time": "06:30"},
+            "focus_preference": "EVENING",
+            "default_work_rhythm": "FLOW",
+            "pacing_style": "EVEN_SPREAD",
+            "recovery_style": "SEPARATE_SESSION",
+            "late_evening_energy": "HIGH",
+            "energy_profile": {
+                "focus_preference": "EVENING",
+                "morning_level": 1,
+                "afternoon_level": 2,
+                "evening_level": 3,
+                "night_level": 2,
+            },
+            "bio_quiz_meta": {"completed": True},
+        },
+        "tasks": [],
+    }
+    profile, _, _, _ = _extract_profile_and_tasks_impl(payload, apply_buffer=False)
+    assert profile.default_work_rhythm == "FLOW"
+    assert profile.pacing_style == "EVEN_SPREAD"
+    assert profile.recovery_style == "SEPARATE_SESSION"
+    assert profile.late_evening_energy == "HIGH"
+    assert profile.energy_profile is not None
+    assert profile.energy_profile.evening_level == 3
+    assert profile.bio_quiz_meta["completed"] is True
+
+
+def test_compute_solver_weights_applies_work_rhythm_and_habit_glossary():
+    from smartschedule.api.v3_services import compute_solver_weights
+
+    profile = _default_profile(default_work_rhythm="FLOW", buffer_mode="NONE")
+    task = Task(
+        task_id="T_RHYTHM",
+        title="Nghiên cứu sâu",
+        duration_min=120,
+        deadline_day="Wednesday",
+        deadline_time="23:59",
+        priority=4,
+    )
+    weights = compute_solver_weights(profile, [task])
+    t_row = [w for w in weights["per_task_weights"] if w["task_id"] == "T_RHYTHM"][0]
+    assert t_row["max_chunk_min"] == 120
+    assert t_row["min_chunk_min"] == 60
+
+    buf_entry = [g for g in weights["weights_glossary"] if "buffer_multiplier" in g["name"]][0]
+    assert "HABIT: 1.00 / 1.10 / 1.25" in buf_entry["formula"]
+
+
+def test_grid_manager_wake_up_buffer_wraps_day0_midnight():
+    from smartschedule.core.grid_manager import TimeGridManager
+
+    profile = _default_profile(
+        sleep_schedule=SleepSchedule(
+            daily_start_time="16:00",
+            daily_end_time="23:45",
+            wake_up_buffer_min=30,
+        )
+    )
+    gm = TimeGridManager(total_slots=672)
+    gm.initialize_from_profile(profile)
+    # 23:45 is slot 95, second 15m of wake-up buffer wraps to slot 0 (00:00-00:15) on Day 0
+    assert gm.grid[95] == gm.STATE_WAKE_BUFFER
+    assert gm.grid[0] == gm.STATE_WAKE_BUFFER
+
+
+def test_llm_update_profile_clears_stale_hourly_levels():
+    from smartschedule.api.chat.brain_executor import execute_brain_plan
+    from smartschedule.nlp.chat_brain import BrainProfileSpec, ChatBrainPlan
+
+    profile = _default_profile(
+        energy_profile={
+            "focus_preference": "BALANCED",
+            "morning_level": 2,
+            "afternoon_level": 2,
+            "evening_level": 2,
+            "night_level": 1,
+            "hourly_levels": {8: 1, 9: 1},
+        }
+    )
+    plan = ChatBrainPlan(
+        action="UPDATE_PROFILE",
+        reply_vi="Đã cập nhật buổi sáng mức cao.",
+        profile_update=BrainProfileSpec(morning_level=3),
+    )
+    res = execute_brain_plan(
+        plan=plan,
+        meta={"mode": "gemini", "model": "gemini-flash"},
+        profile=profile,
+        tasks_raw=[],
+        pinned_raw=[],
+        completed_blocks={},
+        algorithm="SCORED_GREEDY",
+        workspace_id="test_clear_hourly_ws",
+        auto_save=False,
+        now_day="Monday",
+        t0=0.0,
+        last_task_id=None,
+        finalize_fn=lambda **kw: {
+            "status": "APPLIED",
+            "updated_commitments": kw["profile"].model_dump(mode="json"),
+        },
+        past_time_checker=lambda *a, **k: None,
+        disruption_handler=None,
+        payload={"prompt": "Sáng tôi tỉnh táo hơn"},
+    )
+    ep_after = res["updated_commitments"]["energy_profile"]
+    assert ep_after["morning_level"] == 3
+    assert ep_after.get("hourly_levels") is None

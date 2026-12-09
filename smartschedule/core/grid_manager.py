@@ -141,7 +141,7 @@ class TimeGridManager:
             for day_idx in range(num_days):
                 day_base = day_idx * SLOTS_PER_DAY
                 for k in range(wake_buf_slots):
-                    idx = day_base + effective_end_offset + k
+                    idx = day_base + ((effective_end_offset + k) % SLOTS_PER_DAY)
                     if 0 <= idx < self.total_slots and self.grid[idx] != self.STATE_SLEEP:
                         self.grid[idx] = self.STATE_WAKE_BUFFER
                         self._locked_mask[idx] = self.STATE_WAKE_BUFFER

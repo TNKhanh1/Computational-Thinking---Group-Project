@@ -3806,6 +3806,7 @@ def _execute_brain_plan_inner(
                     else work_profile.get_energy_profile().model_dump(mode="json")
                 )
                 base_ep.update(valid_period_levels)
+                base_ep["hourly_levels"] = None
                 period_to_field = {
                     "MORNING": "morning_level",
                     "AFTERNOON": "afternoon_level",

@@ -461,6 +461,7 @@ def compute_solver_weights(
     """Inspect all effective per-task weights, grid density, circadian profile, and config constants."""
     all_tasks = ScheduleController.expand_personal_habits(profile, raw_tasks)
     buffered_tasks = ScheduleController.apply_estimate_buffer(profile, all_tasks)
+    buffered_tasks = ScheduleController.apply_profile_work_rhythm(profile, buffered_tasks)
     week_start_iso = profile.planning_week_start
     now_slot = BaseScheduler.resolve_now_slot(profile)
     horizon_slots = BaseScheduler.resolve_horizon_slots(
@@ -588,7 +589,7 @@ def compute_solver_weights(
     weights_glossary = [
         {
             "name": "buffer_multiplier (α)",
-            "formula": f"COGNITIVE_LOAD: {app_config.ALPHA_LIGHT_DEFAULT} (L1/2), {app_config.ALPHA_HEAVY_DEFAULT} (L3) | HABIT: 1.0 / 1.15 / 1.30",
+            "formula": f"COGNITIVE_LOAD: {app_config.ALPHA_LIGHT_DEFAULT} (L1/2), {app_config.ALPHA_HEAVY_DEFAULT} (L3) | HABIT: 1.00 / 1.10 / 1.25",
             "definition_vi": "Hệ số nhân phòng vệ Planning Fallacy để tính planned_duration_min = RoundUp_15(duration_min × α).",
             "decision_impact_vi": "Dự trữ thêm thời gian trực tiếp trong block giúp chống tràn giờ khi làm bài thực tế (tăng Shock@+25%).",
         },
