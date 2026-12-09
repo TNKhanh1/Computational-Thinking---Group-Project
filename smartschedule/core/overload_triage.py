@@ -28,6 +28,18 @@ class OverloadTriageEngine:
         "POSTPONE_LOWEST",
     )
 
+    @staticmethod
+    def _next_postpone_day(task: Task, week_start_iso: str) -> Optional[str]:
+        """Compute next safe postpone day along Week 1 -> Week 2 without moving backwards."""
+        dl_slot = task.resolve_deadline_slot(week_start_iso=week_start_iso)
+        if dl_slot is None or dl_slot < 672:
+            return "Sunday"
+        if dl_slot < 768:
+            return "Next Monday"
+        if dl_slot < 1344:
+            return "Next Sunday"
+        return None
+
     @classmethod
     def get_protected_prerequisite_ids(cls, tasks: List[Task]) -> Set[str]:
         """Return task_ids that are prerequisites (`depends_on`) of any task with priority >= 3."""
@@ -217,10 +229,15 @@ class OverloadTriageEngine:
 
         # 4. POSTPONE_LOWEST
         postpone_candidates = [
-            t for t in competing_tasks if t.task_id not in protected_prereqs
+            t
+            for t in competing_tasks
+            if t.task_id not in protected_prereqs
+            and cls._next_postpone_day(t, week_start_iso) is not None
         ]
         if not postpone_candidates:
-            postpone_candidates = list(competing_tasks)
+            postpone_candidates = [
+                t for t in competing_tasks if cls._next_postpone_day(t, week_start_iso) is not None
+            ]
 
         if postpone_candidates:
             postpone_candidates.sort(
@@ -233,8 +250,7 @@ class OverloadTriageEngine:
             )
             post_target = postpone_candidates[0]
             frees_min = post_target.get_planned_duration_min()
-            cur_day = (post_target.deadline_day or "").strip()
-            new_deadline_day = "Next Monday" if cur_day.lower() in ("sunday", "next monday") else "Sunday"
+            new_deadline_day = cls._next_postpone_day(post_target, week_start_iso) or "Next Sunday"
             label = (
                 f"Dời hạn chót '{post_target.title}' ({post_target.task_id}, Ưu tiên {post_target.priority}) "
                 f"sang {new_deadline_day} 23:59 (Giảm tải +{frees_min} phút trước hạn chót hiện tại)"
@@ -437,10 +453,21 @@ class OverloadTriageEngine:
         if resolved_code == "ALLOW_SPLIT":
             old_split = target_task.is_splittable
             old_min_chunk = target_task.min_chunk_min
+            planned_min = target_task.get_planned_duration_min()
+            if planned_min > 90:
+                new_min_chunk, new_max_chunk = 45, 90
+            elif planned_min >= 60:
+                half = round_up_to_15(planned_min // 2)
+                new_max_chunk = max(30, min(45, half))
+                new_min_chunk = min(new_max_chunk, max(15, planned_min - new_max_chunk))
+            else:
+                new_min_chunk = max(15, min(45, planned_min))
+                new_max_chunk = max(new_min_chunk, min(90, planned_min))
             target_task.is_splittable = True
-            target_task.min_chunk_min = 45
-            if target_task.max_chunk_min < 45:
-                target_task.max_chunk_min = 90
+            target_task.work_rhythm = None
+            target_task.min_chunk_min = new_min_chunk
+            target_task.max_chunk_min = new_max_chunk
+            target_task.model_fields_set.update({"is_splittable", "work_rhythm", "min_chunk_min", "max_chunk_min"})
             return cloned_tasks, {
                 "option_id": resolved_id,
                 "code": "ALLOW_SPLIT",
@@ -450,22 +477,29 @@ class OverloadTriageEngine:
                 "old_is_splittable": old_split,
                 "new_is_splittable": True,
                 "old_min_chunk_min": old_min_chunk,
-                "new_min_chunk_min": 45,
+                "new_min_chunk_min": new_min_chunk,
+                "new_max_chunk_min": new_max_chunk,
                 "description": (
-                    f"Đã bật chế độ chia nhỏ (is_splittable=True, min_chunk=45p) "
+                    f"Đã bật chế độ chia nhỏ (is_splittable=True, {new_min_chunk}–{new_max_chunk}p) "
                     f"cho task '{target_task.title}' ({target_task.task_id})."
                 ),
             }
 
-        old_deadline = target_task.format_deadline_label(week_start_iso=profile.planning_week_start)
-        new_day = (
+        week_start_iso = profile.planning_week_start if profile is not None else "2026-11-02T00:00:00+07:00"
+        old_deadline = target_task.format_deadline_label(week_start_iso=week_start_iso)
+        target_day = (
             str(matched_opt.get("new_deadline_day"))
             if matched_opt and matched_opt.get("new_deadline_day")
-            else ("Next Monday" if (target_task.deadline_day or "").strip().lower() in ("sunday", "next monday") else "Sunday")
+            else (cls._next_postpone_day(target_task, week_start_iso) or "Next Sunday")
         )
-        target_task.deadline_day = new_day
+        target_task.deadline_day = target_day
         target_task.deadline_time = "23:59"
         target_task.due = None
+        if target_task.start_after:
+            sa_slot = target_task.resolve_start_after_slot(week_start_iso=week_start_iso)
+            new_dl_slot = target_task.resolve_deadline_slot(week_start_iso=week_start_iso)
+            if sa_slot is not None and new_dl_slot is not None and (sa_slot + target_task.get_planned_slots() > new_dl_slot):
+                target_task.start_after = None
         return cloned_tasks, {
             "option_id": resolved_id,
             "code": "POSTPONE_LOWEST",
@@ -473,11 +507,11 @@ class OverloadTriageEngine:
             "title": target_task.title,
             "action": "POSTPONED_DEADLINE",
             "old_deadline": old_deadline,
-            "new_deadline": f"{new_day} 23:59",
+            "new_deadline": f"{target_day} 23:59",
             "frees_min": target_task.get_planned_duration_min(),
             "description": (
                 f"Đã dời hạn chót của '{target_task.title}' ({target_task.task_id}) "
-                f"từ {old_deadline} sang {new_day} 23:59."
+                f"từ {old_deadline} sang {target_day} 23:59."
             ),
         }
 
