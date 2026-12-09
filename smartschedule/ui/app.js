@@ -2601,17 +2601,6 @@ function renderTopBar() {
   if (chkEnergy) chkEnergy.checked = Boolean(state.showEnergyBackdrop);
   if (chkTech) chkTech.checked = Boolean(state.showTechMetaOnBlocks);
   syncSleepScheduleSettingsDom();
-
-  const btnTopbarClear = document.getElementById("btnTopbarClearChat");
-  if (btnTopbarClear) {
-    const chKey = state.activeView === "calendar" ? "copilot" : "main";
-    const streamLen = chKey === "copilot" ? (state.copilotMessages || []).length : (state.chatMessages || []).length;
-    btnTopbarClear.disabled = streamLen === 0;
-    btnTopbarClear.title =
-      streamLen === 0
-        ? "Chưa có tin nhắn nào trong đoạn chat này"
-        : "Xóa lịch sử đoạn chat hiện tại (giữ nguyên công việc & lịch đã xếp)";
-  }
 }
 
 function renderCalendarRangeLabel() {
@@ -4103,11 +4092,6 @@ function wireStaticListeners() {
     };
     reader.readAsText(file);
     e.target.value = "";
-  });
-
-  document.getElementById("btnTopbarClearChat")?.addEventListener("click", () => {
-    const channel = state.activeView === "calendar" ? "copilot" : "main";
-    handleClearChat(channel);
   });
 
   document.getElementById("chkSettingHideSleep")?.addEventListener("change", (e) => {

@@ -773,8 +773,8 @@ def test_clear_chat_dynamic_sleep_highlight_persistence_and_help_tooltip_contrac
     chat_css = (UI_DIR / "css" / "chat.css").read_text(encoding="utf-8")
     shell_css = (UI_DIR / "css" / "shell.css").read_text(encoding="utf-8")
 
-    # 1) Clear Chat button in Topbar + sticky/unclipped full chat header + disabled state styles
-    assert 'id="btnTopbarClearChat"' in index_html
+    # 1) No Clear Chat button in Topbar + sticky/unclipped full chat header + disabled state styles
+    assert 'id="btnTopbarClearChat"' not in index_html
     assert ".chat-surface.is-full .chat-full-head" in shell_css
     assert "152px" in chat_css
 
