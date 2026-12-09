@@ -1,4 +1,4 @@
-﻿# 🎬 Kế Hoạch Quay Video Demo & Kịch Bản Lời Thoại — Group 03 (Seven Dwarfs)
+# 🎬 Kế Hoạch Quay Video Demo & Kịch Bản Lời Thoại — Group 03 (Seven Dwarfs)
 
 **Đồ án:** SmartSchedule — Personal Productivity Assistant for Automated Task & Timetable Scheduling  
 **Yêu cầu chấm điểm bắt buộc:**
@@ -40,7 +40,7 @@
 | **F4** | **Bàn xếp lịch thủ công (Manual Workbench 2/3–1/3) & Undo 10 bước** | **Lê Tiến Bình** (`25125007`) | Kéo thả khối học trên lưới 2/3 (snap 15p, báo xanh) → Lưu | • Chuột phải: **Tách phiên, Đổi tên/thời lượng, Gộp phiên, Ghim khóa**<br>• **10-Step Undo** hoàn tác liên tiếp<br>• **Chặn thả đè giờ ngủ / lớp cố định (nháy đỏ)**<br>• **Conflict Preview Modal** khi thả đè khối thường | P8, P15 |
 | **F5** | **Xử lý sự cố đột xuất & Sửa lịch cục bộ (Local Repair)** | **Nguyễn Trọng Tiến** (`25125037`) | Báo bận đột xuất qua `⚙️ → ⚡ Báo bận đột xuất` → chỉ dời khối bị đụng, giữ nguyên các ngày khác (`stability_score`) | • Báo bận đột xuất bằng câu Chat qua Copilot<br>• Hoàn tác sau khi sửa lịch<br>• **Đột xuất sát hạn gây hết chỗ trống** → vẫn bảo vệ giờ ngủ, báo rõ việc không đủ chỗ | P8, P10 |
 | **F6** | **Phát hiện quá tải & Gỡ kẹt lịch trình tương tác (Overload Triage O1–O4)** | **Hoàng Minh Anh** (`25125001`) | Thêm dồn bài tập vượt quỹ trống → hiện Overload Report & Modal 4 phương án O1–O4 (không crash, không cắt ngủ) | • Áp dụng **`SKIP_HABIT`** hoặc **`POSTPONE_LOWEST`** giải cứu bài bị kẹt<br>• Hoàn tác quyết định gỡ kẹt<br>• **Yêu cầu AI xếp lúc 2h–4h sáng** → từ chối bảo vệ giấc ngủ | P11 |
-| **F7** | **Theo dõi thực thi hằng ngày: Thanh tiến độ, Live Focus Timer & Khay việc quá khứ** | **Hoàng Minh Anh** (`25125001`) | Bấm giờ **Live Focus Timer** → Tạm dừng → Hoàn thành (ghi log M7) → Thanh tiến độ tăng `%` & Task Tracker | • Báo hoàn thành kèm thời gian thực tế qua Chat<br>• **Khay việc quá khứ (`^`)**: 1 chạm **Đã xong** / **Dời lịch**<br>• **Cứu việc quá khứ sát/quá deadline** → Modal 3 phương án cứu | P12, P16 |
+| **F7** | **Theo dõi thực thi hằng ngày: Thanh tiến độ, Check-in M7, Kéo dài giờ (Overrun) & Khay việc quá khứ (`^`)** | **Hoàng Minh Anh** (`25125001`) | Click phiên học hôm nay → mở **Nhập số phút thực tế (M7)** & bấm **`Xác nhận theo số phút này`** (hoặc **`✅ Đã hoàn thành`**) → Thanh tiến độ tăng `%` & mở modal **`📋 Việc của bạn`** | • Báo hoàn thành kèm phút thực tế qua Chat<br>• Bấm **`⏳ Chưa hoàn thành`** trên block → **`+30 phút`** (Overrun) / dời khe trống<br>• **Khay việc quá khứ (`^`) góc dưới trái**: **`✅ Xong`** / **`⏳ Chưa xong`**<br>• **Cứu việc quá khứ sát/quá deadline** → Modal **3 phương án cứu** | P12, P16 |
 | **F8** | **Cá nhân hóa Nhịp sinh học: Trắc nghiệm 6 câu, Sóng năng lượng 24h & Giờ ngủ** | **Lê Minh Nhật** (`25125032`) | Làm **Trắc nghiệm 6 câu** → Bảng tổng kết đời thường + Sóng 24h đổi đỉnh → bài nặng tự ưu tiên khung năng lượng cao | • Đổi giờ ngủ & thêm thói quen qua Chat → tự đồng bộ tab Nhịp sinh học<br>• **Chặn đổi giờ ngủ < 6 tiếng/đêm** | P3, P6, P13 |
 | **F9** | **Cảm nhận cuối tuần (Weekly Review) & Tự học thói quen xuyên tuần** | **Lê Minh Nhật** (`25125032`) | Bấm `🔔 Cảm nhận tuần` (4 câu + telemetry M7) → Áp dụng cập nhật hồ sơ | • Lệnh Chat **`Lập lịch cho tuần sau`** khi đã có log M7 → tự học buffer theo môn (`Empirical Bayes`)<br>• **Cold-Start** (chưa có log) → giữ nguyên hệ số mặc định an toàn | P12, P13 |
 | **F10** | **Lịch đa góc nhìn (1/3/5/7 ngày, 7/14 ngày, xuyên nửa đêm), Nhập/Xuất `.ics` & AI/Theme** | **Trần Nguyên Khánh** (`25125019`) | Đổi góc nhìn 1/3/5/7 ngày, 7/14 ngày, ẩn giờ ngủ xuyên nửa đêm, 3 Theme; Nhập & Xuất `.ics`/`.csv`/`.json` + Lưu SQLite (`F5`) | • **Nhập file `demo_bad.ics` hỏng** → cảnh báo an toàn, không mất lịch<br>• **Chế độ Offline Fallback** (khi xóa/sai API key) vẫn xếp lịch được<br>• **Xóa tất cả lịch** có hộp thoại xác nhận | P9, System UX |
@@ -192,28 +192,30 @@
 #### Bước 4 — Exceptional Flow: Yêu cầu AI cắt giờ ngủ để nhét bài (35s)
 - **Thao tác:** Nhắn vào Chat:
   > `Tuần này nhiều bài quá, xếp bài ôn thi Toán vào lúc 2h đến 4h sáng thứ 3 giúp mình`
-- **🎙️ Lời thoại:** *"Ở luồng ngoại lệ, kể cả khi sinh viên chủ động yêu cầu AI xếp bài vào lúc 2h đến 4h sáng để kịp deadline, hệ thống vẫn kiên quyết từ chối vì vi phạm khung giờ ngủ bảo vệ, đồng thời gợi ý các khung giờ trống hợp lệ khác. Em cảm ơn thầy!"*
+- **🎙️ Lời thoại:** *"Ở luồng ngoại lệ, kể cả khi sinh viên chủ động yêu cầu AI xếp bài vào lúc 2h đến 4h sáng để kịp deadline, hệ thống vpẫn kiên quyết từ chối vì vi hạm khung giờ ngủ bảo vệ, đồng thời gợi ý các khung giờ trống hợp lệ khác. Em cảm ơn thầy!"*
 
 ---
 
 ### 🎥 VIDEO 7 (F7) — Hoàng Minh Anh (`25125001`)
-**Chức năng:** Theo dõi thực thi hằng ngày: Thanh tiến độ, Live Focus Timer (M7) & Khay cứu việc quá khứ  
+**Chức năng:** Theo dõi thực thi hằng ngày: Thanh tiến độ, Check-in phút thực tế (M7), Kéo dài giờ (Overrun) & Khay cứu việc quá khứ (`^`)  
 
 #### Bước 1 — Mở đầu (10s)
-- **🎙️ Lời thoại:** *"Chào thầy, em là Hoàng Minh Anh, MSSV 25125001. Video thứ 2 này em demo nhóm tính năng theo dõi thực thi hằng ngày gồm Thanh tiến độ, Đồng hồ tập trung Live Focus Timer và Khay cứu việc quá khứ."*
+- **Thao tác:** Đứng ở tab **🗓️ Lịch Trình Tuần** *(đã có ít nhất 1–2 phiên học trong hôm nay và sẵn 2 việc quá khứ trong khay góc dưới bên trái)*.
+- **🎙️ Lời thoại:** *"Chào thầy, em là Hoàng Minh Anh, MSSV 25125001. Video thứ 2 này em demo nhóm tính năng theo dõi thực thi hằng ngày theo Pattern 12 và 16, gồm Thanh tiến độ ngày, Check-in thời gian thực tế M7, xử lý kéo dài giờ làm và Khay cứu việc quá khứ."*
 
-#### Bước 2 — Happy Flow: Live Focus Timer & Thanh tiến độ hằng ngày (55s)
-- **Thao tác:** Chỉ thanh tiến độ trên cùng (`0%`) → click 1 phiên học hôm nay → bấm **▶ Bắt đầu tập trung** → chỉ thanh Live Focus nổi chạy giờ → bấm **⏸ Tạm dừng** → bấm **✔ Hoàn thành** → chỉ thanh tiến độ tăng `%` → click vào thanh tiến độ mở **📋 Danh sách việc (Đã xong / Chưa xong)**.
-- **🎙️ Lời thoại:** *"Khi bắt đầu học, em nhấp vào phiên học và bật Live Focus Timer. Đồng hồ nổi giúp theo dõi thời gian tập trung thực tế, hỗ trợ tạm dừng và bấm hoàn thành. Ngay khi hoàn thành, thời gian thực tế được ghi vào nhật ký M7 để học thói quen, đồng thời thanh tiến độ phía trên cập nhật phần trăm ngay lập tức."*
+#### Bước 2 — Happy Flow: Thanh tiến độ ngày, Check-in phút thực tế (M7) & Trình theo dõi việc (55s)
+- **Thao tác:** Chỉ thanh tiến độ trên cùng (`0%`) và badge **`📋 Việc của bạn: ... chưa xong · ... đã xong`** → click vào 1 phiên học hôm nay trên lịch → trong hộp thoại chi tiết phiên học, chỉ nút **`✅ Đã hoàn thành`** để đánh dấu nhanh, sau đó mở mục **`Xem lý do xếp lịch & tùy chỉnh nâng cao`** → nhập số phút thực tế vào ô **`Số phút thực tế bạn đã làm`** (ví dụ `75`) → bấm **`Xác nhận theo số phút này`** → chỉ thanh tiến độ tăng `%` và click vào **`📋 Việc của bạn`** mở 2 tab **`⏳ Chưa hoàn thành`** / **`✅ Đã hoàn thành`**.
+- **🎙️ Lời thoại:** *"Phía trên cùng là Thanh tiến độ theo dõi số phiên học cần làm trong ngày hôm nay. Khi học xong một phiên, em bấm vào khối lịch để mở chi tiết: người dùng có thể bấm ngay Đã hoàn thành, hoặc mở phần tùy chỉnh nâng cao để nhập chính xác số phút thực tế đã làm. Thời gian thực tế này được ghi thẳng vào nhật ký M7 giúp hệ thống học thói quen ước lượng, đồng thời thanh tiến độ cập nhật phần trăm ngay lập tức và mục Việc của bạn lưu lại đầy đủ danh sách đã xong để đối chiếu."*
 
-#### Bước 3 — Alternative Flow 1: Báo hoàn thành kèm thời gian thực tế qua Chat (30s)
-- **Thao tác:** Nhắn vào Chat:
-  > `Mình làm xong đề Tiếng Anh rồi, thực tế mất 105 phút`
-- **🎙️ Lời thoại:** *"Nếu không dùng đồng hồ bấm giờ, sinh viên cũng có thể nhắn trực tiếp vào khung chat để báo đã xong kèm số phút thực tế."*
+#### Bước 3 — Alternative Flows: Báo hoàn thành qua Chat & Kéo dài giờ khi chưa làm xong (45s)
+- **Thao tác 1 (Chat):** Nhắn vào ô Chat:
+  > `Mình làm xong bài tập Vật Lý rồi, thực tế mất 75 phút`
+- **Thao tác 2 (Overrun trên block):** Click vào 1 phiên học khác hôm nay → bấm nút **`⏳ Chưa hoàn thành`** → chỉ 2 tùy chọn **`⏱️ 1. Kéo dài thêm giờ`** và **`📅 2. Dời sang khung giờ khác`** → bấm chip **`+30 phút`** để hệ thống tự nối giờ & sắp xếp lại lịch.
+- **🎙️ Lời thoại:** *"Nếu không bấm trên lịch, sinh viên có thể nhắn trực tiếp vào khung chat để báo đã xong kèm số phút thực tế. Ngược lại nếu tới giờ mà bài vẫn chưa làm xong, em bấm Chưa hoàn thành ngay trên phiên học để chọn kéo dài thêm 30 phút hoặc dời sang 3 khung giờ trống gợi ý — hệ thống tự động xếp lại phần giờ phát sinh mà không làm vỡ lịch."*
 
-#### Bước 4 — Alternative & Exceptional Flow: Khay cứu việc quá khứ (`^`) & Cứu deadline sát hạn (55s)
-- **Thao tác:** Mở khay **Công việc quá khứ chưa xác nhận (`^`)** ở góc dưới phải → chọn 1 việc bấm **Đã xong** → chọn việc thứ 2 bấm **Dời sang lịch tương lai** *(và chỉ Modal 3 phương án cứu nếu việc đã sát/quá deadline)*.
-- **🎙️ Lời thoại:** *"Theo Pattern 16, các phiên bị lỡ trong quá khứ nếu để ngổn ngang trên lịch sẽ gây cảm giác tội lỗi. SmartSchedule tự động thu gọn chúng vào khay góc dưới phải: chỉ cần 1 chạm để xác nhận Đã xong hoặc Dời sang khung trống tương lai. Trong trường hợp ngoại lệ khi việc quá khứ đã sát hạn và không còn đủ chỗ trống, hệ thống sẽ hiện 3 phương án cứu deadline thay vì âm thầm xóa mất bài. Em cảm ơn thầy!"*
+#### Bước 4 — Alternative & Exceptional Flow: Khay cứu việc quá khứ (`^`) ở góc dưới trái & Cứu deadline sát hạn (55s)
+- **Thao tác:** Đưa chuột xuống **góc dưới bên trái** màn hình → bấm mở khay **`⚠️ ... công việc trong quá khứ chưa xác nhận ^`** → ở việc thứ 1 bấm **`✅ Xong`** → ở việc thứ 2 bấm **`⏳ Chưa xong`** *(nếu việc đã sát/quá hạn không còn chỗ trống, chỉ Modal `⚠️ Không đủ giờ trống trước hạn chót` với 3 phương án cứu deadline)*.
+- **🎙️ Lời thoại:** *"Theo Pattern 16, các phiên học đã trôi qua giờ mà người dùng quên xác nhận sẽ không bị đẩy bừa vào tương lai hay để ngổn ngang trên lịch, mà tự thu gọn vào khay góc dưới bên trái. Ở đây chỉ cần một chạm để bấm Xong cho việc đã hoàn thành, hoặc bấm Chưa xong để máy dời lại vào khe trống tương lai. Trong trường hợp ngoại lệ khi việc quá khứ đã sát hạn và không còn đủ chỗ trống, hệ thống sẽ hiện hộp thoại với 3 phương án cứu deadline thay vì âm thầm xóa mất bài. Em cảm ơn thầy!"*
 
 ---
 
