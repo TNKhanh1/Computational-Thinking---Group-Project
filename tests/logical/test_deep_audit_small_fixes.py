@@ -534,3 +534,24 @@ def test_llm_update_profile_clears_stale_hourly_levels():
     ep_after = res["updated_commitments"]["energy_profile"]
     assert ep_after["morning_level"] == 3
     assert ep_after.get("hourly_levels") is None
+
+
+# ---------------------------------------------------------------------------
+# Commit 6: Biorhythm UI validation, XSS escaping & auto-advance timer guard
+# ---------------------------------------------------------------------------
+
+
+def test_biorhythm_ui_night_pct_sleep_validation_and_timer_guards():
+    bio_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "render-biorhythm.js").read_text(encoding="utf-8")
+    assert "nLvl === 1 ? -6 : 0" in bio_js
+    assert "extraPct === 0 || ex60 <= 60" in bio_js
+    assert "esc(estHabit)" in bio_js
+    assert "autoAdvanceTimer" in bio_js
+    assert "expectedStep" in bio_js
+    assert "sTime === eTime || sMin === eMin" in bio_js
+    assert "diffMin < 360 || diffMin > 16 * 60" in bio_js
+    assert 'daily_start_time: "23:30"' in bio_js and "...(comm.sleep_schedule || {})" in bio_js
+
+    wk_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "past-and-weekly-review.js").read_text(encoding="utf-8")
+    assert "autoAdvanceTimer" in wk_js
+    assert "expectedStep" in wk_js

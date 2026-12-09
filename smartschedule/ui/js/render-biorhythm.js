@@ -139,7 +139,7 @@ function _buildLiveHumanSummary(comm) {
     { label_vi: "Buổi sáng", pct: toPct(mLvl, focus === "MORNING" ? 4 : 0) },
     { label_vi: "Buổi trưa – chiều", pct: toPct(aLvl, focus === "AFTERNOON" ? 4 : 0) },
     { label_vi: "Buổi tối", pct: toPct(eLvl, focus === "EVENING" ? 4 : 0) },
-    { label_vi: "Đêm muộn", pct: toPct(nLvl, -6) },
+    { label_vi: "Đêm muộn", pct: toPct(nLvl, nLvl === 1 ? -6 : 0) },
   ];
   const top = [...bars].sort((a, b) => b.pct - a.pct)[0];
   const rhythm = String(comm?.default_work_rhythm || bioMeta.work_rhythm || "BALANCED").toUpperCase();
@@ -165,7 +165,7 @@ function _buildLiveHumanSummary(comm) {
       : ex60 >= 60
         ? `${Math.floor(ex60 / 60)} tiếng`
         : `${ex60} phút`;
-  const bufferTitle = extraPct === 0 ? "1 tiếng → đúng 1 tiếng" : `1 tiếng → dành ${ex60Str}`;
+  const bufferTitle = extraPct === 0 || ex60 <= 60 ? "1 tiếng → đúng 1 tiếng" : `1 tiếng → dành ${ex60Str}`;
 
   const pacingKey = String(comm?.pacing_style || bioMeta.pacing_style || "EARLY_FINISH").toUpperCase();
   const recoveryKey = String(comm?.recovery_style || bioMeta.recovery_style || "MODERATE_BREAK").toUpperCase();
@@ -311,6 +311,7 @@ export function openBioQuizSpotlightModal(container, callbacks) {
 
   let step = 0;
   let busy = false;
+  let autoAdvanceTimer = null;
   const runAnswers = {}; // Must answer current question before moving to next!
 
   const renderStep = () => {
@@ -363,12 +364,20 @@ export function openBioQuizSpotlightModal(container, callbacks) {
     `;
 
     body.querySelector("#btnBioSkipQuizToEnd")?.addEventListener("click", () => {
+      if (autoAdvanceTimer) {
+        window.clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }
       modal.classList.remove("open");
       const sumEl = container?.querySelector("#bioQuizSummarySection");
       sumEl?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
 
     body.querySelector("#btnSpotQuizPrev")?.addEventListener("click", () => {
+      if (autoAdvanceTimer) {
+        window.clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }
       if (step > 0) {
         step -= 1;
         renderStep();
@@ -376,6 +385,10 @@ export function openBioQuizSpotlightModal(container, callbacks) {
     });
 
     body.querySelector("#btnSpotQuizNext")?.addEventListener("click", () => {
+      if (autoAdvanceTimer) {
+        window.clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }
       if (runAnswers[curQ.id] && step < total - 1) {
         step += 1;
         renderStep();
@@ -385,11 +398,17 @@ export function openBioQuizSpotlightModal(container, callbacks) {
     body.querySelectorAll("[data-spot-quiz-val]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (busy) return;
+        if (autoAdvanceTimer) {
+          window.clearTimeout(autoAdvanceTimer);
+          autoAdvanceTimer = null;
+        }
         runAnswers[curQ.id] = btn.getAttribute("data-spot-quiz-val");
         renderStep();
         if (step < total - 1) {
-          window.setTimeout(() => {
-            if (modal.classList.contains("open") && step < total - 1 && runAnswers[curQ.id]) {
+          const expectedStep = step;
+          autoAdvanceTimer = window.setTimeout(() => {
+            autoAdvanceTimer = null;
+            if (step === expectedStep && modal.classList.contains("open") && step < total - 1 && runAnswers[curQ.id]) {
               step += 1;
               renderStep();
             }
@@ -399,6 +418,10 @@ export function openBioQuizSpotlightModal(container, callbacks) {
     });
 
     body.querySelector("#btnSpotQuizFinish")?.addEventListener("click", async () => {
+      if (autoAdvanceTimer) {
+        window.clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }
       if (!runAnswers[curQ.id] || busy) return;
       busy = true;
       renderStep();
@@ -444,7 +467,7 @@ export function renderBiorhythmView(container, callbacks) {
   if (!container) return;
 
   const comm = state.commitments || {};
-  const sleep = comm.sleep_schedule || { daily_start_time: "23:30", daily_end_time: "06:30", is_hard_lock: true };
+  const sleep = { daily_start_time: "23:30", daily_end_time: "06:30", is_hard_lock: true, ...(comm.sleep_schedule || {}) };
   const sleepHours = computeSleepHours(sleep.daily_start_time, sleep.daily_end_time);
   const focusKey = String(comm.focus_preference || "BALANCED").toUpperCase();
   const fixedEvents = Array.isArray(comm.fixed_events) ? comm.fixed_events : [];
@@ -549,7 +572,7 @@ export function renderBiorhythmView(container, callbacks) {
           <div>
             <strong>Hồ sơ cá nhân &amp; Hệ số xếp lịch</strong>
             <span class="bio-profile-alpha-pill mono" id="bioAlphaCoeffBadge">
-              ${bufMode === "COGNITIVE_LOAD" ? `Đệm hiện tại: ×${alphaLight.toFixed(2)} nhẹ · ×${alphaHeavy.toFixed(2)} nặng` : `Đệm theo thói quen (${estHabit})`}
+              ${bufMode === "COGNITIVE_LOAD" ? `Đệm hiện tại: ×${alphaLight.toFixed(2)} nhẹ · ×${alphaHeavy.toFixed(2)} nặng` : `Đệm theo thói quen (${esc(estHabit)})`}
             </span>
           </div>
           <span class="badge ${sleepHours < 6 ? "badge-danger" : "badge-ok"} mono" id="bioProfileSleepBadge">${sleepHours} giờ ngủ/đêm</span>
@@ -713,11 +736,21 @@ export function renderBiorhythmView(container, callbacks) {
   container.querySelector("#btnSaveUserProfile")?.addEventListener("click", async () => {
     const sTime = sleepStartInp?.value || "23:30";
     const eTime = sleepEndInp?.value || "06:30";
+    if (!/^\d{1,2}:\d{2}$/.test(sTime) || !/^\d{1,2}:\d{2}$/.test(eTime)) {
+      callbacks.onToast?.("Định dạng giờ ngủ chưa hợp lệ (HH:MM).", "danger");
+      return;
+    }
     const [sh, sm] = sTime.split(":").map(Number);
     const [eh, em] = eTime.split(":").map(Number);
-    const diffMin = ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440 || 1440;
-    if (diffMin < 360) {
-      callbacks.onToast?.("Giờ ngủ phải tối thiểu 6 tiếng (360 phút) để đảm bảo sức khỏe.", "danger");
+    const sMin = sh * 60 + (sm || 0);
+    const eMin = eh * 60 + (em || 0);
+    if (sTime === eTime || sMin === eMin) {
+      callbacks.onToast?.("Giờ đi ngủ và giờ thức dậy phải khác nhau.", "danger");
+      return;
+    }
+    const diffMin = eMin > sMin ? eMin - sMin : 1440 - sMin + eMin;
+    if (diffMin < 360 || diffMin > 16 * 60) {
+      callbacks.onToast?.("Giờ ngủ phải nằm trong khoảng 6 đến 16 tiếng mỗi đêm.", "danger");
       return;
     }
 

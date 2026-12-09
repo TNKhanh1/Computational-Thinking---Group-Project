@@ -456,6 +456,7 @@ export function openWeeklyBioReviewModal(callbacks) {
   let step = 0;
   let resultData = null;
   let busy = false;
+  let autoAdvanceTimer = null;
 
   const renderModalContent = () => {
     const missedCount = (state.incompletePastLogs || []).length;
@@ -519,6 +520,10 @@ export function openWeeklyBioReviewModal(callbacks) {
       });
 
       body.querySelector("#btnWkStepPrev")?.addEventListener("click", () => {
+        if (autoAdvanceTimer) {
+          window.clearTimeout(autoAdvanceTimer);
+          autoAdvanceTimer = null;
+        }
         if (step > 0) {
           step -= 1;
           renderModalContent();
@@ -526,6 +531,10 @@ export function openWeeklyBioReviewModal(callbacks) {
       });
 
       body.querySelector("#btnWkStepNext")?.addEventListener("click", () => {
+        if (autoAdvanceTimer) {
+          window.clearTimeout(autoAdvanceTimer);
+          autoAdvanceTimer = null;
+        }
         if (answers[curItem.id] && step < total - 1) {
           step += 1;
           renderModalContent();
@@ -535,11 +544,17 @@ export function openWeeklyBioReviewModal(callbacks) {
       body.querySelectorAll("[data-wk-val]").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (busy) return;
+          if (autoAdvanceTimer) {
+            window.clearTimeout(autoAdvanceTimer);
+            autoAdvanceTimer = null;
+          }
           answers[curItem.id] = btn.getAttribute("data-wk-val");
           renderModalContent();
           if (step < total - 1) {
-            window.setTimeout(() => {
-              if (modal.classList.contains("open") && step < total - 1 && answers[curItem.id]) {
+            const expectedStep = step;
+            autoAdvanceTimer = window.setTimeout(() => {
+              autoAdvanceTimer = null;
+              if (step === expectedStep && modal.classList.contains("open") && step < total - 1 && answers[curItem.id]) {
                 step += 1;
                 renderModalContent();
               }
@@ -549,6 +564,10 @@ export function openWeeklyBioReviewModal(callbacks) {
       });
 
       body.querySelector("#btnSubmitWeeklyFeeling")?.addEventListener("click", async () => {
+        if (autoAdvanceTimer) {
+          window.clearTimeout(autoAdvanceTimer);
+          autoAdvanceTimer = null;
+        }
         if (!answers[curItem.id] || busy) return;
         busy = true;
         renderModalContent();
