@@ -7,20 +7,22 @@ async function request(url, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
+  const rawText = await res.text();
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
-      const errJson = await res.json();
+      const errJson = rawText ? JSON.parse(rawText) : null;
       if (errJson?.detail) detail = typeof errJson.detail === "string" ? errJson.detail : JSON.stringify(errJson.detail);
+      else if (errJson?.message) detail = String(errJson.message);
+      else if (rawText) detail = rawText.slice(0, 220);
     } catch {
-      const txt = await res.text();
-      if (txt) detail = txt.slice(0, 220);
+      if (rawText) detail = rawText.slice(0, 220);
     }
     throw new Error(detail);
   }
   const ct = res.headers.get("content-type") || "";
-  if (ct.includes("application/json")) return res.json();
-  return res.text();
+  if (ct.includes("application/json")) return rawText ? JSON.parse(rawText) : {};
+  return rawText;
 }
 
 export const api = {

@@ -258,8 +258,17 @@ export function renderBenchmarkView(container, callbacks) {
   container.querySelector("#btnBenchBack")?.addEventListener("click", () => callbacks.onBackToCalendar?.());
   container.querySelector("#btnRerunBenchmark")?.addEventListener("click", () => callbacks.onRunBenchmarkAll());
   container.querySelector("#inpGlossaryFilter")?.addEventListener("input", (e) => {
+    const start = e.target.selectionStart;
+    const end = e.target.selectionEnd;
     state.glossaryFilter = e.target.value;
     renderBenchmarkView(container, callbacks);
+    const nextInp = container.querySelector("#inpGlossaryFilter");
+    if (nextInp) {
+      nextInp.focus();
+      if (typeof start === "number" && typeof end === "number") {
+        nextInp.setSelectionRange(start, end);
+      }
+    }
   });
 
   container.querySelectorAll("[data-jump-solver]").forEach((btn) => {

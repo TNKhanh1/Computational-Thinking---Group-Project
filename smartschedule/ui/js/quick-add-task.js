@@ -432,13 +432,13 @@ function _parseDaysToSet(dayOfWeek, daysVi = "") {
       (w) => w.toLowerCase() === clean || clean.startsWith(w.toLowerCase())
     );
     if (enMatch) return enMatch;
-    if (clean.includes("thứ hai") || clean === "t2" || clean === "thu 2") return "Mon";
-    if (clean.includes("thứ ba") || clean === "t3" || clean === "thu 3") return "Tue";
-    if (clean.includes("thứ tư") || clean.includes("thứ tu") || clean === "t4" || clean === "thu 4") return "Wed";
-    if (clean.includes("thứ năm") || clean.includes("thứ nam") || clean === "t5" || clean === "thu 5") return "Thu";
-    if (clean.includes("thứ sáu") || clean.includes("thứ sau") || clean === "t6" || clean === "thu 6") return "Fri";
-    if (clean.includes("thứ bảy") || clean.includes("thứ bay") || clean === "t7" || clean === "thu 7") return "Sat";
-    if (clean.includes("chủ nhật") || clean.includes("chu nhat") || clean === "cn") return "Sun";
+    if (clean.includes("thứ hai") || clean === "t2" || clean === "thu 2") return "Monday";
+    if (clean.includes("thứ ba") || clean === "t3" || clean === "thu 3") return "Tuesday";
+    if (clean.includes("thứ tư") || clean.includes("thứ tu") || clean === "t4" || clean === "thu 4") return "Wednesday";
+    if (clean.includes("thứ năm") || clean.includes("thứ nam") || clean === "t5" || clean === "thu 5") return "Thursday";
+    if (clean.includes("thứ sáu") || clean.includes("thứ sau") || clean === "t6" || clean === "thu 6") return "Friday";
+    if (clean.includes("thứ bảy") || clean.includes("thứ bay") || clean === "t7" || clean === "thu 7") return "Saturday";
+    if (clean.includes("chủ nhật") || clean.includes("chu nhat") || clean === "cn") return "Sunday";
     return null;
   };
 

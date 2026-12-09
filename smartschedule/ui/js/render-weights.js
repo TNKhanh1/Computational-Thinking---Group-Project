@@ -200,7 +200,16 @@ export function renderWeightsView(container, callbacks) {
   container.querySelector("#btnWeightsBack")?.addEventListener("click", () => callbacks.onBackToCalendar?.());
   container.querySelector("#btnRefreshWeights")?.addEventListener("click", () => callbacks.onRefreshWeights());
   container.querySelector("#inpWeightsGlossaryFilter")?.addEventListener("input", (e) => {
+    const start = e.target.selectionStart;
+    const end = e.target.selectionEnd;
     state.weightsGlossaryFilter = e.target.value;
     renderWeightsView(container, callbacks);
+    const nextInp = container.querySelector("#inpWeightsGlossaryFilter");
+    if (nextInp) {
+      nextInp.focus();
+      if (typeof start === "number" && typeof end === "number") {
+        nextInp.setSelectionRange(start, end);
+      }
+    }
   });
 }

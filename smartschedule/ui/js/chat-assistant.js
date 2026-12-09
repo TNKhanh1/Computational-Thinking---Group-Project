@@ -312,9 +312,14 @@ function _renderMessageBubble(msg) {
     }
   }
   if (msg.adaptation?.preference_shifts?.length) {
-    metaParts.push(
-      `<div class="chat-meta-card">🔄 ${esc(msg.adaptation.preference_shifts.map((s) => s.reason_vi || s.shift || "").filter(Boolean).slice(0, 2).join(" · "))}</div>`
-    );
+    const shiftText = msg.adaptation.preference_shifts
+      .map((s) => s.message_vi || s.reason_vi || s.shift || "")
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(" · ");
+    if (shiftText) {
+      metaParts.push(`<div class="chat-meta-card">🔄 ${esc(shiftText)}</div>`);
+    }
   }
   if (msg.unplacedNote) {
     metaParts.push(

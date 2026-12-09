@@ -2032,8 +2032,16 @@ function _applyResolvedOverloadState(res) {
     const activePreviewTaskIds = new Set(
       (res?.blocks || res?.schedule?.blocks || []).map((b) => String(b.task_id || "")).filter(Boolean)
     );
+    const habitFreqMap = new Map(
+      (state.commitments?.personal_habits || []).map((h) => [String(h.habit_id || ""), Number(h.frequency_per_week || 0)])
+    );
     state.pinnedBlocks = state.pinnedBlocks.filter((pb) => {
       const pid = String(pb?.task_id || "");
+      const hMatch = pid.match(/^(.+?)_H(\d+)$/);
+      if (hMatch) {
+        const freq = habitFreqMap.get(hMatch[1]);
+        if (!freq || Number(hMatch[2]) > freq) return false;
+      }
       return keptTaskIds.has(pid) || activePreviewTaskIds.has(pid);
     });
   }

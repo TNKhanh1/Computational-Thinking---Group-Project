@@ -757,3 +757,32 @@ def test_ordinal_byday_ics_and_utc_vntz_day_resolution():
     assert d_en == "Tuesday"
     assert s_hm == "03:00"
     assert e_hm == "03:30"
+
+
+# ---------------------------------------------------------------------------
+# Commit 12: quick-add-task weekday map, api.js single-read body, preference_shifts,
+#            glossary focus restore, and stale habit pins pruning
+# ---------------------------------------------------------------------------
+
+
+def test_commit12_ui_contracts():
+    qat = (REPO_ROOT / "smartschedule" / "ui" / "js" / "quick-add-task.js").read_text(encoding="utf-8")
+    for full_day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"):
+        assert f'return "{full_day}"' in qat
+    assert 'return "Mon"' not in qat
+
+    chat_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "chat-assistant.js").read_text(encoding="utf-8")
+    assert "s.message_vi || s.reason_vi || s.shift" in chat_js
+    assert "if (shiftText)" in chat_js
+
+    api_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "api.js").read_text(encoding="utf-8")
+    assert "const rawText = await res.text();" in api_js
+    assert "res.json()" not in api_js
+
+    bench_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "render-benchmark.js").read_text(encoding="utf-8")
+    weights_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "render-weights.js").read_text(encoding="utf-8")
+    assert "nextInp.setSelectionRange(start, end)" in bench_js
+    assert "nextInp.setSelectionRange(start, end)" in weights_js
+
+    app_js = (REPO_ROOT / "smartschedule" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "habitFreqMap" in app_js and "Number(hMatch[2]) > freq" in app_js
