@@ -1041,7 +1041,7 @@ def validate_fixed_interval_against_definition(
         intent=intent,
         reply_vi=reply_vi,
         profile=profile,
-        tasks_raw=[],
+        tasks_raw=list(tasks_raw or []),
         pinned_raw=pinned_raw,
         t0=t0,
         pending_draft=pending_draft,

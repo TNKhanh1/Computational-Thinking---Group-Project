@@ -213,3 +213,110 @@ def test_postpone_lowest_week2_progression_and_horizon_guard():
     )
     assert updated_sa[0].deadline_day == "Sunday"
     assert updated_sa[0].start_after is None
+
+
+# ---------------------------------------------------------------------------
+# Commit 3: Disruption suggestion keys/title, DEF-2 tasks_raw, 14-day bounds,
+#           tray auto-place slots, and DEF-3 deferred clock tokens
+# ---------------------------------------------------------------------------
+
+
+def test_disruption_draft_keeps_title_and_14_day_bounds_message():
+    from smartschedule.api.chat.disruption_chat import extract_disruption_fields
+    from smartschedule.core.grid_manager import TimeGridManager
+    from smartschedule.core.models import FixedEvent
+    from smartschedule.api.chat.brain_executor import validate_fixed_interval_against_definition
+
+    profile = _default_profile(
+        horizon_days=14,
+        fixed_events=[
+            FixedEvent(
+                event_id="FE_CLASS",
+                title="Học Cấu trúc dữ liệu",
+                day_of_week="Tuesday",
+                start_time="08:00",
+                end_time="10:00",
+                category="ACADEMIC_CLASS",
+            )
+        ],
+    )
+    fields = extract_disruption_fields(
+        "Thứ 3 9h-11h",
+        profile,
+        pending_draft={"title": "Đám cưới bạn thân"},
+    )
+    assert fields["title"] == "Đám cưới bạn thân"
+    assert fields["day_of_week"] == "Tuesday"
+    assert fields["start_time"] == "09:00"
+    assert fields["end_time"] == "11:00"
+
+    gm14 = TimeGridManager(total_slots=1344)
+    violations = gm14.explain_violation(1340, 8)
+    assert violations and "0..1344" in violations[0]["message"]
+
+    sample_tasks = [{"task_id": "T_KEEP", "title": "Bài tập giữ lại", "duration_min": 60}]
+    def2_res = validate_fixed_interval_against_definition(
+        title="Học nhóm",
+        days_to_check=["Tuesday"],
+        start_time="08:30",
+        end_time="09:30",
+        duration_min=60,
+        profile=profile,
+        pinned_raw=[],
+        now_day="Monday",
+        intent="ADD_TASKS",
+        t0=0.0,
+        meta=None,
+        tasks_raw=sample_tasks,
+    )
+    assert def2_res is not None
+    assert def2_res["updated_tasks"] == sample_tasks
+
+
+def test_disruption_overload_suggestion_mapping_and_tray_auto_place_source():
+    from smartschedule.api.chat import disruption_chat, schedule_options
+
+    # Call run_disruption_chat on a tight overloaded schedule to exercise edge_case suggestions
+    profile = _default_profile(
+        fixed_events=[
+            FixedEvent_cls := __import__("smartschedule.core.models", fromlist=["FixedEvent"]).FixedEvent(
+                event_id="FE_BUSY",
+                title="Bận cả ngày",
+                day_of_week="Monday",
+                start_time="07:00",
+                end_time="22:00",
+                category="WORK",
+            )
+        ]
+    )
+    tasks_raw = [
+        {
+            "task_id": "T_DEADLINE",
+            "title": "Bài tập gấp",
+            "duration_min": 180,
+            "deadline_day": "Monday",
+            "deadline_time": "23:59",
+            "priority": 4,
+            "is_splittable": False,
+            "min_chunk_min": 180,
+            "max_chunk_min": 180,
+        }
+    ]
+    res = disruption_chat.handle_disruption_chat_turn(
+        prompt="Đột xuất họp khẩn Thứ 2 22:00-23:00",
+        profile=profile,
+        tasks_raw=tasks_raw,
+        pinned_raw=[],
+        algorithm="SCORED_GREEDY",
+        auto_save=False,
+    )
+    ec = res.get("edge_case")
+    assert ec is not None and ec.get("suggestions")
+    first_sug = ec["suggestions"][0]
+    assert first_sug["option_id"] != ""
+    assert first_sug["label"] != ""
+
+    src_opt = (REPO_ROOT / "smartschedule" / "api" / "chat" / "schedule_options.py").read_text(encoding="utf-8")
+    assert '"start_slot": -1' in src_opt and "tray_bids" in src_opt
+    src_handlers = (REPO_ROOT / "smartschedule" / "api" / "chat" / "handlers.py").read_text(encoding="utf-8")
+    assert "deferred_conflicts" in src_handlers and 'actual_clock_tokens.add(str(_dc["start_time"]))' in src_handlers

@@ -2495,10 +2495,13 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
     # 7. Auto-place all remaining tray cells respecting highlighted locks!
     if tray_cells and re.search(r"\b(?:xep\s*tu\s*dong|tu\s*dong\s*xep|xep\s*het|sap\s*xep\s*het|xep\s*vao\s*lich|auto)\b", norm):
         combined_units = list(scheduled_blocks)
+        tray_bids: Set[str] = set()
         for tc in tray_cells:
+            tray_bid = f"{tc.get('task_id') or 'WB'}_{uuid.uuid4().hex[:5].upper()}"
+            tray_bids.add(tray_bid)
             combined_units.append(
                 {
-                    "block_id": f"{tc.get('task_id') or 'WB'}_{uuid.uuid4().hex[:5].upper()}",
+                    "block_id": tray_bid,
                     "task_id": str(tc.get("task_id") or f"TASK_{uuid.uuid4().hex[:5]}"),
                     "title": str(tc.get("title") or "Công việc"),
                     "duration_min": _snap_15(tc.get("duration_min") or 60),
@@ -2508,14 +2511,14 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "deadline_day": tc.get("deadline_day"),
                     "deadline_time": tc.get("deadline_time") or "23:59",
                     "due": tc.get("due"),
-                    "start_slot": 0,
-                    "end_slot": 4,
+                    "start_slot": -1,
+                    "end_slot": -1,
                 }
             )
         repacked, overflow = _repack_workbench_calendar(
             profile, combined_units, highlighted_ids, algorithm=algorithm
         )
-        placed_cnt = len(tray_cells) - len(overflow)
+        placed_cnt = sum(1 for b in repacked if str(b.get("block_id") or "") in tray_bids)
         return {
             "ok": True,
             "tool_used": "AUTO_PLACE_TRAY",

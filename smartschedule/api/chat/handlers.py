@@ -614,6 +614,13 @@ def _finalize_solve_and_package(
             actual_clock_tokens = {str(b.start_time) for b in placed_for_task} | {
                 str(b.end_time) for b in placed_for_task
             }
+            if isinstance(deferred_conflicts, list):
+                for _dc in deferred_conflicts:
+                    if isinstance(_dc, dict):
+                        if _dc.get("start_time"):
+                            actual_clock_tokens.add(str(_dc["start_time"]))
+                        if _dc.get("end_time"):
+                            actual_clock_tokens.add(str(_dc["end_time"]))
             mutated_task_obj = next((t for t in tasks_raw if t.get("task_id") == mutated_task_id), {})
             mutated_dl_time = str(mutated_task_obj.get("deadline_time") or "")
             mentioned_times = set()

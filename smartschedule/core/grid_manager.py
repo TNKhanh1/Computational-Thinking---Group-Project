@@ -264,7 +264,7 @@ class TimeGridManager:
         end_slot = start_slot + length_slots
 
         if start_slot < 0 or end_slot > self.total_slots:
-            violations.append({"code": "OUT_OF_BOUNDS", "message": "Vị trí nằm ngoài phạm vi lưới tuần (0..672)."})
+            violations.append({"code": "OUT_OF_BOUNDS", "message": f"Vị trí nằm ngoài phạm vi lưới lịch (0..{self.total_slots})."})
             return violations
 
         if start_slot < earliest_start_slot:

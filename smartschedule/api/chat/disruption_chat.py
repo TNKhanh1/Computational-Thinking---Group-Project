@@ -370,7 +370,7 @@ def extract_disruption_fields(
             s_time, e_time = None, None
 
     new_title = _clean_disruption_title(prompt)
-    if draft.get("title") and new_title == "Sự kiện bận đột xuất":
+    if draft.get("title") and new_title in ("Sự kiện bận đột xuất", "Lịch bận cố định"):
         title = str(draft["title"])
     else:
         title = new_title
@@ -1061,11 +1061,11 @@ def handle_disruption_chat_turn(
         raw_opts = list(getattr(rep_out.schedule.overload, "options", None) or [])
         suggestions = [
             {
-                "label": opt.get("title") or opt.get("label") or opt.get("option_id") or "Gỡ kẹt",
+                "label": opt.get("label") or opt.get("title") or opt.get("id") or opt.get("option_id") or "Gỡ kẹt",
                 "action": "OVERLOAD_OPTION",
-                "option_id": opt.get("option_id") or "",
+                "option_id": opt.get("id") or opt.get("option_id") or "",
                 "option_code": opt.get("code") or "",
-                "target_task_id": opt.get("target_task_id") or "",
+                "target_task_id": opt.get("task") or opt.get("target_task_id") or "",
             }
             for opt in raw_opts
             if isinstance(opt, dict)
