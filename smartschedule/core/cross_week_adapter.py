@@ -32,7 +32,7 @@ from smartschedule.core.utils import parse_time_to_slot_offset
 LAMBDA_CATEGORY_EWMA: float = 0.30
 KAPPA_EMPIRICAL_BAYES: float = 3.0
 # FixedEvent categories valid for the current week only; never carried into Week t+1.
-ONE_WEEK_FIXED_EVENT_CATEGORIES = frozenset({"ADVISORY_BUFFER", "DISRUPTION"})
+ONE_WEEK_FIXED_EVENT_CATEGORIES = frozenset({"ADVISORY_BUFFER", "DISRUPTION", "DISRUPTION_EVENT"})
 RATIO_CLIP_MIN: float = 0.50
 RATIO_CLIP_MAX: float = 2.50
 ALPHA_SAFE_MIN: float = 1.00

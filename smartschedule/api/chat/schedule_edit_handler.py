@@ -922,6 +922,8 @@ def apply_conversational_schedule_edit(
             changes_summary.append(f"ưu tiên {pref_win_explicit}")
 
         for hk, hv in hidden["updates"].items():
+            if hk == "preferred_window" and hv in (upd.get("avoid_windows") or []):
+                continue
             upd[hk] = hv
         if hidden["updates"].get("is_splittable") is False:
             upd["min_chunk_min"] = max(15, int(upd.get("duration_min") or 60))

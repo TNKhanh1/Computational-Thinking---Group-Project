@@ -620,3 +620,53 @@ def test_hybrid_parser_invalid_calendar_date_no_crash():
         # For November 2026, "the 31st" (Nov 31) is invalid too!
         _, _, errs, _ = _resolve_hybrid_dates(bad_text, base_dt)
         assert "E_DEADLINE_CONTRADICTION" in errs
+
+
+# ---------------------------------------------------------------------------
+# Commit 9: preserve avoid_windows, split comma FixedEvent days, and
+#           include DISRUPTION_EVENT in ONE_WEEK_FIXED_EVENT_CATEGORIES
+# ---------------------------------------------------------------------------
+
+
+def test_split_event_days_and_disruption_event_one_week_strip():
+    from smartschedule.api.chat.lifecycle_intents import _split_event_days, _event_score
+    from smartschedule.core.cross_week_adapter import (
+        ONE_WEEK_FIXED_EVENT_CATEGORIES,
+        adapt_preferences_for_next_week,
+    )
+    from smartschedule.core.models import FixedEvent
+
+    days = _split_event_days("Monday, Wednesday, Friday")
+    assert days == ["Monday", "Wednesday", "Friday"]
+    score_wed = _event_score("hoc toan thu tu", "Toan Cao Cap", "Monday, Wednesday, Friday", "Wednesday")
+    score_tue = _event_score("hoc toan thu ba", "Toan Cao Cap", "Monday, Wednesday, Friday", "Tuesday")
+    assert score_wed > score_tue
+
+    assert "DISRUPTION_EVENT" in ONE_WEEK_FIXED_EVENT_CATEGORIES
+    prof = _default_profile(
+        fixed_events=[
+            FixedEvent(
+                event_id="FE_KEEP",
+                title="Lớp cố định",
+                day_of_week="Monday",
+                start_time="08:00",
+                end_time="10:00",
+                category="ACADEMIC_CLASS",
+            ),
+            FixedEvent(
+                event_id="FE_DROP",
+                title="Sự cố mất điện",
+                day_of_week="Tuesday",
+                start_time="14:00",
+                end_time="16:00",
+                category="DISRUPTION_EVENT",
+            ),
+        ]
+    )
+    res = adapt_preferences_for_next_week(prof, [], [])
+    kept_ids = [fe.event_id for fe in res["adapted_profile"].fixed_events]
+    assert "FE_KEEP" in kept_ids
+    assert "FE_DROP" not in kept_ids
+
+    src_edit = (REPO_ROOT / "smartschedule" / "api" / "chat" / "schedule_edit_handler.py").read_text(encoding="utf-8")
+    assert 'if hk == "preferred_window" and hv in (upd.get("avoid_windows") or []):' in src_edit

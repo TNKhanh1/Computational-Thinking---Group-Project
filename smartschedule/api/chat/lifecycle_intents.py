@@ -370,6 +370,14 @@ def _flatten_chain(text: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+def _split_event_days(event_days: Any) -> List[str]:
+    if isinstance(event_days, list):
+        raw = event_days
+    else:
+        raw = str(event_days or "").split(",")
+    return [str(d).strip() for d in raw if str(d).strip()]
+
+
 def _event_score(prompt_norm: str, title: str, event_days: Any, prompt_day: Optional[str]) -> float:
     tokens = [tok for tok in re.findall(r"[a-z0-9]+", fold(title)) if len(tok) >= 2 and tok not in _STOP_TOKENS]
     if not tokens:
@@ -377,7 +385,7 @@ def _event_score(prompt_norm: str, title: str, event_days: Any, prompt_day: Opti
     hits = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", prompt_norm))
     score = hits / float(len(tokens))
     if hits and prompt_day:
-        days = event_days if isinstance(event_days, list) else [event_days]
+        days = _split_event_days(event_days)
         if prompt_day in days or "ALL" in [str(d).upper() for d in days]:
             score += 0.10
     return min(1.0, score)
@@ -511,7 +519,7 @@ def _delete_task(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, Any]], 
 def _delete_fixed_event(ctx: ChatTurnContext, finalize: Callable[..., Dict[str, Any]], event: Any) -> Dict[str, Any]:
     prof = ctx.profile.model_copy(deep=True)
     prof.fixed_events = [e for e in prof.fixed_events if e.event_id != event.event_id]
-    days = event.day_of_week if isinstance(event.day_of_week, list) else [event.day_of_week]
+    days = _split_event_days(event.day_of_week)
     days_vi = "hằng ngày" if "ALL" in [str(d).upper() for d in days] else ", ".join(_day_vi(d) for d in days)
     return finalize(
         intent="DELETE_ITEM",
@@ -726,7 +734,7 @@ def handle_query_schedule(ctx: ChatTurnContext) -> Dict[str, Any]:
     def _events_on(d: str) -> List[Any]:
         out = []
         for ev in ctx.profile.fixed_events:
-            days = ev.day_of_week if isinstance(ev.day_of_week, list) else [ev.day_of_week]
+            days = _split_event_days(ev.day_of_week)
             if d in days or "ALL" in [str(x).upper() for x in days]:
                 out.append(ev)
         return sorted(out, key=lambda e: e.start_time)
