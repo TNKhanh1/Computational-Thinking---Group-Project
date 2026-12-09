@@ -42,6 +42,15 @@
             </button>
             <span class="week-range-text mono" id="txtWeekRange">--/-- – --/--</span>
           </div>
+
+          <!-- Calendar Display Mode (1d / 3d / 5d / 7d + Start Day) -->
+          <div class="popover-anchor calendar-context-only" id="calendarRangeAnchor">
+            <button type="button" class="btn" id="btnToggleCalendarRange" aria-expanded="false" aria-controls="calendarRangePopover">
+              <span id="txtCalendarRangeLabel">Tuần (7 ngày)</span>
+              <svg class="icon" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--p-muted);"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="popover-menu range-popover" id="calendarRangePopover" role="dialog" aria-label="Chọn chế độ hiển thị và ngày bắt đầu"></div>
+          </div>
         </div>
 
         <nav class="view-tabs dev-mode-only" role="tablist" aria-label="Chế độ xem của người dùng">
@@ -52,15 +61,6 @@
         </nav>
 
         <div class="topbar-actions">
-          <!-- Calendar Display Mode (1d / 3d / 5d / 7d + Start Day) -->
-          <div class="popover-anchor calendar-context-only" id="calendarRangeAnchor">
-            <button type="button" class="btn" id="btnToggleCalendarRange" aria-expanded="false" aria-controls="calendarRangePopover">
-              <span id="txtCalendarRangeLabel">Tuần (7 ngày)</span>
-              <svg class="icon" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--p-muted);"><path d="m6 9 6 6 6-6"/></svg>
-            </button>
-            <div class="popover-menu align-right range-popover" id="calendarRangePopover" role="dialog" aria-label="Chọn chế độ hiển thị và ngày bắt đầu"></div>
-          </div>
-
           <!-- Weekly Sunday Biorhythm Feeling Review (+1 per Sunday, visible on Chat & Calendar headers — Q3) -->
           <button type="button" class="btn weekly-review-btn chat-or-calendar-only" id="btnWeeklyBioReview" title="Chia sẻ nhanh cảm nhận tuần qua để mình sắp lịch hợp ý bạn hơn">
             <span>🔔 Cảm nhận tuần</span>
