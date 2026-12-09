@@ -579,3 +579,44 @@ def test_ui_buffer_preview_onboarding_calibration_and_input_drawer_guards():
     assert "return diff === 0 ? 0 : diff;" in onb_js
     assert "sleepMin < 360 || sleepMin > 16 * 60" in onb_js
     assert "(×1.00)" in onb_js and "(×1.15–1.25)" in onb_js and "(×1.25–1.50)" in onb_js
+
+
+# ---------------------------------------------------------------------------
+# Commit 8: Hybrid NLP cyclic subtask UnboundLocalError & invalid date crash
+# ---------------------------------------------------------------------------
+
+
+def test_cyclic_subtasks_no_unbound_local_error():
+    from datetime import datetime
+    from smartschedule.nlp.hybrid_pipeline.parser import parse_task
+
+    cyclic_bullets = (
+        "Prepare capstone by Friday:\n"
+        "- Step Alpha (takes 30 min)\n"
+        "- Step Beta (takes 30 min)\n"
+        "Step Alpha before Step Beta. Step Beta before Step Alpha."
+    )
+    schema2, _, meta2 = parse_task(
+        cyclic_bullets,
+        base_time=datetime(2026, 11, 2, 8, 0),
+        enable_translation=False,
+    )
+    assert schema2 is not None
+    assert "E_DAG_CYCLE" in meta2.get("errors", [])
+    assert any("E_DAG_CYCLE" in str(s) for s in (schema2.suggestions or []))
+
+
+def test_hybrid_parser_invalid_calendar_date_no_crash():
+    from datetime import datetime
+    from smartschedule.nlp.hybrid_pipeline.hybrid_parser import _resolve_hybrid_dates
+
+    base_dt = datetime(2026, 11, 2, 8, 0)
+    for bad_text in (
+        "Write report by February 30, 2026",
+        "Write report by Monday, February 30, 2026",
+        "Write report by 02/31",
+        "Write report by the 31st",
+    ):
+        # For November 2026, "the 31st" (Nov 31) is invalid too!
+        _, _, errs, _ = _resolve_hybrid_dates(bad_text, base_dt)
+        assert "E_DEADLINE_CONTRADICTION" in errs

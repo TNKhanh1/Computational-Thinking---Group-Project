@@ -1127,7 +1127,6 @@ def parse_task(
     if topo_has_cycle:
         if "E_DAG_CYCLE" not in errors:
             errors.append("E_DAG_CYCLE")
-            fl_notes.append("❌ Subtask Cycle (E_DAG_CYCLE): Circular dependency loop detected among subtasks.")
 
     # Step 7c: Formalize subtask dependency network graph G = (V, E) for Engine Solver evaluation
     subtask_net = build_subtask_network(declared_subtasks, precedence_list)
@@ -1142,6 +1141,10 @@ def parse_task(
         start_after_dt=start_after_dt,
         deadline=deadline,
     )
+    if topo_has_cycle:
+        cycle_note = "❌ Subtask Cycle (E_DAG_CYCLE): Circular dependency loop detected among subtasks."
+        if cycle_note not in fl_notes:
+            fl_notes.append(cycle_note)
     errors.extend(fl_errors)
     warnings.extend(fl_warnings)
 

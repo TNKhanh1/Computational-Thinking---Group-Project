@@ -353,7 +353,11 @@ def _resolve_hybrid_dates(
         yr = int(m_cal_wd.group(4))
         hh = int(m_cal_wd.group(5) or 23)
         mm = int(m_cal_wd.group(6) or 59)
-        cal_dt = datetime(yr, mon, day_num, hh, mm)
+        try:
+            cal_dt = datetime(yr, mon, day_num, hh, mm)
+        except ValueError:
+            errors.add("E_DEADLINE_CONTRADICTION")
+            return start_after, None, errors, warnings
         if cal_dt.weekday() != wd_expected:
             errors.add("E_DEADLINE_CONTRADICTION")
         return start_after, cal_dt, errors, warnings
@@ -387,7 +391,12 @@ def _resolve_hybrid_dates(
         mon = _MONTH_MAP[m_full_date.group(1).lower()]
         hh = int(m_full_date.group(4) or 23)
         mm = int(m_full_date.group(5) or 59)
-        return start_after, datetime(int(m_full_date.group(3)), mon, int(m_full_date.group(2)), hh, mm), errors, warnings
+        try:
+            full_dt = datetime(int(m_full_date.group(3)), mon, int(m_full_date.group(2)), hh, mm)
+        except ValueError:
+            errors.add("E_DEADLINE_CONTRADICTION")
+            return start_after, None, errors, warnings
+        return start_after, full_dt, errors, warnings
 
     # Numeric slash date: "by 11/12"
     m_slash = re.search(r"\b(?:by|before|due)\s+(\d{1,2})/(\d{1,2})\b", parent_part, re.IGNORECASE)
@@ -395,7 +404,12 @@ def _resolve_hybrid_dates(
         warnings.add("W_AMBIGUOUS_DATE")
         a, b = int(m_slash.group(1)), int(m_slash.group(2))
         mon, day = (a, b) if a <= 12 else (b, a)
-        return start_after, datetime(base_time.year, mon, day, 23, 59), errors, warnings
+        try:
+            slash_dt = datetime(base_time.year, mon, day, 23, 59)
+        except ValueError:
+            errors.add("E_DEADLINE_CONTRADICTION")
+            return start_after, None, errors, warnings
+        return start_after, slash_dt, errors, warnings
 
     # Ordinal day of month: "by the 20th"
     m_ord = re.search(r"\b(?:by|before|due)\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b", parent_part, re.IGNORECASE)
@@ -404,7 +418,12 @@ def _resolve_hybrid_dates(
         day = int(m_ord.group(1))
         mon = base_time.month if day >= base_time.day else (base_time.month % 12) + 1
         yr = base_time.year + (1 if mon < base_time.month else 0)
-        return start_after, datetime(yr, mon, day, 23, 59), errors, warnings
+        try:
+            ord_dt = datetime(yr, mon, day, 23, 59)
+        except ValueError:
+            errors.add("E_DEADLINE_CONTRADICTION")
+            return start_after, None, errors, warnings
+        return start_after, ord_dt, errors, warnings
 
     # Vague deadlines: ASAP (acts as urgency+deadline proxy) vs soon (no concrete anchor) vs early next week
     if re.search(r"\b(?:asap|as\s+soon\s+as\s+possible)\b", parent_part, re.IGNORECASE):
