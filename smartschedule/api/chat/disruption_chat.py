@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from smartschedule.api.chat.thinking_stage import build_post_actions, build_thinking_summary
 from smartschedule.core.controller import ScheduleController
+from smartschedule.core.utils import parse_iso_datetime
 from smartschedule.core.models import (
     CommitmentsProfile,
     DisruptionEvent,
@@ -203,7 +204,7 @@ def _resolve_immediate_now_window(norm_text: str, profile: CommitmentsProfile) -
 
     ref = profile.now or profile.planning_week_start or "2026-11-02T08:00:00+07:00"
     try:
-        dt = datetime.fromisoformat(str(ref).replace("Z", "+00:00"))
+        dt = parse_iso_datetime(str(ref))
         day_en = WEEKDAYS[dt.weekday()]
         # Align start down to 15-min slot boundary
         start_total = dt.hour * 60 + (dt.minute // 15) * 15

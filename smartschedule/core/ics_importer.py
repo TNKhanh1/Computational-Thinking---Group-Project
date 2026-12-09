@@ -109,7 +109,7 @@ def _parse_ics_datetime(
 def _extract_bydays(rrule: str) -> List[str]:
     if not rrule:
         return []
-    m = re.search(r"BYDAY=([A-Z,]+)", rrule.upper())
+    m = re.search(r"BYDAY=([0-9A-Z,+\-]+)", rrule.upper())
     if not m:
         return []
     days: List[str] = []

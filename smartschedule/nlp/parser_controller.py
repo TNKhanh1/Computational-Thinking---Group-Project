@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from smartschedule.core.models import Task
+from smartschedule.core.utils import parse_iso_datetime
 from smartschedule.nlp.llm_rate_guard import get_rate_guard, key_fingerprint
 from smartschedule.nlp.temporal_normalizer import (
     extract_daily_quota_and_sessions,
@@ -154,7 +155,7 @@ def _resolve_now_day(now_iso_or_day: Optional[str]) -> str:
         if wd.lower() == s.lower():
             return wd
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = parse_iso_datetime(s)
         return WEEKDAYS[dt.weekday()]
     except Exception:
         return "Monday"

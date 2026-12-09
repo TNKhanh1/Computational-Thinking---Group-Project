@@ -859,9 +859,13 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
         else:
             end_dt = dtend if (dtend and dtend > dtstart) else (dtstart + timedelta(hours=1))
             days: Any = weekday_names[dtstart.weekday()]
-            byday_match = re.search(r"BYDAY=([A-Z,]+)", rrule)
+            byday_match = re.search(r"BYDAY=([0-9A-Z,+\-]+)", rrule.upper())
             if byday_match:
-                parsed_days = [rrule_map[d] for d in byday_match.group(1).split(",") if d in rrule_map]
+                parsed_days: List[str] = []
+                for tok in byday_match.group(1).split(","):
+                    code = tok.strip()[-2:]
+                    if code in rrule_map and rrule_map[code] not in parsed_days:
+                        parsed_days.append(rrule_map[code])
                 if parsed_days:
                     days = parsed_days if len(parsed_days) > 1 else parsed_days[0]
 

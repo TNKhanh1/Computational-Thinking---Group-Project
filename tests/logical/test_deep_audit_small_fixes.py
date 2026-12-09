@@ -716,3 +716,44 @@ def test_deepseek_api_key_override_threadsafe_and_context_router_fences():
     src_router = (REPO_ROOT / "smartschedule" / "nlp" / "context_router.py").read_text(encoding="utf-8")
     assert 'raw_txt.startswith("```")' in src_router
     assert 'ChatContextExtractionSchema.model_validate_json(raw_txt)' in src_router
+
+
+# ---------------------------------------------------------------------------
+# Commit 11: Ordinal BYDAY in ICS parsers & UTC -> VN_TZ conversion
+# ---------------------------------------------------------------------------
+
+
+def test_ordinal_byday_ics_and_utc_vntz_day_resolution():
+    from smartschedule.core.ics_importer import _extract_bydays
+    from smartschedule.api.v3_services import parse_ics_content
+    from smartschedule.nlp.clause_condenser import _resolve_now_weekday
+    from smartschedule.nlp.parser_controller import _resolve_now_day
+    from smartschedule.api.chat.disruption_chat import _resolve_immediate_now_window
+
+    assert _extract_bydays("FREQ=MONTHLY;BYDAY=1MO,-1FR") == ["Monday", "Friday"]
+
+    ics_sample = "\r\n".join(
+        [
+            "BEGIN:VCALENDAR",
+            "BEGIN:VEVENT",
+            "SUMMARY:Monthly Lab",
+            "DTSTART:20261103T080000",
+            "DTEND:20261103T100000",
+            "RRULE:FREQ=MONTHLY;BYDAY=2TU,4TH",
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ]
+    )
+    parsed = parse_ics_content(ics_sample)
+    assert parsed["fixed_events"]
+    assert parsed["fixed_events"][0]["day_of_week"] == ["Tuesday", "Thursday"]
+
+    # 2026-11-02T20:00:00Z is Monday 20:00 UTC == Tuesday 03:00+07:00 in VN_TZ!
+    utc_iso = "2026-11-02T20:00:00Z"
+    prof_utc = _default_profile(now=utc_iso)
+    assert _resolve_now_weekday(prof_utc) == "Tuesday"
+    assert _resolve_now_day(utc_iso) == "Tuesday"
+    d_en, s_hm, e_hm = _resolve_immediate_now_window("ngay bay gio ban 30 phut", prof_utc)
+    assert d_en == "Tuesday"
+    assert s_hm == "03:00"
+    assert e_hm == "03:30"

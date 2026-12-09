@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from smartschedule.core.models import CommitmentsProfile
+from smartschedule.core.utils import parse_iso_datetime
 from smartschedule.nlp.parser_controller import OfflineNLParser, WEEKDAYS, _strip_accents
 from smartschedule.nlp.temporal_normalizer import (
     extract_daily_quota_and_sessions,
@@ -531,7 +532,7 @@ def _infer_fixed_category(norm_text: str) -> str:
 def _resolve_now_weekday(profile: CommitmentsProfile) -> str:
     ref = profile.now or profile.planning_week_start or "2026-11-02T08:00:00+07:00"
     try:
-        dt = datetime.fromisoformat(str(ref).replace("Z", "+00:00"))
+        dt = parse_iso_datetime(str(ref))
         return WEEKDAYS[dt.weekday()]
     except Exception:
         return "Monday"
