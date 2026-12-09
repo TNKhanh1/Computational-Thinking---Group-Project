@@ -10,6 +10,7 @@ to the deterministic Clause-Level Condenser when offline or during unit tests.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
@@ -199,7 +200,11 @@ def parse_context_with_online_model(
             )
             parsed = getattr(resp, "parsed", None)
             if parsed is None and getattr(resp, "text", None):
-                parsed = ChatContextExtractionSchema.model_validate_json(resp.text)
+                raw_txt = str(resp.text).strip()
+                if raw_txt.startswith("```"):
+                    raw_txt = re.sub(r"^```(?:json)?\s*", "", raw_txt, flags=re.IGNORECASE)
+                    raw_txt = re.sub(r"\s*```$", "", raw_txt).strip()
+                parsed = ChatContextExtractionSchema.model_validate_json(raw_txt)
             if parsed is None:
                 break
 

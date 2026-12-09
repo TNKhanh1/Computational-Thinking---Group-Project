@@ -670,3 +670,49 @@ def test_split_event_days_and_disruption_event_one_week_strip():
 
     src_edit = (REPO_ROOT / "smartschedule" / "api" / "chat" / "schedule_edit_handler.py").read_text(encoding="utf-8")
     assert 'if hk == "preferred_window" and hv in (upd.get("avoid_windows") or []):' in src_edit
+
+
+# ---------------------------------------------------------------------------
+# Commit 10: Sanitize fixed_events_to_add & target_ids, strip JSON fences,
+#            and pass DeepSeek key override thread-safely
+# ---------------------------------------------------------------------------
+
+
+def test_chat_brain_sanitizes_fixed_events_and_target_ids():
+    from smartschedule.nlp.chat_brain import _sanitize_plan_payload_dict
+
+    cleaned = _sanitize_plan_payload_dict(
+        {
+            "action": "ADD_FIXED_EVENT",
+            "fixed_events_to_add": {
+                "title": "Lịch học Toán",
+                "day_of_week": "Thứ 3",
+                "start_time": "7h30",
+                "end_time": "9h",
+                "category": "class",
+            },
+            "delete_target": {
+                "target_type": "EVENT",
+                "target_ids": "FE_1",
+            },
+        }
+    )
+    assert isinstance(cleaned["fixed_events_to_add"], list)
+    assert cleaned["fixed_events_to_add"][0]["day_of_week"] == ["Tuesday"]
+    assert cleaned["fixed_events_to_add"][0]["start_time"] == "07:30"
+    assert cleaned["delete_target"]["target_type"] == "FIXED_EVENT"
+    assert cleaned["delete_target"]["target_ids"] == ["FE_1"]
+
+
+def test_deepseek_api_key_override_threadsafe_and_context_router_fences():
+    import os
+    from smartschedule.nlp import llm_providers
+
+    os.environ.pop("DEEPSEEK_API_KEY", None)
+    assert llm_providers.is_provider_configured("deepseek") is False
+    assert llm_providers.is_provider_configured("deepseek", api_key_override="sk-threadsafe-test") is True
+    assert "DEEPSEEK_API_KEY" not in os.environ
+
+    src_router = (REPO_ROOT / "smartschedule" / "nlp" / "context_router.py").read_text(encoding="utf-8")
+    assert 'raw_txt.startswith("```")' in src_router
+    assert 'ChatContextExtractionSchema.model_validate_json(raw_txt)' in src_router

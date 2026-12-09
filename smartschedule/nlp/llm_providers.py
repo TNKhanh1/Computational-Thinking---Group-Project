@@ -62,18 +62,19 @@ def resolve_provider_order() -> List[str]:
     return out or list(_DEFAULT_ORDER)
 
 
-def _provider_settings(provider: str) -> Tuple[str, str, str]:
+def _provider_settings(provider: str, api_key_override: Optional[str] = None) -> Tuple[str, str, str]:
     preset = _PRESETS.get(provider) or {}
-    key = str(os.getenv(preset.get("key_env", "")) or "").strip()
+    env_key = str(os.getenv(preset.get("key_env", "")) or "").strip()
+    key = env_key or str(api_key_override or "").strip()
     base = str(os.getenv(preset.get("base_env", "")) or preset.get("default_base", "")).strip().rstrip("/")
     model = str(os.getenv(preset.get("model_env", "")) or preset.get("default_model", "")).strip()
     return key, base, model
 
 
-def is_provider_configured(provider: str) -> bool:
+def is_provider_configured(provider: str, api_key_override: Optional[str] = None) -> bool:
     if provider not in _PRESETS:
         return False
-    key, base, model = _provider_settings(provider)
+    key, base, model = _provider_settings(provider, api_key_override=api_key_override)
     return bool(key and base and model)
 
 
@@ -170,14 +171,15 @@ def plan_with_openai_compatible(
     chat_history: Optional[List[Dict[str, Any]]] = None,
     error_out: Optional[Dict[str, Any]] = None,
     http_post: Optional[Callable[..., Any]] = None,
+    api_key_override: Optional[str] = None,
 ) -> Optional[Tuple[Any, Dict[str, Any]]]:
     """
     One `POST {base}/chat/completions` (JSON mode) -> validated `ChatBrainPlan` or `None`.
     `http_post` is injectable for tests (defaults to `httpx.post`).
     """
-    if not is_provider_configured(provider):
+    if not is_provider_configured(provider, api_key_override=api_key_override):
         return None
-    key, base, model = _provider_settings(provider)
+    key, base, model = _provider_settings(provider, api_key_override=api_key_override)
     rate_guard = get_rate_guard()
     fp = key_fingerprint(provider, key)
 

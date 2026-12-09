@@ -1944,7 +1944,7 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(data)
     out["action"] = _coerce_action_name(out.get("action"))
 
-    for key in ("tasks_to_add", "quick_chips", "missing_fields", "additional_actions"):
+    for key in ("tasks_to_add", "fixed_events_to_add", "quick_chips", "missing_fields", "additional_actions"):
         if out.get(key) is None:
             out[key] = []
     for key in ("reply_vi", "thinking_summary_vi"):
@@ -1972,6 +1972,15 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
 
     if isinstance(out.get("fixed_event_to_add"), dict):
         out["fixed_event_to_add"] = _sanitize_fixed_event_spec_dict(out["fixed_event_to_add"])
+
+    if isinstance(out.get("fixed_events_to_add"), dict):
+        out["fixed_events_to_add"] = [out["fixed_events_to_add"]]
+    if isinstance(out.get("fixed_events_to_add"), list):
+        out["fixed_events_to_add"] = [
+            _sanitize_fixed_event_spec_dict(item)
+            for item in out["fixed_events_to_add"]
+            if isinstance(item, dict) and str(item.get("title") or "").strip()
+        ]
 
     if isinstance(out.get("fixed_event_update"), dict):
         fu = dict(out["fixed_event_update"])
@@ -2028,6 +2037,13 @@ def _sanitize_plan_payload_dict(data: Dict[str, Any]) -> Dict[str, Any]:
         dt = dict(out["delete_target"])
         tt = re.sub(r"[\s\-]+", "_", _strip_accents(str(dt.get("target_type") or "TASK")).upper().strip())
         dt["target_type"] = {"EVENT": "FIXED_EVENT", "CLASS": "FIXED_EVENT", "FIXED": "FIXED_EVENT", "ALL": "ALL_TASKS"}.get(tt, tt)
+        raw_tids = dt.get("target_ids")
+        if isinstance(raw_tids, str):
+            dt["target_ids"] = [raw_tids.strip()] if raw_tids.strip() else []
+        elif isinstance(raw_tids, list):
+            dt["target_ids"] = [str(x).strip() for x in raw_tids if str(x or "").strip()]
+        elif raw_tids is None:
+            dt["target_ids"] = []
         out["delete_target"] = dt
 
     if isinstance(out.get("complete_target"), dict):
@@ -2348,47 +2364,42 @@ def plan_chat_turn_with_llm(
     if pref in ("gemini", "deepseek") and pref in order:
         order = [pref] + [p for p in order if p != pref]
 
-    prev_ds_env = os.environ.get("DEEPSEEK_API_KEY")
     ds_override_clean = _clean_api_key_input(str(deepseek_api_key_override or ""))
-    if ds_override_clean and not prev_ds_env:
-        os.environ["DEEPSEEK_API_KEY"] = ds_override_clean
 
     first_error: Dict[str, Any] = {}
     user_ctx_cache: Optional[str] = None
-    try:
-        for provider in order:
-            prov_err: Dict[str, Any] = {}
-            if provider == "gemini":
-                res = _plan_with_gemini(
-                    **turn_kwargs,
-                    api_key_override=api_key_override,
-                    error_out=prov_err,
-                    workspace_id=workspace_id,
-                )
-            else:
-                if not llm_providers.is_provider_configured(provider):
-                    continue
-                if user_ctx_cache is None:
-                    user_ctx_cache = build_chat_brain_user_context(**turn_kwargs)
-                res = llm_providers.plan_with_openai_compatible(
-                    provider,
-                    system_instruction=build_chat_brain_system_instruction(),
-                    user_context=user_ctx_cache,
-                    prompt=prompt,
-                    workspace_id=workspace_id,
-                    parse_fn=_parse_plan_from_text,
-                    chat_history=chat_history,
-                    error_out=prov_err,
-                )
-            if res is not None:
-                if error_out is not None:
-                    error_out.clear()
-                return res
-            if prov_err and not first_error:
-                first_error = dict(prov_err)
-    finally:
-        if ds_override_clean and not prev_ds_env:
-            os.environ.pop("DEEPSEEK_API_KEY", None)
+    for provider in order:
+        prov_err: Dict[str, Any] = {}
+        if provider == "gemini":
+            res = _plan_with_gemini(
+                **turn_kwargs,
+                api_key_override=api_key_override,
+                error_out=prov_err,
+                workspace_id=workspace_id,
+            )
+        else:
+            ds_key_arg = ds_override_clean if provider == "deepseek" and ds_override_clean else None
+            if not llm_providers.is_provider_configured(provider, api_key_override=ds_key_arg):
+                continue
+            if user_ctx_cache is None:
+                user_ctx_cache = build_chat_brain_user_context(**turn_kwargs)
+            res = llm_providers.plan_with_openai_compatible(
+                provider,
+                system_instruction=build_chat_brain_system_instruction(),
+                user_context=user_ctx_cache,
+                prompt=prompt,
+                workspace_id=workspace_id,
+                parse_fn=_parse_plan_from_text,
+                chat_history=chat_history,
+                error_out=prov_err,
+                api_key_override=ds_key_arg,
+            )
+        if res is not None:
+            if error_out is not None:
+                error_out.clear()
+            return res
+        if prov_err and not first_error:
+            first_error = dict(prov_err)
 
     if error_out is not None and first_error:
         error_out.update(first_error)
