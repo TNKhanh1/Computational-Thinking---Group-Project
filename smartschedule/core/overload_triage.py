@@ -353,11 +353,23 @@ class OverloadTriageEngine:
             or cloned_tasks[-1].task_id
         )
 
-        target_idx = 0
-        for idx, t in enumerate(cloned_tasks):
-            if t.task_id == resolved_target_id:
-                target_idx = idx
-                break
+        target_idx: Optional[int] = None
+        if resolved_target_id:
+            for idx, t in enumerate(cloned_tasks):
+                if t.task_id == resolved_target_id:
+                    target_idx = idx
+                    break
+        elif cloned_tasks:
+            target_idx = 0
+
+        if target_idx is None:
+            return cloned_tasks, {
+                "option_id": resolved_id,
+                "code": resolved_code,
+                "task_id": resolved_target_id,
+                "action": "NO_OP",
+                "description": f"Không tìm thấy công việc '{resolved_target_id}' để áp dụng phương án.",
+            }
         target_task = cloned_tasks[target_idx]
 
         if resolved_code == "SKIP_HABIT":
@@ -391,8 +403,13 @@ class OverloadTriageEngine:
                 floor_min = max(15, min(target_task.min_chunk_min, 45))
                 cut = round_up_to_15(shortage_min) if shortage_min > 0 else round_up_to_15(old_dur // 2)
                 new_dur = max(floor_min, old_dur - cut)
+                if new_dur >= old_dur and old_dur > 15:
+                    new_dur = max(15, old_dur - 15)
             new_dur = max(15, min(old_dur, round_up_to_15(new_dur)))
             target_task.duration_min = new_dur
+            target_task.buffer_mode = "NONE"
+            target_task.buffer_multiplier = 1.0
+            target_task.model_fields_set.update({"buffer_mode", "buffer_multiplier"})
             if new_dur <= 90:
                 target_task.min_chunk_min = min(45, new_dur)
                 target_task.max_chunk_min = max(45, new_dur)
