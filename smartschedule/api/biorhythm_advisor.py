@@ -67,7 +67,7 @@ def build_human_biorhythm_summary(
 
     default_levels = {
         "MORNING": (3, 2, 1, 1),
-        "AFTERNOON": (2, 3, 2, 1),
+        "AFTERNOON": (2, 3, 1, 1),
         "EVENING": (1, 2, 3, 2),
         "BALANCED": (3, 2, 2, 1),
     }.get(focus_pref, (3, 2, 2, 1))
@@ -101,16 +101,19 @@ def build_human_biorhythm_summary(
     est_habit = str(commitments.get("estimate_habit") or "SOMETIMES").upper()
     buf_mode = str(commitments.get("buffer_mode") or "HABIT").upper()
     alpha_h = commitments.get("alpha_heavy")
-    if isinstance(alpha_h, (int, float)) and alpha_h >= 1.0:
-        eff_mult = float(alpha_h)
-    elif buf_mode == "COGNITIVE_LOAD":
-        eff_mult = 1.35
+    if buf_mode == "COGNITIVE_LOAD":
+        if isinstance(alpha_h, (int, float)) and alpha_h >= 1.0:
+            eff_mult = float(alpha_h)
+        else:
+            eff_mult = 1.35
+    elif buf_mode in ("NONE", "OFF", "DISABLED", "NO_BUFFER"):
+        eff_mult = 1.00
     elif est_habit == "OFTEN":
-        eff_mult = 1.50
+        eff_mult = 1.25
     elif est_habit == "RARELY":
         eff_mult = 1.00
     else:
-        eff_mult = 1.25
+        eff_mult = 1.10
 
     extra_pct = int(round((eff_mult - 1.0) * 100))
     ex_60_min = _snap_15(60 * eff_mult)
@@ -119,7 +122,7 @@ def build_human_biorhythm_summary(
         if ex_60_min >= 60 and ex_60_min % 60 > 0
         else (f"{ex_60_min // 60} tiếng" if ex_60_min >= 60 else f"{ex_60_min} phút")
     )
-    if extra_pct == 0:
+    if extra_pct == 0 or ex_60_min <= 60:
         buffer_title = "1 tiếng → đúng 1 tiếng"
     else:
         buffer_title = f"1 tiếng → dành {ex_60_str}"
@@ -301,7 +304,7 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     focus_cur = str(base_comm.get("focus_preference") or ep_cur.get("focus_preference") or "BALANCED").upper()
     defaults = {
         "MORNING": [3, 2, 1, 1],
-        "AFTERNOON": [2, 3, 2, 1],
+        "AFTERNOON": [2, 3, 1, 1],
         "EVENING": [1, 2, 3, 2],
         "BALANCED": [3, 2, 2, 1],
     }.get(focus_cur, [3, 2, 2, 1])
@@ -383,7 +386,7 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # 2) Overrun / Buffer calibration
     cur_est_habit = str(base_comm.get("estimate_habit") or "SOMETIMES").upper()
-    cur_alpha = float(base_comm.get("alpha_heavy") or (1.30 if cur_est_habit == "OFTEN" else 1.15 if cur_est_habit == "SOMETIMES" else 1.0))
+    cur_alpha = float(base_comm.get("alpha_heavy") or HABIT_COGNITIVE_ALPHAS.get(cur_est_habit, (1.15, 1.25))[1])
     next_alpha = cur_alpha
     next_habit = cur_est_habit
 
@@ -460,7 +463,7 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
     return {
         "ok": True,
-        "headline_vi": " vài điều mình nhận thấy từ tuần vừa qua của bạn:",
+        "headline_vi": "Vài điều mình nhận thấy từ tuần vừa qua của bạn:",
         "conclusions_vi": conclusions,
         "telemetry": {
             "missed_by_period": missed_counts,
@@ -681,7 +684,10 @@ def reschedule_unconfirmed_past_task(
         pinned_blocks=pin_models,
     )
 
-    unplaced_ids = {u.task_id for u in out.unplaced_tasks}
+    unplaced_ids = {
+        str(u.get("task_id") if isinstance(u, dict) else getattr(u, "task_id", ""))
+        for u in (out.unplaced_tasks or [])
+    }
     if str(target_task_dict.get("task_id")) in unplaced_ids and mode == "AUTO_TRY":
         # Even though raw free slots existed, constraints (e.g. max daily cap / min chunk) prevented placement -> offer rescue!
         return {

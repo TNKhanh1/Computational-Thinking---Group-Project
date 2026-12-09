@@ -320,3 +320,95 @@ def test_disruption_overload_suggestion_mapping_and_tray_auto_place_source():
     assert '"start_slot": -1' in src_opt and "tray_bids" in src_opt
     src_handlers = (REPO_ROOT / "smartschedule" / "api" / "chat" / "handlers.py").read_text(encoding="utf-8")
     assert "deferred_conflicts" in src_handlers and 'actual_clock_tokens.add(str(_dc["start_time"]))' in src_handlers
+
+
+# ---------------------------------------------------------------------------
+# Commit 4: Biorhythm unplaced dict crash & HABIT summary/defaults alignment
+# ---------------------------------------------------------------------------
+
+
+def test_reschedule_unconfirmed_past_task_handles_unplaced_dict(monkeypatch):
+    from types import SimpleNamespace
+    from smartschedule.api import biorhythm_advisor
+
+    profile = _default_profile(now="2026-11-02T10:00:00+07:00")
+    past_block = {
+        "block_id": "BLK_PAST_1",
+        "task_id": "T_UNCONF",
+        "title": "Ôn tập Chương 1",
+        "duration_min": 60,
+        "deadline_day": "Wednesday",
+        "deadline_time": "23:59",
+    }
+    monkeypatch.setattr(
+        biorhythm_advisor.ScheduleController,
+        "solve_adaptive",
+        staticmethod(
+            lambda **kwargs: (
+                SimpleNamespace(
+                    blocks=[],
+                    unplaced_tasks=[{"task_id": "T_UNCONF", "reason": "Test unplaced dict"}],
+                ),
+                "SCORED_GREEDY",
+                {},
+            )
+        ),
+    )
+    res = biorhythm_advisor.reschedule_unconfirmed_past_task(
+        {
+            "commitments": profile.model_dump(mode="json"),
+            "past_block": past_block,
+            "tasks": [],
+            "pinned_blocks": [],
+            "mode": "AUTO_TRY",
+        }
+    )
+    assert res["ok"] is False
+    assert res["status"] == "DEADLINE_CONFLICT"
+
+
+def test_biorhythm_summary_habit_multipliers_and_afternoon_default():
+    from smartschedule.api.biorhythm_advisor import (
+        build_human_biorhythm_summary,
+        evaluate_weekly_biorhythm_review,
+    )
+
+    # HABIT + RARELY (1.00) -> "1 tiếng → đúng 1 tiếng"
+    s_rarely = build_human_biorhythm_summary(
+        {"buffer_mode": "HABIT", "estimate_habit": "RARELY", "alpha_heavy": 1.35}
+    )
+    assert s_rarely["cards"][1]["value_vi"] == "1 tiếng → đúng 1 tiếng"
+
+    # HABIT + SOMETIMES (1.10 -> 66m snapped to 60m) -> "1 tiếng → đúng 1 tiếng" (NOT "dành 1 tiếng")
+    s_sometimes = build_human_biorhythm_summary(
+        {"buffer_mode": "HABIT", "estimate_habit": "SOMETIMES", "alpha_heavy": 1.35}
+    )
+    assert s_sometimes["cards"][1]["value_vi"] == "1 tiếng → đúng 1 tiếng"
+
+    # HABIT + OFTEN (1.25 -> 75m) -> "1 tiếng → dành 1 tiếng 15 phút"
+    s_often = build_human_biorhythm_summary(
+        {"buffer_mode": "HABIT", "estimate_habit": "OFTEN", "alpha_heavy": 1.35}
+    )
+    assert s_often["cards"][1]["value_vi"] == "1 tiếng → dành 1 tiếng 15 phút"
+
+    # AFTERNOON default fallback gives evening_level == 1 (matches CircadianEnergyProfile)
+    s_aft = build_human_biorhythm_summary({"focus_preference": "AFTERNOON", "energy_profile": {}})
+    ev_bar = [b for b in s_aft["period_mood_bars"] if b["key"] == "EVENING"][0]
+    assert ev_bar["level"] == 1
+
+    # Weekly review headline has no leading whitespace and uses HABIT_COGNITIVE_ALPHAS[1] fallback
+    wk = evaluate_weekly_biorhythm_review(
+        {
+            "workspace_id": "audit_wk_test",
+            "commitments": {
+                "focus_preference": "AFTERNOON",
+                "estimate_habit": "OFTEN",
+                "alpha_heavy": None,
+                "energy_profile": {},
+            },
+            "feelings": {},
+        }
+    )
+    assert not wk["headline_vi"].startswith(" ")
+    assert wk["updated_commitments"]["alpha_heavy"] == 1.5
+    assert wk["updated_commitments"]["energy_profile"]["evening_level"] == 1
