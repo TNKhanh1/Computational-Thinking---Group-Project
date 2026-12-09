@@ -511,12 +511,17 @@ export function computeBufferPreview(durationMin, cognitiveLoad, profile) {
   let mult = 1.0;
   if (mode === "COGNITIVE_LOAD") {
     mult = Number(cognitiveLoad) === 3 ? Number(profile?.alpha_heavy || 1.35) : Number(profile?.alpha_light || 1.2);
+  } else if (mode === "NONE" || mode === "OFF" || mode === "DISABLED" || mode === "NO_BUFFER") {
+    mult = 1.0;
   } else if (profile?.estimate_habit === "OFTEN") {
     mult = 1.25;
   } else if (profile?.estimate_habit === "SOMETIMES") {
     mult = 1.1;
   }
-  const planned = Math.ceil((raw * mult) / 15) * 15;
+  const planned =
+    mode === "COGNITIVE_LOAD"
+      ? Math.ceil((raw * mult) / 15) * 15
+      : Math.max(Math.ceil(raw / 15) * 15, Math.round((raw * mult) / 15) * 15);
   return { raw, mult, planned };
 }
 

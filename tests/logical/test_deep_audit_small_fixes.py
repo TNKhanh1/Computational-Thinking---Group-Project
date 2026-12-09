@@ -555,3 +555,27 @@ def test_biorhythm_ui_night_pct_sleep_validation_and_timer_guards():
     wk_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "past-and-weekly-review.js").read_text(encoding="utf-8")
     assert "autoAdvanceTimer" in wk_js
     assert "expectedStep" in wk_js
+
+
+# ---------------------------------------------------------------------------
+# Commit 7: COGNITIVE_LOAD alpha restore, M7 calibration guard & buffer preview
+# ---------------------------------------------------------------------------
+
+
+def test_ui_buffer_preview_onboarding_calibration_and_input_drawer_guards():
+    drawer_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "input-drawer.js").read_text(encoding="utf-8")
+    assert "!(Number(state.commitments.alpha_light) > 1.0)" in drawer_js
+    assert "!(Number(state.commitments.alpha_heavy) > 1.0)" in drawer_js
+
+    app_js = (REPO_ROOT / "smartschedule" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "!Number.isFinite(recLight) || !Number.isFinite(recHeavy) || recLight < 1.0 || recHeavy < 1.0" in app_js
+    assert 'pushUndoSnapshot(state, "áp dụng hệ số đệm M7")' in app_js
+
+    utils_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "utils.js").read_text(encoding="utf-8")
+    assert 'mode === "NONE" || mode === "OFF" || mode === "DISABLED" || mode === "NO_BUFFER"' in utils_js
+    assert 'mode === "COGNITIVE_LOAD"' in utils_js and "Math.round((raw * mult) / 15) * 15" in utils_js
+
+    onb_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "onboarding.js").read_text(encoding="utf-8")
+    assert "return diff === 0 ? 0 : diff;" in onb_js
+    assert "sleepMin < 360 || sleepMin > 16 * 60" in onb_js
+    assert "(×1.00)" in onb_js and "(×1.15–1.25)" in onb_js and "(×1.25–1.50)" in onb_js

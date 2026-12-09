@@ -13,7 +13,7 @@ function _sleepDurationMin(startHHMM, endHHMM) {
   const sMin = sh * 60 + (sm || 0);
   const eMin = eh * 60 + (em || 0);
   const diff = (eMin - sMin + 1440) % 1440;
-  return diff === 0 ? 1440 : diff;
+  return diff === 0 ? 0 : diff;
 }
 
 export function renderOnboardingModal(modalEl, callbacks) {
@@ -58,9 +58,9 @@ export function renderOnboardingModal(modalEl, callbacks) {
           <div class="field">
             <label for="onboardEstimateHabit">Thói quen ước lượng giờ</label>
             <select id="onboardEstimateHabit" class="select">
-              <option value="RARELY">Hiếm khi trễ (×1.10)</option>
-              <option value="SOMETIMES" selected>Thỉnh thoảng lố (×1.20)</option>
-              <option value="OFTEN">Hay làm lâu hơn (×1.35)</option>
+              <option value="RARELY">Hiếm khi trễ (×1.00)</option>
+              <option value="SOMETIMES" selected>Thỉnh thoảng lố (×1.15–1.25)</option>
+              <option value="OFTEN">Hay làm lâu hơn (×1.25–1.50)</option>
             </select>
           </div>
         </div>
@@ -90,9 +90,14 @@ export function renderOnboardingModal(modalEl, callbacks) {
     const sleepStart = body.querySelector("#onboardSleepStart")?.value || "23:30";
     const sleepEnd = body.querySelector("#onboardSleepEnd")?.value || "06:30";
     const sleepMin = _sleepDurationMin(sleepStart, sleepEnd);
-    if (sleepMin < 360) {
+    if (sleepMin < 360 || sleepMin > 16 * 60) {
       if (errEl) {
-        errEl.textContent = `Giờ ngủ chỉ có ${(sleepMin / 60).toFixed(1)} tiếng — hệ thống bảo vệ tối thiểu 6 tiếng (360 phút) mỗi đêm.`;
+        errEl.textContent =
+          sleepMin === 0
+            ? "Giờ đi ngủ và giờ thức dậy phải khác nhau (6–16 tiếng mỗi đêm)."
+            : sleepMin > 16 * 60
+              ? `Giờ ngủ ${(sleepMin / 60).toFixed(1)} tiếng vượt quá 16 tiếng — hãy kiểm tra lại.`
+              : `Giờ ngủ chỉ có ${(sleepMin / 60).toFixed(1)} tiếng — hệ thống bảo vệ tối thiểu 6 tiếng (360 phút) mỗi đêm.`;
         errEl.hidden = false;
       }
       return;

@@ -975,6 +975,8 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
     const strat = bodyEl.querySelector("#inpBufferStrategy").value;
     if (strat === "COGNITIVE_LOAD") {
       state.commitments.buffer_mode = "COGNITIVE_LOAD";
+      if (!(Number(state.commitments.alpha_light) > 1.0)) state.commitments.alpha_light = 1.2;
+      if (!(Number(state.commitments.alpha_heavy) > 1.0)) state.commitments.alpha_heavy = 1.35;
     } else if (strat === "HABIT_OFTEN") {
       state.commitments.buffer_mode = "HABIT";
       state.commitments.estimate_habit = "OFTEN";

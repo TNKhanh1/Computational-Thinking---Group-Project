@@ -3057,6 +3057,8 @@ async function applyRecommendedCalibrationAlpha() {
   if (!cal?.ready_to_apply || !state.commitments) return;
   const recLight = Number(cal.recommended_alpha_light);
   const recHeavy = Number(cal.recommended_alpha_heavy);
+  if (!Number.isFinite(recLight) || !Number.isFinite(recHeavy) || recLight < 1.0 || recHeavy < 1.0) return;
+  pushUndoSnapshot(state, "áp dụng hệ số đệm M7");
   state.commitments.buffer_mode = "COGNITIVE_LOAD";
   state.commitments.alpha_light = recLight;
   state.commitments.alpha_heavy = recHeavy;
@@ -4268,9 +4270,16 @@ function buildUltraShortRulesHtml() {
 
   const est = String(comm.estimate_habit || "SOMETIMES").toUpperCase();
   const bufMode = String(comm.buffer_mode || "HABIT").toUpperCase();
-  const effMult = Number(
-    comm.alpha_heavy || (bufMode === "COGNITIVE_LOAD" ? 1.35 : est === "OFTEN" ? 1.5 : est === "RARELY" ? 1.0 : 1.25)
-  );
+  const effMult =
+    bufMode === "COGNITIVE_LOAD"
+      ? Number(comm.alpha_heavy || 1.35)
+      : bufMode === "NONE" || bufMode === "OFF" || bufMode === "DISABLED" || bufMode === "NO_BUFFER"
+        ? 1.0
+        : est === "OFTEN"
+          ? 1.25
+          : est === "RARELY"
+            ? 1.0
+            : 1.1;
   const exMin = Math.max(60, Math.round((60 * effMult) / 15) * 15);
   const bufStr =
     exMin === 60
