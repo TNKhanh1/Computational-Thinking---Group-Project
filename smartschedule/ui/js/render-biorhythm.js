@@ -656,6 +656,7 @@ export function renderBiorhythmView(container, callbacks) {
           <button type="button" class="btn btn-sm" id="btnBioPresetMorning" title="Ưu tiên buổi sáng">🌅 Sáng sớm</button>
           <button type="button" class="btn btn-sm" id="btnBioPresetEvening" title="Ưu tiên buổi tối">🌙 Cú đêm</button>
           <button type="button" class="btn btn-sm" id="btnBioManageHabits" title="Chỉnh thói quen & giấc ngủ">⚙️ Thói quen</button>
+          <button type="button" class="btn btn-sm" id="btnBioExportPdf" title="Xuất hồ sơ mô phỏng nhịp sinh học ra file PDF">📄 Xuất PDF</button>
           <button type="button" class="btn btn-primary" id="btnBioJumpCalendar">${ICONS.calendar} Xem lịch tuần</button>
         </div>
       </header>
@@ -712,6 +713,7 @@ export function renderBiorhythmView(container, callbacks) {
   container.querySelector("#btnBioPresetMorning")?.addEventListener("click", () => applyBioPreset("MORNING", "Sáng sớm"));
   container.querySelector("#btnBioPresetEvening")?.addEventListener("click", () => applyBioPreset("EVENING", "Buổi tối"));
   container.querySelector("#btnBioManageHabits")?.addEventListener("click", () => callbacks.onOpenHabitsTab?.());
+  container.querySelector("#btnBioExportPdf")?.addEventListener("click", () => callbacks.onExportFile?.("pdf_biorhythm"));
 
   const sleepStartInp = container.querySelector("#inpUserSleepStart");
   const sleepEndInp = container.querySelector("#inpUserSleepEnd");

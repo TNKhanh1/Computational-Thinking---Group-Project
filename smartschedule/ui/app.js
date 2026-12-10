@@ -2254,6 +2254,12 @@ async function handleApplyOverloadPreview() {
 
 async function handleExport(fmt) {
   closeAllPopovers();
+  const prettyDownloadMeta = {
+    xlsx: { filename: "smartschedule_lich_tuan.xlsx", label: "Excel (.xlsx)" },
+    pdf_schedule: { filename: "smartschedule_lich_tuan.pdf", label: "PDF Lịch tuần" },
+    pdf: { filename: "smartschedule_lich_tuan.pdf", label: "PDF Lịch tuần" },
+    pdf_biorhythm: { filename: "smartschedule_nhip_sinh_hoc.pdf", label: "PDF Nhịp sinh học" },
+  }[fmt];
   try {
     const blob = await api.exportFile(fmt, {
       commitments: state.commitments,
@@ -2264,14 +2270,21 @@ async function handleExport(fmt) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `smartschedule_${state.activeSolver.toLowerCase()}.${fmt}`;
+    a.download = prettyDownloadMeta
+      ? prettyDownloadMeta.filename
+      : `smartschedule_${state.activeSolver.toLowerCase()}.${fmt}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast(`Đã xuất tệp .${fmt} thành công.`, "ok");
+    showToast(
+      prettyDownloadMeta
+        ? `Đã xuất ${prettyDownloadMeta.label} thành công.`
+        : `Đã xuất tệp .${fmt} thành công.`,
+      "ok"
+    );
   } catch (err) {
-    showToast(`Lỗi xuất .${fmt}: ${err.message}`, "danger");
+    showToast(`Lỗi xuất ${prettyDownloadMeta ? prettyDownloadMeta.label : `.${fmt}`}: ${err.message}`, "danger");
   }
 }
 
@@ -2545,6 +2558,7 @@ function renderAll() {
     onOpenListView: () => setActiveView("list"),
     onOpenBiorhythmView: () => setActiveView("biorhythm"),
     onOpenHabitsTab: () => openInputModal("profile"),
+    onExportFile: (fmt) => handleExport(fmt),
     onOpenTaskTracker: (tab = "unfinished") => openTaskTrackerModal(tab, sharedCallbacks),
     onCompleteTaskFromTracker: (item) => handleCompleteTaskFromTracker(item),
     onCommitAttachmentSubtasks: (pl) => handleCommitAttachmentSubtasks(pl),
@@ -4233,6 +4247,9 @@ function wireStaticListeners() {
   document.getElementById("btnExportIcs")?.addEventListener("click", () => handleExport("ics"));
   document.getElementById("btnExportCsv")?.addEventListener("click", () => handleExport("csv"));
   document.getElementById("btnExportJson")?.addEventListener("click", () => handleExport("json"));
+  document.getElementById("btnExportXlsx")?.addEventListener("click", () => handleExport("xlsx"));
+  document.getElementById("btnExportPdfSchedule")?.addEventListener("click", () => handleExport("pdf_schedule"));
+  document.getElementById("btnExportPdfBiorhythm")?.addEventListener("click", () => handleExport("pdf_biorhythm"));
   document.getElementById("btnClearAllChats")?.addEventListener("click", async () => {
     closeAllPopovers();
     state.chatMessages = [];

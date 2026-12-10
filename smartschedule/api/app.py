@@ -34,6 +34,11 @@ from smartschedule.core.calibration import compute_ewma_calibration, format_pilo
 from smartschedule.core.controller import ScheduleController
 from smartschedule.core.cross_week_adapter import adapt_preferences_for_next_week
 from smartschedule.core.exporter import export_to_csv, export_to_ics, export_to_json
+from smartschedule.core.pretty_exporter import (
+    export_biorhythm_to_pdf,
+    export_schedule_to_pdf,
+    export_to_xlsx,
+)
 from smartschedule.core.ics_importer import parse_ics_calendar
 from smartschedule.core.models import (
     CommitmentsProfile,
@@ -843,6 +848,27 @@ def api_export_schedule(fmt: str, payload: Dict[str, Any] = Body(...)):
                 content=json_text,
                 media_type="application/json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="schedule_output.json"'},
+            )
+        elif fmt_clean == "xlsx":
+            xlsx_bytes = export_to_xlsx(schedule, profile=profile, tasks=tasks)
+            return Response(
+                content=xlsx_bytes,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": 'attachment; filename="smartschedule_lich_tuan.xlsx"'},
+            )
+        elif fmt_clean in ("pdf_schedule", "pdf"):
+            pdf_bytes = export_schedule_to_pdf(schedule, profile=profile, tasks=tasks)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": 'attachment; filename="smartschedule_lich_tuan.pdf"'},
+            )
+        elif fmt_clean == "pdf_biorhythm":
+            pdf_bytes = export_biorhythm_to_pdf(profile=profile, tasks=tasks, schedule=schedule)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": 'attachment; filename="smartschedule_nhip_sinh_hoc.pdf"'},
             )
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported export format: {fmt}")
