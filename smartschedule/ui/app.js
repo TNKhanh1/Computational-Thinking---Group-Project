@@ -58,6 +58,7 @@ import {
   getVerdictBadge,
   getWakeBufferSegmentsForDay,
   humanizeWeekdaysVi,
+  mergeImportedIcsItems,
   minToHHMM,
   normalizeEvaluation,
   parseHHMMToMin,
@@ -3748,25 +3749,35 @@ async function handleDeleteFixedEvent(eventId) {
 }
 
 async function handleImportIcsFile(filename, content, channel = "main") {
-  if (!content) return;
-  pushUndoSnapshot(state, `nhập lịch ${filename}`);
+  if (!String(content || "").trim()) {
+    showToast("Tệp .ics trống hoặc không chứa nội dung hợp lệ.", "danger");
+    return;
+  }
   try {
     const parsed = await api.importIcs(content);
     const fixedAdded = Array.isArray(parsed.fixed_events) ? parsed.fixed_events : [];
     const tasksAdded = Array.isArray(parsed.tasks) ? parsed.tasks : [];
-    state.commitments.fixed_events = [...(state.commitments.fixed_events || []), ...fixedAdded];
-    state.tasks = [...(state.tasks || []), ...tasksAdded];
+    const merged = mergeImportedIcsItems(state.commitments.fixed_events, state.tasks, fixedAdded, tasksAdded);
     const targetStream = channel === "copilot" ? state.copilotMessages : state.chatMessages;
+    if (merged.addedFixedCount === 0 && merged.addedTaskCount === 0) {
+      showToast("📅 Toàn bộ sự kiện trong tệp .ics đã có sẵn trên lịch (không thêm trùng).", "ok");
+      return;
+    }
+    pushUndoSnapshot(state, `nhập lịch ${filename}`);
+    state.commitments.fixed_events = merged.fixedEvents;
+    state.tasks = merged.tasks;
+    const skippedTotal = merged.skippedFixedCount + merged.skippedTaskCount;
+    const skipNote = skippedTotal > 0 ? ` (bỏ qua **${skippedTotal}** mục trùng)` : "";
     targetStream.push({
       id: `a_${Date.now()}`,
       role: "assistant",
-      text: `Đã đọc tệp **${filename}**: thêm **${fixedAdded.length}** lịch cố định và **${tasksAdded.length}** deadline vào lịch tuần của bạn.`,
+      text: `Đã đọc tệp **${filename}**: thêm **${merged.addedFixedCount}** lịch cố định và **${merged.addedTaskCount}** deadline vào lịch tuần của bạn${skipNote}.`,
       postActions: [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }],
     });
     invalidateSolverCaches();
     await solveActiveSolver(true);
     await persistWorkspace(true);
-    showToast(`📅 Đã nhập ${fixedAdded.length} lịch cố định & ${tasksAdded.length} deadline.`, "ok", {
+    showToast(`📅 Đã nhập ${merged.addedFixedCount} lịch cố định & ${merged.addedTaskCount} deadline.`, "ok", {
       onUndo: handleUndo,
     });
   } catch (err) {

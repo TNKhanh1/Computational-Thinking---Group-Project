@@ -591,3 +591,74 @@ export function renderAttachmentBoxHtml(
       ${removeBtn}
     </div>`;
 }
+
+
+export function mergeImportedIcsItems(existingFixed = [], existingTasks = [], importedFixed = [], importedTasks = []) {
+  const baseFixed = Array.isArray(existingFixed) ? [...existingFixed] : [];
+  const baseTasks = Array.isArray(existingTasks) ? [...existingTasks] : [];
+  const canonDays = (daySpec) => {
+    const raw = Array.isArray(daySpec) ? daySpec : String(daySpec || "").split(",");
+    return raw.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean).sort().join(",");
+  };
+  const fixedSig = (ev) =>
+    `${String(ev?.title || "").trim().toLowerCase()}|${String(ev?.start_time || "").trim()}|${String(ev?.end_time || "").trim()}|${canonDays(ev?.day_of_week)}`;
+  const taskSig = (t) =>
+    `${String(t?.title || "").trim().toLowerCase()}|${t?.due ? String(t.due).trim() : `${String(t?.deadline_day || "").trim().toLowerCase()}@${String(t?.deadline_time || "23:59").trim()}`}`;
+
+  const seenFixedSigs = new Set(baseFixed.map(fixedSig));
+  const usedFixedIds = new Set(baseFixed.map((e) => String(e?.event_id || "")).filter(Boolean));
+  const seenTaskSigs = new Set(baseTasks.map(taskSig));
+  const usedTaskIds = new Set(baseTasks.map((t) => String(t?.task_id || "")).filter(Boolean));
+
+  const nextUniqueId = (rawId, usedSet, fallbackPrefix) => {
+    const base = String(rawId || `${fallbackPrefix}_${usedSet.size + 1}`).trim() || `${fallbackPrefix}_1`;
+    if (!usedSet.has(base)) {
+      usedSet.add(base);
+      return base;
+    }
+    let idx = 2;
+    while (usedSet.has(`${base}_${idx}`)) idx += 1;
+    const candidate = `${base}_${idx}`;
+    usedSet.add(candidate);
+    return candidate;
+  };
+
+  let addedFixedCount = 0;
+  let skippedFixedCount = 0;
+  for (const ev of importedFixed || []) {
+    if (!ev || typeof ev !== "object") continue;
+    const sig = fixedSig(ev);
+    if (seenFixedSigs.has(sig)) {
+      skippedFixedCount += 1;
+      continue;
+    }
+    seenFixedSigs.add(sig);
+    const eid = nextUniqueId(ev.event_id, usedFixedIds, "ICS_EV");
+    baseFixed.push({ ...ev, event_id: eid });
+    addedFixedCount += 1;
+  }
+
+  let addedTaskCount = 0;
+  let skippedTaskCount = 0;
+  for (const t of importedTasks || []) {
+    if (!t || typeof t !== "object") continue;
+    const sig = taskSig(t);
+    if (seenTaskSigs.has(sig)) {
+      skippedTaskCount += 1;
+      continue;
+    }
+    seenTaskSigs.add(sig);
+    const tid = nextUniqueId(t.task_id, usedTaskIds, "ICS_T");
+    baseTasks.push({ ...t, task_id: tid });
+    addedTaskCount += 1;
+  }
+
+  return {
+    fixedEvents: baseFixed,
+    tasks: baseTasks,
+    addedFixedCount,
+    addedTaskCount,
+    skippedFixedCount,
+    skippedTaskCount,
+  };
+}

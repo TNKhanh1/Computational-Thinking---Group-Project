@@ -26,6 +26,7 @@ import {
   fmtISODate,
   getSleepSegmentsForDay,
   humanizeWeekdaysVi,
+  mergeImportedIcsItems,
   parseWeekStartDate,
 } from "./utils.js";
 
@@ -817,12 +818,22 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
 
   bodyEl.querySelector("#btnApplyIcsImport")?.addEventListener("click", () => {
     if (!icsPreviewData) return;
-    state.commitments.fixed_events = [...(state.commitments.fixed_events || []), ...(icsPreviewData.fixed_events || [])];
-    state.tasks = [...state.tasks, ...(icsPreviewData.tasks || [])];
+    const merged = mergeImportedIcsItems(
+      state.commitments.fixed_events,
+      state.tasks,
+      icsPreviewData.fixed_events || [],
+      icsPreviewData.tasks || []
+    );
+    state.commitments.fixed_events = merged.fixedEvents;
+    state.tasks = merged.tasks;
     icsPreviewData = null;
     invalidateSolverCaches();
     renderInputModal(modalRoot, callbacks);
-    callbacks.onDataMutated("Đã nạp dữ liệu từ tệp .ics vào lịch.");
+    callbacks.onDataMutated(
+      merged.addedFixedCount + merged.addedTaskCount > 0
+        ? `Đã nạp ${merged.addedFixedCount} lịch cố định & ${merged.addedTaskCount} deadline từ tệp .ics.`
+        : "Toàn bộ sự kiện trong tệp .ics đã có sẵn trên lịch."
+    );
   });
   bodyEl.querySelector("#btnDiscardIcs")?.addEventListener("click", () => {
     icsPreviewData = null;
