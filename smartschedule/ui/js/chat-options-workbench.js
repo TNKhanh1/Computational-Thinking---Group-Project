@@ -85,7 +85,13 @@ export function renderDailyProgressBar() {
 
   const activeTasksCount = (state.tasks || []).length;
   const totalFinishedCount = (state.completedHistory || []).length;
-  const totalUnfinishedCount = activeTasksCount + (state.unconfirmedPastBlocks || []).length;
+  const activeTaskIds = new Set((state.tasks || []).map((t) => String(t.task_id || "")));
+  const uniquePastCount = new Set(
+    (state.unconfirmedPastBlocks || [])
+      .map((b) => String(b.task_id || b.block_id || ""))
+      .filter((id) => id && !activeTaskIds.has(id))
+  ).size;
+  const totalUnfinishedCount = activeTasksCount + uniquePastCount;
 
   const statusLabel =
     totalToday > 0
@@ -1209,9 +1215,9 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     const e = root.querySelector("#inpWbSleepEnd")?.value || "06:30";
     const [sh, sm] = s.split(":").map(Number);
     const [eh, em] = e.split(":").map(Number);
-    const diffMin = ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440 || 1440;
-    if (diffMin < 360) {
-      callbacks.onToast?.("Giờ ngủ cần ít nhất 6 tiếng mỗi đêm.", "danger");
+    const diffMin = s === e ? 0 : ((eh * 60 + (em || 0)) - (sh * 60 + (sm || 0)) + 1440) % 1440;
+    if (diffMin < 360 || diffMin > 960) {
+      callbacks.onToast?.("Giờ ngủ hợp lệ phải từ 6 đến 16 tiếng mỗi đêm.", "danger");
       return;
     }
     wbState.commitments.sleep_schedule = {
@@ -1531,9 +1537,11 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       const dayEn = dayIdx >= 7 ? `Next ${WEEKDAYS_EN[dayIdx % 7]}` : WEEKDAYS_EN[dayIdx % 7];
       // Ensure cell's rolling deadline covers the explicitly dropped day (`Q6`)
       const dropDayDateIso = fmtISODate(addDays(parseWeekStartDate(wbState.commitments?.planning_week_start), dayIdx));
+      let prevTrayDue = null;
       if (dragData.source === "TRAY") {
         const tc = wbState.trayCells.find((c) => c.cell_id === dragData.id);
         if (tc && (!tc.due || String(tc.due).slice(0, 10) < dropDayDateIso)) {
+          prevTrayDue = { tc, due: tc.due, deadline_day: tc.deadline_day };
           tc.due = `${dropDayDateIso}T23:59:00+07:00`;
           tc.deadline_day = null;
         }
@@ -1553,6 +1561,10 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
         });
 
         if (!res.ok && res.collision) {
+          if (prevTrayDue) {
+            prevTrayDue.tc.due = prevTrayDue.due;
+            prevTrayDue.tc.deadline_day = prevTrayDue.deadline_day;
+          }
           callbacks.onToast?.(`🚫 ${res.collision.reason_vi}`, "danger");
           _flashCollisionElement(root, res.collision);
           return;
@@ -1602,6 +1614,10 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
           }
         }
       } catch (err) {
+        if (prevTrayDue) {
+          prevTrayDue.tc.due = prevTrayDue.due;
+          prevTrayDue.tc.deadline_day = prevTrayDue.deadline_day;
+        }
         callbacks.onToast?.(`Lỗi xếp ô vào lịch: ${err.message}`, "danger");
       }
     });
