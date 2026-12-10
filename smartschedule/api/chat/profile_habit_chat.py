@@ -138,7 +138,7 @@ def _extract_window_from_text(norm_text: str) -> Optional[str]:
 def _extract_habit_name(raw_prompt: str) -> str:
     clean = str(raw_prompt or "").split("\n")[0].strip()
     clean = re.sub(
-        r"^(?:them|tao|xoa|bo|huy|add|remove|delete)?\s*(?:thoi\s+quen|thói\s+quen|personal\s+habit)\s*[:\-]?\s*",
+        r"^(?:them|thêm|tao|tạo|xoa|xóa|xoá|bo|bỏ|huy|hủy|huỷ|add|remove|delete)?\s*(?:thoi\s+quen|thói\s+quen|personal\s+habit)\s*[:\-]?\s*",
         "",
         clean,
         flags=re.IGNORECASE,
