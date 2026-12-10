@@ -67,7 +67,7 @@ _OFFTOPIC_RES = (
 # Off-topic content markers inside an LLM reply (raw text, accents kept).
 _REPLY_MARKERS_RE = re.compile(
     r"\$[^$\n]{1,120}\$|\\(?:frac|sqrt|Rightarrow|rightarrow|pm|times|cdot|int|sum|alpha|beta|left|right|le|ge)\b|"
-    r"```|\bdef\s+\w+\s*\(|\bimport\s+\w+|console\.log|[a-zA-Z]\s*\^\s*\d|\bx\s*=\s*[-±]?\s*\d",
+    r"```|\bdef\s+\w+\s*\(|(?m:^\s*(?:from\s+[a-zA-Z_]\w*\s+)?import\s+[a-zA-Z_]\w*(?:\s|$))|console\.log|[a-zA-Z]\s*\^\s*\d|\bx\s*=\s*[-±]?\s*\d",
 )
 
 OUT_OF_SCOPE_REPLY_VI = (
