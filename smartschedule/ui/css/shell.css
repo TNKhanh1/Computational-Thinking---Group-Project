@@ -23,33 +23,33 @@
 .topbar-inner {
   max-width: 1680px;
   margin: 0 auto;
-  padding: 10px 22px;
+  padding: 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
   flex-wrap: wrap;
 }
 
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   background: var(--p-accent);
   color: var(--p-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 12.5px;
   letter-spacing: -0.02em;
   flex-shrink: 0;
 }
@@ -60,10 +60,11 @@
   line-height: 1.2;
 }
 .brand-title strong {
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 700;
   letter-spacing: -0.025em;
   color: var(--p-ink);
+  white-space: nowrap;
 }
 .brand-title span {
   font-size: 11.5px;
@@ -77,32 +78,35 @@
 .week-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   background: var(--p-card);
   border: 1px solid var(--p-line);
   border-radius: var(--r-pill);
-  padding: 3px 8px;
-  min-height: 36px;
+  padding: 2px 6px;
+  min-height: 32px;
   box-shadow: var(--sh-sm);
+  flex-shrink: 0;
 }
 .week-pill .btn {
-  height: 28px;
-  min-height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   line-height: 1;
+  font-size: 12px;
   white-space: nowrap;
 }
 .week-pill .btn.btn-icon {
-  width: 28px;
+  width: 24px;
+  min-width: 24px;
   padding: 0;
 }
 
 .week-range-text {
-  padding: 0 8px 0 6px;
-  font-size: 13px;
+  padding: 0 5px 0 3px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--p-ink);
   line-height: 1;
@@ -134,8 +138,81 @@
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.topbar .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.topbar .btn.btn-icon {
+  width: 32px;
+  min-width: 32px;
+  padding: 0;
+}
+.topbar .btn[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 1120px) {
+  body:not(.app-developer-mode) .topbar-inner {
+    flex-wrap: nowrap;
+  }
+  body:not(.app-developer-mode) .brand-group,
+  body:not(.app-developer-mode) .topbar-actions {
+    flex-wrap: nowrap;
+  }
+  body:not(.app-developer-mode) .topbar-actions {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 1380px) and (min-width: 1120px) {
+  body:not(.app-developer-mode) .topbar-inner {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  body:not(.app-developer-mode) .brand-group {
+    gap: 6px;
+  }
+  body:not(.app-developer-mode) .topbar-actions {
+    gap: 5px;
+  }
+  body:not(.app-developer-mode) .topbar .btn {
+    min-height: 31px;
+    padding: 0 9px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  body:not(.app-developer-mode) .topbar .btn.btn-icon {
+    width: 31px;
+    min-width: 31px;
+    padding: 0;
+  }
+  body:not(.app-developer-mode) .week-pill .btn {
+    height: 25px;
+    min-height: 25px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+  body:not(.app-developer-mode) .week-pill .btn.btn-icon {
+    width: 24px;
+    min-width: 24px;
+  }
+  body:not(.app-developer-mode) .week-range-text {
+    font-size: 11.5px;
+    padding: 0 4px 0 2px;
+  }
+}
+
+@media (max-width: 1220px) and (min-width: 1120px) {
+  body:not(.app-developer-mode) .brand-title {
+    display: none;
+  }
 }
 
 /* Segmented User View Tabs */
@@ -923,11 +1000,12 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
 .brand-home-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   cursor: pointer;
   user-select: none;
   border-radius: var(--r-md);
-  padding: 3px 6px;
+  padding: 2px 4px;
+  flex-shrink: 0;
   transition: background-color var(--t-fast) var(--ease-out);
 }
 .brand-home-btn:hover {
