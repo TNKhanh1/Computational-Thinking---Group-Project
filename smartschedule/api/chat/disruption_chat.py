@@ -685,9 +685,6 @@ def handle_disruption_chat_turn(
             base_schedule = None
 
     eff_algo = algorithm if algorithm in ("SCORED_GREEDY", "HYBRID_ALNS", "BACKTRACK") else "SCORED_GREEDY"
-    needed_slots = int(getattr(eff_profile, "horizon_days", 7) or 7) * 96
-    if base_schedule is not None and int(getattr(base_schedule.summary, "total_slots", 672) or 672) < needed_slots:
-        base_schedule = None
     if base_schedule is None:
         base_schedule, _, _ = ScheduleController.solve_adaptive(
             profile=eff_profile,
@@ -897,13 +894,13 @@ def handle_disruption_chat_turn(
                         }
                     )
                     relaxed_task_models.append(upd_tm)
-                    task_models[idx_tm] = upd_tm
                     relaxed_any_tm = True
                     continue
             relaxed_task_models.append(tm)
         if relaxed_any_tm:
             from smartschedule.core.grid_manager import TimeGridManager as _TGM
 
+            candidate_task_models = relaxed_task_models
             res_exp = ScheduleController.expand_personal_habits(rescue_profile, relaxed_task_models)
             res_buf = ScheduleController.apply_estimate_buffer(rescue_profile, res_exp)
             rescued_out, _, _ = ScheduleController.solve_adaptive(
@@ -917,15 +914,15 @@ def handle_disruption_chat_turn(
                 if still_u:
                     widened_tm: List[Task] = []
                     did_widen = False
-                    for idx_tm, tm in enumerate(relaxed_task_models):
+                    for tm in relaxed_task_models:
                         if tm.task_id in still_u:
                             upd_w = tm.model_copy(update={"deadline_day": None, "deadline_time": "23:59", "due": None})
                             widened_tm.append(upd_w)
-                            task_models[idx_tm] = upd_w
                             did_widen = True
                         else:
                             widened_tm.append(tm)
                     if did_widen:
+                        candidate_task_models = widened_tm
                         res_exp2 = ScheduleController.expand_personal_habits(rescue_profile, widened_tm)
                         res_buf = ScheduleController.apply_estimate_buffer(rescue_profile, res_exp2)
                         rescued_out, _, _ = ScheduleController.solve_adaptive(
@@ -936,6 +933,7 @@ def handle_disruption_chat_turn(
                         )
 
             if len(rescued_out.unplaced_tasks) < len(rep_out.schedule.unplaced_tasks):
+                task_models = list(candidate_task_models)
                 from smartschedule.core.solvers.base_solver import BaseScheduler as _BS
 
                 for b in rescued_out.blocks:
@@ -1007,10 +1005,16 @@ def handle_disruption_chat_turn(
         moved_detail = ", ".join(moved_titles[:3])
         reloc_desc = moved_detail or "sang giờ trống khác"
         eff_cnt = moved_cnt or len(moved_titles)
-        reply_vi = (
-            f"Đã tạo lịch bận cố định **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
-            f"và dời {eff_cnt} việc bị trùng ({reloc_desc})."
-        )
+        if eff_cnt > 0:
+            reply_vi = (
+                f"Đã tạo lịch bận cố định **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}) "
+                f"và dời {eff_cnt} việc bị trùng ({reloc_desc})."
+            )
+        else:
+            reply_vi = (
+                f"Đã tạo lịch bận cố định **{event_title}** ({day_vi}, {start_hhmm}–{end_hhmm}). "
+                "Một số việc bị trùng chưa tìm được khe trống thay thế."
+            )
 
     quick_chips_out: List[Dict[str, str]] = []
 
