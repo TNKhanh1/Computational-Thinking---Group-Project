@@ -923,13 +923,13 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
           ? {
               attachments: loadedFiles,
               prompt_hint: titleEl.value.trim(),
-              gemini_api_key: !state.chatBrainStatus?.has_env_key && savedGeminiKey ? savedGeminiKey : undefined,
+              gemini_api_key: !state.chatBrainStatus?.has_gemini_key && savedGeminiKey ? savedGeminiKey : undefined,
             }
           : {
               filename: loadedFiles[0].filename,
               content: loadedFiles[0].content,
               prompt_hint: titleEl.value.trim(),
-              gemini_api_key: !state.chatBrainStatus?.has_env_key && savedGeminiKey ? savedGeminiKey : undefined,
+              gemini_api_key: !state.chatBrainStatus?.has_gemini_key && savedGeminiKey ? savedGeminiKey : undefined,
             };
       const res = await api.decomposeAttachment(apiBody);
       if (res?.ok) {
@@ -1024,7 +1024,11 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     });
   });
 
+  titleEl.addEventListener("input", () => {
+    if (selectedMeta?.session_parts) selectedMeta = { ...selectedMeta, session_parts: null };
+  });
   dueDateEl.addEventListener("change", () => {
+    if (selectedMeta?.session_parts) selectedMeta = { ...selectedMeta, session_parts: null };
     if (dueDateEl.value) {
       explicitNoDeadline = false;
       if (!dueTimeEl.value) dueTimeEl.value = "23:59";
@@ -1032,6 +1036,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
     syncDeadlineChips();
   });
   dueTimeEl.addEventListener("change", () => {
+    if (selectedMeta?.session_parts) selectedMeta = { ...selectedMeta, session_parts: null };
     if (dueTimeEl.value && !dueDateEl.value) {
       dueDateEl.value = todayIso;
       explicitNoDeadline = false;
@@ -1310,7 +1315,7 @@ export function renderQuickAddTaskModal(modalRoot, callbacks, { editingTask = nu
         tasks: state.tasks,
         pinned_blocks: state.pinnedBlocks,
         current_schedule: state.currentSchedule,
-        gemini_api_key: (!state.chatBrainStatus?.has_env_key && savedGeminiKey) ? savedGeminiKey : undefined,
+        gemini_api_key: (!state.chatBrainStatus?.has_gemini_key && savedGeminiKey) ? savedGeminiKey : undefined,
       });
       renderAiOptionsPanel(res, { autoTriggered, missingLabels });
     } catch (err) {
