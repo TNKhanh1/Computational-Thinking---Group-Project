@@ -671,16 +671,20 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
   const updateSleep = () => {
     const s = bodyEl.querySelector("#inpSleepStart").value || "23:30";
     const e = bodyEl.querySelector("#inpSleepEnd").value || "06:30";
+    const hrs = computeSleepHours(s, e);
+    const badge = bodyEl.querySelector("#sleepHoursBadge");
+    badge.className = `badge ${hrs < 6 || hrs > 16 || s === e ? "badge-danger" : "badge-ok"} mono`;
+    badge.textContent = `${hrs} giờ / đêm ${hrs < 6 || s === e ? "· ⚠️ Dưới chuẩn tối thiểu 6 giờ!" : hrs > 16 ? "· ⚠️ Quá 16 giờ!" : "· Đạt chuẩn H2"}`;
+    if (s === e || hrs < 6 || hrs > 16) {
+      callbacks.onToast?.("Giờ ngủ hợp lệ phải từ 6 đến 16 tiếng mỗi đêm.", "warn");
+      return;
+    }
     state.commitments.sleep_schedule = {
       ...(state.commitments.sleep_schedule || {}),
       daily_start_time: s,
       daily_end_time: e,
       is_hard_lock: true,
     };
-    const hrs = computeSleepHours(s, e);
-    const badge = bodyEl.querySelector("#sleepHoursBadge");
-    badge.className = `badge ${hrs < 6 ? "badge-danger" : "badge-ok"} mono`;
-    badge.textContent = `${hrs} giờ / đêm ${hrs < 6 ? "· ⚠️ Dưới chuẩn tối thiểu 6 giờ!" : "· Đạt chuẩn H2"}`;
     invalidateSolverCaches();
     callbacks.onDataMutated("Đã cập nhật giờ ngủ.");
   };
@@ -891,7 +895,7 @@ function renderProfileTab(bodyEl, modalRoot, callbacks) {
             <option value="COGNITIVE_LOAD" ${bufMode === "COGNITIVE_LOAD" ? "selected" : ""}>Tự động theo độ nặng não (1.20x nhẹ / 1.35x nặng)</option>
             <option value="HABIT_OFTEN" ${bufMode === "HABIT" && estHabit === "OFTEN" ? "selected" : ""}>Theo thói quen: Hay ước lượng thiếu (+25%)</option>
             <option value="HABIT_SOMETIMES" ${bufMode === "HABIT" && estHabit === "SOMETIMES" ? "selected" : ""}>Theo thói quen: Thỉnh thoảng lố giờ (+10%)</option>
-            <option value="HABIT_NONE" ${bufMode === "HABIT" && (!estHabit || estHabit === "RARELY") ? "selected" : ""}>Không dùng đệm (1.00x gốc)</option>
+            <option value="HABIT_NONE" ${bufMode === "NONE" || (bufMode === "HABIT" && (!estHabit || estHabit === "RARELY")) ? "selected" : ""}>Không dùng đệm (1.00x gốc)</option>
           </select>
         </div>
         <div class="field dev-mode-only">
