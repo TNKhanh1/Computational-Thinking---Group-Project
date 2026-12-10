@@ -18,12 +18,14 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request
 
 _DEFAULT_DEV_SECRET = "smartschedule-local-dev-secret-change-in-prod"
+_EPHEMERAL_RUNTIME_SECRET = secrets.token_hex(32)
 _DEFAULT_ALLOWED_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:8000",
@@ -42,8 +44,12 @@ def _b64url_decode(text: str) -> bytes:
 
 
 def _get_secret_key() -> bytes:
-    secret = os.environ.get("SMARTSCHEDULE_SECRET_KEY", "").strip() or _DEFAULT_DEV_SECRET
-    return secret.encode("utf-8")
+    secret = os.environ.get("SMARTSCHEDULE_SECRET_KEY", "").strip()
+    if secret:
+        return secret.encode("utf-8")
+    if is_auth_required():
+        return _EPHEMERAL_RUNTIME_SECRET.encode("utf-8")
+    return _DEFAULT_DEV_SECRET.encode("utf-8")
 
 
 def is_auth_required() -> bool:
