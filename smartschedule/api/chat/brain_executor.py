@@ -2102,8 +2102,9 @@ def _execute_brain_plan_inner(
                     last_task_id=last_task_id,
                     is_pending_proposal_edit=bool(payload.get("is_pending_proposal_edit")) if isinstance(payload, dict) else False,
                 )
-                if mod_trace.get("matched") and mod_trace.get("target_task_ids"):
-                    tid_match = str(mod_trace["target_task_ids"][0])
+                matched_ids = mod_trace.get("target_ids") or mod_trace.get("target_task_ids")
+                if mod_trace.get("matched") and matched_ids:
+                    tid_match = str(matched_ids[0])
                     target_idx = next((i for i, t in enumerate(work_tasks) if t.get("task_id") == tid_match), None)
 
             if target_idx is None:
@@ -3913,8 +3914,15 @@ def _execute_brain_plan_inner(
                                 ev_e = f"{e_min // 60:02d}:{e_min % 60:02d}"
                 if ev_s and ev_e and _hhmm_to_min(ev_e) > _hhmm_to_min(ev_s):
                     rec_days = _extract_recurring_days(cleaned_raw)
-                    day_val: Any = "ALL" if (not rec_days or rec_days == "ALL" or len(rec_days) == 7) else rec_days
-                    days_to_check = list(WEEKDAYS) if day_val == "ALL" else list(day_val)
+                    if not rec_days or rec_days == "ALL" or (isinstance(rec_days, list) and len(rec_days) == 7):
+                        day_val: Any = "ALL"
+                        days_to_check = list(WEEKDAYS)
+                    elif isinstance(rec_days, str):
+                        day_val = rec_days
+                        days_to_check = [rec_days]
+                    else:
+                        day_val = list(rec_days)
+                        days_to_check = list(rec_days)
                     tmp_prof = CommitmentsProfile.model_validate(comm)
                     dur_ev_chk = max(15, round_up_to_15(_hhmm_to_min(ev_e) - _hhmm_to_min(ev_s)))
                     cur_blocks_raw = (payload.get("current_schedule") or {}).get("blocks") if isinstance(payload, dict) else None
