@@ -242,7 +242,9 @@ function _renderMessageBubble(msg) {
     })
     .join("");
 
-  const remHtml = "";
+  const remHtml = msg.remainingEstimation?.explanation_vi
+    ? `<div class="chat-meta-card" style="font-size:12px;">⏱️ ${esc(msg.remainingEstimation.explanation_vi)}</div>`
+    : "";
 
   const finalizedHtml = "";
 
