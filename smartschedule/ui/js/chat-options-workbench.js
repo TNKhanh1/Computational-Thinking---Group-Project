@@ -628,6 +628,7 @@ export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTra
 
   wbState = {
     msgId,
+    resolvedPastBlockId: resolvedPastBlockId || null,
     commitments: baseComm,
     windowStartDay: initWindowStart,
     scheduledBlocks: baseBlocks,
@@ -1428,7 +1429,12 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
     const dVal = root.querySelector("#inpWbDueDate")?.value;
     const tVal = root.querySelector("#inpWbDueTime")?.value || "23:59";
     if (dVal) {
-      cell.due = `${dVal}T${tVal}:00+07:00`;
+      const candidateIso = `${dVal}T${tVal}:00+07:00`;
+      if (new Date(candidateIso).getTime() <= Date.now()) {
+        callbacks.onToast?.("⚠️ Hạn chót phải nằm sau thời điểm hiện tại. Vui lòng chọn lại ngày/giờ nhé!", "warn");
+        return;
+      }
+      cell.due = candidateIso;
       cell.deadline_day = null;
     }
     wbState.inlineTool = null;
@@ -1861,7 +1867,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       pinnedBlocks: finalPinned,
       blocks: normalizedBlocks,
       unplacedTasks,
-      resolvedPastBlockId,
+      resolvedPastBlockId: wbState.resolvedPastBlockId || null,
     });
   });
 }
