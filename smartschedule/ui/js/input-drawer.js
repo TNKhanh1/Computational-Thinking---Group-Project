@@ -8,6 +8,7 @@
 import { api } from "./api.js";
 import { findClientDependencyCycle } from "./calendar-layout-and-snap.js";
 import { invalidateSolverCaches, state } from "./state.js";
+import { pushUndoSnapshot } from "./undo-history.js";
 import {
   CATEGORY_LABELS,
   FOCUS_PROFILES,
@@ -23,6 +24,7 @@ import {
   dateAndTimeToDeadlineDay,
   esc,
   fmtISODate,
+  getSleepSegmentsForDay,
   humanizeWeekdaysVi,
   parseWeekStartDate,
 } from "./utils.js";
@@ -502,7 +504,15 @@ function renderTasksTab(bodyEl, modalRoot, callbacks) {
   bodyEl.querySelectorAll("[data-del-task]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-del-task");
-      state.tasks = state.tasks.filter((t) => t.task_id !== id);
+      pushUndoSnapshot(state, "xóa công việc");
+      state.tasks = state.tasks
+        .filter((t) => t.task_id !== id)
+        .map((t) =>
+          Array.isArray(t.depends_on) && t.depends_on.includes(id)
+            ? { ...t, depends_on: t.depends_on.filter((d) => d !== id) }
+            : t
+        );
+      state.pinnedBlocks = (state.pinnedBlocks || []).filter((pb) => pb.task_id !== id);
       if (state.editingTaskId === id) state.editingTaskId = null;
       invalidateSolverCaches();
       renderInputModal(modalRoot, callbacks);
@@ -701,6 +711,16 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
     const category = bodyEl.querySelector("#inpFixedCat").value;
     if (!title || days.length === 0 || end_time <= start_time) {
       callbacks.onToast("Vui lòng nhập tên, chọn ít nhất 1 thứ và đảm bảo giờ kết thúc sau giờ bắt đầu.", "warn");
+      return;
+    }
+    const [sh, sm] = start_time.split(":").map(Number);
+    const [eh, em] = end_time.split(":").map(Number);
+    const evStartMin = sh * 60 + (sm || 0);
+    const evEndMin = eh * 60 + (em || 0);
+    const sleepSegs = getSleepSegmentsForDay(state.commitments.sleep_schedule);
+    const hitsSleep = sleepSegs.some((seg) => evStartMin < seg.endMin && evEndMin > seg.startMin);
+    if (hitsSleep) {
+      callbacks.onToast("Khung giờ sự kiện cố định đang trùng với Giờ ngủ của bạn.", "warn");
       return;
     }
     const day_of_week = days.length === 7 ? "ALL" : days.length === 1 ? days[0] : days;
