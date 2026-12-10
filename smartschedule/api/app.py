@@ -405,7 +405,10 @@ def api_test_suites_load(payload: Dict[str, Any] = Body(...)):
     """Load a preset, T01-T10 scenario, seeded R1-R6 regime (optional horizon 7/14) or FuzzGenerator v2 tier."""
     source = str(payload.get("source") or "preset")
     suite_id = str(payload.get("id") or "")
-    seed = int(payload.get("seed") or 42)
+    try:
+        seed = int(payload["seed"]) if payload.get("seed") is not None else 42
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid seed: {exc}") from exc
     horizon_raw = payload.get("horizon_days")
     horizon = int(horizon_raw) if str(horizon_raw) in ("7", "14") else None
     try:
@@ -897,10 +900,18 @@ def api_chat_turn(payload: Dict[str, Any] = Body(...), request: Request = None):
             m_hint = str(turn_pl.get("mode_hint") or "AUTO")
             p_draft = turn_pl.get("pending_draft") if isinstance(turn_pl.get("pending_draft"), dict) else None
             key_ov = str(turn_pl.get("gemini_api_key") or "").strip() or None
+            ds_ov = str(turn_pl.get("deepseek_api_key") or "").strip() or None
+            prov_ov = str(turn_pl.get("llm_provider") or "").strip() or None
             is_llm = (
                 not turn_pl.get("attachments")
                 and m_hint.upper() in ("", "AUTO", "ADD_TASK", "ADD_RECURRING", "MODIFY_HIDDEN", "ADJUST_DEADLINE")
-                and bool(get_chat_brain_status(api_key_override=key_ov).get("llm_active"))
+                and bool(
+                    get_chat_brain_status(
+                        api_key_override=key_ov,
+                        deepseek_api_key_override=ds_ov,
+                        provider_override=prov_ov,
+                    ).get("llm_active")
+                )
             )
             if not is_llm and is_disruption_intent(p_str, mode_hint=m_hint, pending_draft=p_draft):
                 return handle_disruption_chat_turn(turn_pl)
@@ -1175,6 +1186,7 @@ def api_chat_config(payload: Dict[str, Any] = Body(...)):
     # Persist the verified model only when it is the primary choice, never a temporary -lite fallback
     save_gemini_api_key_to_env(key, verified_model=None if check.get("fallback") else check.get("model"))
     save_llm_provider_to_env("gemini")
+    get_rate_guard().invalidate_key_cache()
     status = get_chat_brain_status()
     status.update(check)
     status["saved"] = True
@@ -1538,13 +1550,16 @@ def api_import_ics(payload: Dict[str, Any] = Body(...)):
     ics_text = str(payload.get("ics_content") or payload.get("ics") or "").strip()
     if not ics_text:
         raise HTTPException(status_code=400, detail="Field 'ics_content' cannot be empty.")
-    tz_offset = int(payload.get("tz_offset_hours", 7))
-    default_dur = int(payload.get("default_task_duration_min", 90))
-    return parse_ics_calendar(
-        ics_text=ics_text,
-        tz_offset_hours=tz_offset,
-        default_task_duration_min=default_dur,
-    )
+    try:
+        tz_offset = int(payload.get("tz_offset_hours", 7))
+        default_dur = int(payload.get("default_task_duration_min", 90))
+        return parse_ics_calendar(
+            ics_text=ics_text,
+            tz_offset_hours=tz_offset,
+            default_task_duration_min=default_dur,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
