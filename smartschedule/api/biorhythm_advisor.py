@@ -330,7 +330,8 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
             missed_counts[per] += 1
 
     done_counts = {"MORNING": 0, "AFTERNOON": 0, "EVENING": 0, "NIGHT": 0}
-    ratios: List[float] = []
+    db_ratios: List[float] = []
+    history_ratios: List[float] = []
     for item in completed_history:
         per = _period_from_hhmm(str(item.get("start_time") or "19:00"))
         if per in done_counts:
@@ -338,14 +339,15 @@ def evaluate_weekly_biorhythm_review(payload: Dict[str, Any]) -> Dict[str, Any]:
         est_m = float(item.get("planned_min") or 0)
         act_m = float(item.get("actual_min") or 0)
         if est_m > 0 and act_m > 0:
-            ratios.append(act_m / est_m)
+            history_ratios.append(act_m / est_m)
 
     for row in db_completions[:20]:
         est_m = float(row.get("estimated_duration_min") or row.get("estimated_min") or 0)
         act_m = float(row.get("actual_duration_min") or 0)
         if est_m > 0 and act_m > 0:
-            ratios.append(act_m / est_m)
+            db_ratios.append(act_m / est_m)
 
+    ratios = db_ratios if db_ratios else history_ratios
     avg_ratio = sum(ratios) / len(ratios) if ratios else 1.0
 
     # Feeling answers (4 short multiple-choice questions)
@@ -577,25 +579,29 @@ def reschedule_unconfirmed_past_task(
     gm_14 = TimeGridManager(total_slots=14 * SLOTS_PER_DAY)
     gm_14.initialize_from_profile(prof_14)
     acc_free = 0
+    found_earliest = False
     earliest_finish_slot = min(14 * SLOTS_PER_DAY, max(now_slot + needed_slots, deadline_slot))
     for s in range(now_slot, 14 * SLOTS_PER_DAY):
         if gm_14.grid[s] == gm_14.STATE_FREE and s not in occupied_future:
             acc_free += 1
             if acc_free >= needed_slots:
                 earliest_finish_slot = s + 1
+                found_earliest = True
                 break
 
     earliest_iso = slot_to_iso(earliest_finish_slot, week_start_iso=profile.planning_week_start)
     e_day_lbl, e_time_lbl = slot_to_day_time(earliest_finish_slot, is_end_time=True)
 
     if mode == "AUTO_TRY" and avail_before_dl_min < dur_needed:
-        rescue_opts = [
-            {
-                "code": "EXTEND_TO_EARLIEST_SLOT",
-                "label_vi": f"🕒 Tự dời hạn sang khe trống sớm nhất ({e_day_lbl} {e_time_lbl})",
-                "description_vi": "Tự nới hạn chót vừa đủ tới khe trống hợp lệ gần nhất và xếp lịch ngay.",
-            },
-        ]
+        rescue_opts = []
+        if found_earliest:
+            rescue_opts.append(
+                {
+                    "code": "EXTEND_TO_EARLIEST_SLOT",
+                    "label_vi": f"🕒 Tự dời hạn sang khe trống sớm nhất ({e_day_lbl} {e_time_lbl})",
+                    "description_vi": "Tự nới hạn chót vừa đủ tới khe trống hợp lệ gần nhất và xếp lịch ngay.",
+                }
+            )
         if avail_before_dl_min >= 15:
             rescue_opts.append(
                 {
@@ -688,8 +694,24 @@ def reschedule_unconfirmed_past_task(
         str(u.get("task_id") if isinstance(u, dict) else getattr(u, "task_id", ""))
         for u in (out.unplaced_tasks or [])
     }
-    if str(target_task_dict.get("task_id")) in unplaced_ids and mode == "AUTO_TRY":
+    if str(target_task_dict.get("task_id")) in unplaced_ids:
         # Even though raw free slots existed, constraints (e.g. max daily cap / min chunk) prevented placement -> offer rescue!
+        rescue_opts_post: List[Dict[str, str]] = []
+        if mode == "AUTO_TRY" and found_earliest:
+            rescue_opts_post.append(
+                {
+                    "code": "EXTEND_TO_EARLIEST_SLOT",
+                    "label_vi": f"🕒 Tự dời hạn sang khe trống sớm nhất ({e_day_lbl} {e_time_lbl})",
+                    "description_vi": "Nới nhẹ hạn chót và cho phép xếp vào khe hợp lệ gần nhất.",
+                }
+            )
+        rescue_opts_post.append(
+            {
+                "code": "OPEN_MANUAL_WORKBENCH",
+                "label_vi": "🛠️ Đưa vào Bảng tự chỉnh thủ công",
+                "description_vi": "Tự kéo thả hoặc điều chỉnh thời lượng trực tiếp.",
+            }
+        )
         return {
             "ok": False,
             "status": "DEADLINE_CONFLICT",
@@ -701,18 +723,7 @@ def reschedule_unconfirmed_past_task(
                 f"Các khe trống trước hạn chót bị lẻ hoặc vượt ngưỡng tải trong ngày nên chưa xếp trọn **{dur_needed} phút**. "
                 f"Bạn chọn hướng xử lý bên dưới nhé:"
             ),
-            "rescue_options": [
-                {
-                    "code": "EXTEND_TO_EARLIEST_SLOT",
-                    "label_vi": f"🕒 Tự dời hạn sang khe trống sớm nhất ({e_day_lbl} {e_time_lbl})",
-                    "description_vi": "Nới nhẹ hạn chót và cho phép xếp vào khe hợp lệ gần nhất.",
-                },
-                {
-                    "code": "OPEN_MANUAL_WORKBENCH",
-                    "label_vi": "🛠️ Đưa vào Bảng tự chỉnh thủ công",
-                    "description_vi": "Tự kéo thả hoặc điều chỉnh thời lượng trực tiếp.",
-                },
-            ],
+            "rescue_options": rescue_opts_post,
         }
 
     sched_dict = (
