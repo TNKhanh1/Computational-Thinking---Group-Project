@@ -289,13 +289,17 @@ export function renderListView(container, callbacks) {
   }
 
   // Default Tab: `tasks` — Danh sách nhiệm vụ
-  const horizonDays = Math.max(7, Math.min(14, Number(state.commitments.horizon_days) || 7));
+  const blocks = state.currentSchedule?.blocks || [];
+  const maxBlockDay = blocks.reduce((mx, b) => Math.max(mx, slotToDayIndex(b?.start_slot)), -1);
+  const horizonDays = Math.max(
+    7,
+    Math.min(14, Math.max(Number(state.commitments.horizon_days) || 7, maxBlockDay >= 7 ? 14 : 7))
+  );
   const wsDate = parseWeekStartDate(state.commitments.planning_week_start);
   const nowSlot = resolveNowSlot(state.commitments);
   const rawNowDayOffset = resolveNowDayOffset(state.commitments);
   const todayDayIdx = rawNowDayOffset !== null ? rawNowDayOffset : slotToDayIndex(nowSlot);
 
-  const blocks = state.currentSchedule?.blocks || [];
   const placedTaskIds = new Set(blocks.map((b) => String(b.task_id || "")));
   const taskById = new Map((state.tasks || []).map((t) => [String(t.task_id || ""), t]));
   const unplacedMap = new Map();

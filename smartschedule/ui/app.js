@@ -304,7 +304,8 @@ async function bootstrap() {
 function applyLoadedState(savedObj, label) {
   state.commitments = savedObj.commitments;
   if (state.commitments && !savedObj.isDevSample) {
-    state.commitments.horizon_days = Math.max(14, Number(state.commitments.horizon_days) || 14);
+    const savedH = Number(state.commitments.horizon_days);
+    state.commitments.horizon_days = savedH === 7 || savedH === 14 ? savedH : 14;
   }
   state.tasks = savedObj.tasks || [];
   state.pinnedBlocks = savedObj.pinnedBlocks || savedObj.pinned_blocks || [];
@@ -1293,6 +1294,8 @@ async function clearAllSchedule({ includeFixed = false } = {}) {
   state.overrunPreset = null;
   state.edgeCaseBanner = null;
   state.pendingChatDraft = null;
+  state.copilotPendingDraft = null;
+  state.unconfirmedPastBlocks = [];
   state.deferredUnplacedItems = [];
   if (includeFixed) {
     state.commitments.fixed_events = [];
@@ -2642,7 +2645,13 @@ function renderCalendarRangeLabel() {
   const count = Number(state.visibleDaysCount) || 7;
   const ws = parseWeekStartDate(state.commitments.planning_week_start);
   if (Number(state.viewWeekOffset)) {
-    lbl.textContent = `Tuần · từ T2 ${fmtDDMM(addDays(ws, Number(state.viewWeekOffset) * 7))}`;
+    const offStart = addDays(ws, Number(state.viewWeekOffset) * 7);
+    lbl.textContent =
+      count === 1
+        ? `Theo ngày · T2 ${fmtDDMM(offStart)}`
+        : count === 7
+          ? `Tuần · từ T2 ${fmtDDMM(offStart)}`
+          : `${count} ngày · từ T2 ${fmtDDMM(offStart)}`;
     return;
   }
   const startDt = addDays(ws, state.scrubberStartDay);
@@ -2718,6 +2727,7 @@ function renderCalendarRangePopover() {
 
   pop.querySelectorAll("[data-range-start-day]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      state.viewWeekOffset = 0;
       state.scrubberStartDay = Number(btn.getAttribute("data-range-start-day"));
       closeAllPopovers();
       setActiveView("calendar");
@@ -4057,6 +4067,9 @@ function wireStaticListeners() {
 
   const setHorizon = async (days) => {
     state.commitments.horizon_days = days;
+    if (state.scrubberStartDay > days - 1) {
+      state.scrubberStartDay = Math.max(0, days - 1);
+    }
     invalidateSolverCaches();
     await solveActiveSolver(true);
     await persistWorkspace(true);

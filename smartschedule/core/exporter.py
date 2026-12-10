@@ -148,8 +148,9 @@ def export_to_ics(
             e_off = parse_time_to_slot_offset(ev.end_time, is_end_or_deadline=True)
             if e_off <= s_off and ev.end_time != ev.start_time:
                 e_off += SLOTS_PER_DAY
+            max_export_days = 14 if int(getattr(profile, "horizon_days", 7) or 7) >= 14 else 7
             for d_idx in expanded_days:
-                if d_idx >= 7:
+                if d_idx >= max_export_days:
                     continue
                 s_slot = d_idx * SLOTS_PER_DAY + s_off
                 e_slot = d_idx * SLOTS_PER_DAY + e_off
