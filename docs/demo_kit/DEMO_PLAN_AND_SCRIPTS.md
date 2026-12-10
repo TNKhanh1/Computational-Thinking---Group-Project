@@ -34,8 +34,8 @@
 
 | Feature | Tên chức năng (1 Video riêng) | Thành viên phụ trách | Happy Flow chính | Alternative / Exceptional Flows bắt buộc | Patterns |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| **F1** | **Trợ lý Chat tự nhiên, 3 phương án & Guardrails** | **Phạm Đức Minh** (`25125028`) | Nhắn thêm nhiều việc linh hoạt → xem trước 3 phương án → chọn & thấy tự chia phiên/cộng buffer/nghỉ 15p sau ngủ | • Đề xuất thêm & Hoàn tác (`↩`)<br>• Chỉnh sửa qua Copilot bên Lịch<br>• **Scope Guard** chặn giải toán<br>• **Cảnh báo giờ đã trôi qua**<br>• **Chặn đặt trùng lớp cố định** | P1, P2, P6, P7, P14, P15, P17 |
-| **F2** | **Thêm việc nhanh (Quick Add + AI gợi ý) & Quản lý Lịch cố định/Thói quen** | **Phạm Đức Minh** (`25125028`) | Nhập đủ 3 trường (Tên, Thời lượng, Hạn) → tự xếp lên lịch | • Bỏ trống thời lượng/hạn → **Gợi ý AI (3 phương án)**<br>• Thêm/sửa Lịch cố định & Thói quen trong cùng Modal<br>• **Validation** bỏ trống tên & **chặn giờ ngủ < 6 tiếng** | P1, P6 |
+| **F1** | **Trợ lý Chat tự nhiên, Smart Triage, 3 phương án & Guardrails** | **Phạm Đức Minh** (`25125028`) | Giới thiệu nhanh 2 nút `?` quy tắc → Nhắn thêm nhiều việc linh hoạt (xem trước 3 phương án, đề xuất thêm, tự chia phiên/buffer/15p sau ngủ) → Smart Triage tự xếp ngay khi chốt rõ giờ trống (`AUTO_APPLIED`) | • Hỏi bổ sung nhiều lượt (`pending_draft`, DEF-1 chống bịa giờ & `❌ Hủy`)<br>• Sắp xếp lại theo độ khó (3 chiến lược Pareto)<br>• Hỏi lịch tự nhiên & Copilot né ngày + Hoàn tác (`↩`)<br>• **Scope Guard**, **giờ đã qua**, **trùng lớp cố định** & **đụng bữa ăn (DEF-2/DEF-4)** | P1, P2, P6, P7, P14, P15, P17 |
+| **F2** | **Thêm việc nhanh (Quick Add 3 trường + AI gợi ý tách buổi) & Quản lý Lịch cố định/Thói quen** | **Phạm Đức Minh** (`25125028`) | Nhập đủ 3 trường bằng Quick Pills (Tên, Thời lượng, Hạn) → tự xếp lên lịch + kéo-thả trực tiếp trên Lịch chính | • Bỏ trống thời lượng/hạn → **Gợi ý AI (3 phương án + `✂️ Tách N buổi` ≥150p + `↻ Làm mới`)**<br>• Tab Lịch cố định (**`+ Thêm nhanh 3 bữa ăn`**) & Tab Thói quen (**4 Preset** + cập nhật `né Thứ 5` qua Copilot chống trùng DEF-6)<br>• **Validation**: trống tên, deadline quá khứ, lịch cố định đè giờ ngủ & **chặn giờ ngủ < 6 tiếng** | P1, P6 |
 | **F3** | **Phân tích tệp đề bài (`.pdf`/`.md`/`.txt`) & Chuỗi phụ thuộc P10** | **Nguyễn Nguyễn Gia Bảo** (`25125006`) | Upload `demo_lab03_bst.md` → tự tách 4 bước checklist → sửa thời lượng → xếp lịch đúng thứ tự | • Nối thứ tự phụ thuộc P10 qua Chat (`làm B sau khi xong A`)<br>• **P10 Cycle Guard** chặn vòng lặp (`A sau B, B sau A`)<br>• **File rỗng / sai định dạng** báo lỗi an toàn | P10, P14 |
 | **F4** | **Bàn xếp lịch thủ công (Manual Workbench 2/3–1/3) & Undo 10 bước** | **Lê Tiến Bình** (`25125007`) | Kéo thả khối học trên lưới 2/3 (snap 15p, báo xanh) → Lưu | • Chuột phải: **Tách phiên, Đổi tên/thời lượng, Gộp phiên, Ghim khóa**<br>• **10-Step Undo** hoàn tác liên tiếp<br>• **Chặn thả đè giờ ngủ / lớp cố định (nháy đỏ)**<br>• **Conflict Preview Modal** khi thả đè khối thường | P8, P15 |
 | **F5** | **Xử lý sự cố đột xuất & Sửa lịch cục bộ (Local Repair)** | **Nguyễn Trọng Tiến** (`25125037`) | Báo bận đột xuất qua `⚙️ → ⚡ Báo bận đột xuất` → chỉ dời khối bị đụng, giữ nguyên các ngày khác (`stability_score`) | • Báo bận đột xuất bằng câu Chat qua Copilot<br>• Hoàn tác sau khi sửa lịch<br>• **Đột xuất sát hạn gây hết chỗ trống** → vẫn bảo vệ giờ ngủ, báo rõ việc không đủ chỗ | P8, P10 |
@@ -55,55 +55,73 @@
 ---
 
 ### 🎥 VIDEO 1 (F1) — Phạm Đức Minh (`25125028`)
-**Chức năng:** Trợ lý Chat ngôn ngữ tự nhiên, Đề xuất 3 phương án & Hàng rào an toàn  
+**Chức năng:** Trợ lý Chat ngôn ngữ tự nhiên, Smart Triage, Đề xuất 3 phương án & Hàng rào an toàn  
 
-#### Bước 1 — Mở đầu (10s)
-- **Thao tác:** Đứng ở tab `💬 Trợ lý xếp lịch` *(đã nhập `demo_tkb_full.ics`)*.
-- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028, thành viên Nhóm 03. Trong video này em sẽ demo chức năng Trợ lý Chat xếp lịch bằng ngôn ngữ tự nhiên, cơ chế đề xuất 3 phương án và các hàng rào an toàn của SmartSchedule."*
+#### Bước 1 — Mở đầu & Tổng quan quy tắc (15s)
+- **Thao tác:** Đứng ở tab `💬 Trợ lý xếp lịch` *(đã nhập `demo_tkb_full.ics`)*. Click mở nhanh **2 nút `?`** nổi ở góc dưới Sidebar trái (`Quy tắc hiện tại` & `Cơ chế Highlight cell`), và chỉ qua **2 thẻ gợi ý chế độ** (`🔁 Thêm/Đổi lịch lặp hằng ngày` vs `📌 Thêm/Chỉnh 1 công việc riêng biệt`).
+- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028, thành viên Nhóm 03. Trong video này em sẽ demo chức năng Trợ lý Chat ngôn ngữ tự nhiên, cơ chế Smart Triage phân luồng tự xếp hay đề xuất 3 phương án, cùng các hàng rào an toàn của SmartSchedule. Ở góc trái luôn có 2 nút trợ giúp nhanh giúp người dùng nắm ngay các quy tắc bảo vệ giấc ngủ, 15 phút nghỉ sau thức dậy và ý nghĩa màu sắc trên lịch."*
 
-#### Bước 2 — Happy Flow: Thêm nhiều việc tự nhiên + 3 phương án + Buffer & Nghỉ 15p sau thức dậy (70s)
-- **Thao tác:** Gõ vào ô Chat:
+#### Bước 2 — Happy Flow: Thêm nhiều việc linh hoạt (3 phương án) + Smart Triage tự xếp khi chốt rõ giờ (75s)
+- **Thao tác 1 (Việc linh hoạt → 3 phương án):** Gõ vào ô Chat:
   > `Ôn thi Giải tích 2 tiếng trước 22h thứ 6, bài nặng nên chia nhỏ giúp mình; và đọc tài liệu Lịch sử 45 phút trước 20h thứ 5, tránh buổi sáng`
-  - Bấm **👁️ Xem trước** trên 1 phương án → bấm **🔄 Đề xuất thêm** → bấm **✓ Chọn ngay** → chuyển sang **🗓️ Lịch Trình Tuần**.
-- **🎙️ Lời thoại:** *"Đầu tiên là Happy Flow. Thay vì điền form phức tạp, sinh viên chỉ cần nhắn tự nhiên bằng tiếng Việt kèm thời lượng, hạn chót và yêu cầu né buổi. Như thầy thấy, hệ thống không áp đặt 1 lịch cứng nhắc mà đề xuất các phương án để người dùng xem trước trực quan, hoặc bấm Đề xuất thêm để sinh phương án khác. Khi em bấm Chọn ngay và mở Lịch tuần, bài Giải tích nặng đã được tự động cộng thêm thời gian đệm chống đánh giá thấp, chia nhỏ thành các phiên vừa sức có nghỉ xen kẽ, giữ nguyên khoảng đệm 15 phút sau giờ thức dậy lúc 6h30 và tuyệt đối không đè lên giờ ăn, giờ ngủ hay các lớp cố định."*
+  - Bấm **👁️ Xem trước** trên 1 phương án → bấm **🔄 Đề xuất thêm** → bấm **✓ Chọn ngay** → chuyển sang **🗓️ Lịch Trình Tuần** chỉ các phiên đã chia, buffer và đệm 15p thức dậy.
+- **Thao tác 2 (Smart Triage `AUTO_APPLIED`):** Gõ 1 câu có khung giờ trống cố định rõ ràng:
+  > `Đọc tài liệu CS252 từ 15h30 đến 16h30 ngày mai`
+  - Hệ thống tự xếp thẳng vào lịch không cần hỏi 3 phương án, kèm nút **↩ Hoàn tác** 1 chạm.
+- **🎙️ Lời thoại:** *"Đầu tiên là Happy Flow. Với các công việc linh hoạt, sinh viên chỉ cần nhắn tiếng Việt kèm thời lượng, hạn chót và yêu cầu né buổi — hệ thống không áp đặt một lịch cứng nhắc mà đề xuất 3 phương án để xem trước trực quan hoặc sinh thêm phương án khác. Khi em chọn phương án, bài Giải tích nặng tự động được cộng đệm thời gian, chia phiên vừa sức, giữ khoảng nghỉ 15 phút sau khi thức dậy và tuyệt đối không đè lên giờ ăn, giờ ngủ hay lớp cố định. Ngược lại, với những việc em đã chốt rõ khung giờ trống cụ thể, cơ chế Smart Triage tự xếp thẳng vào lịch ngay trong một lượt kèm nút Hoàn tác một chạm."*
 
-#### Bước 3 — Alternative Flow: Chỉnh sửa trực tiếp qua Copilot & Hoàn tác (35s)
-- **Thao tác:** Ngay trên tab **🗓️ Lịch Trình Tuần**, nhắn vào khung **Copilot bên phải**:
-  > `Đừng xếp việc làm bài tập Vật Lý vào thứ 4`
+#### Bước 3 — Alternative Flows: Hỏi bổ sung nhiều lượt (DEF-1), Sắp xếp theo độ khó, Hỏi lịch & Copilot (75s)
+- **Thao tác 1 (Hỏi bổ sung nhiều lượt & DEF-1 chống bịa giờ):** Gõ thiếu thời lượng:
+  > `Thêm lịch học thêm Tiếng Anh thứ 3, 5 lúc 19h`
+  - Chỉ pill `Đang bổ sung thông tin...` và các chip thời lượng an toàn (AI không tự bịa giờ kết thúc) → trả lời nhanh `90 phút` *(hoặc bấm `❌ Hủy` để thoát nháp)*.
+- **Thao tác 2 (Sắp xếp lại theo độ khó — 3 chiến lược Pareto):** Gõ:
+  > `Sắp xếp lại các bài tập theo độ khó giúp mình`
+  - Chỉ 3 phương án đối lập (**Dễ → Khó**, **Khó → Dễ**, **Theo nhịp sinh học**) → có thể chọn 1 phương án hoặc đóng xem trước.
+- **Thao tác 3 (Hỏi lịch tự nhiên & Copilot bên Lịch + Hoàn tác):** Trên tab **🗓️ Lịch Trình Tuần**, mở khung **Copilot bên phải** (chỉ nhanh nút thu gọn `⇥` và nút `🧹 Xóa chat` chỉ xóa hội thoại, giữ nguyên lịch). Hỏi:
+  > `Thứ 5 tuần này mình có lịch gì?`
+  - Sau khi AI trả lời từ lịch thật, tiếp tục nhắn:
+  > `Đừng xếp việc làm slide thuyết trình CS252 vào thứ 4`
   - Sau khi lịch dời chỗ, bấm nút **↩ Hoàn tác**.
-- **🎙️ Lời thoại:** *"Tiếp theo là luồng phụ: ngay khi đang xem lịch, em có thể nhắn trực tiếp vào khung Copilot bên phải để yêu cầu né ngày cho một môn học. Nếu đổi ý, em chỉ cần bấm Hoàn tác để khôi phục nguyên trạng trước đó."*
+- **🎙️ Lời thoại:** *"Tiếp theo là các luồng phụ. Thứ nhất, nếu người dùng nhắn thiếu thời lượng, AI tuyệt đối không tự bịa giờ kết thúc mà chuyển sang chế độ hỏi bổ sung nhiều lượt kèm các gợi ý thời lượng an toàn, trả lời nhanh 90 phút hoặc bấm Hủy bất cứ lúc nào. Thứ hai, khi em yêu cầu sắp xếp lại bài tập theo độ khó, hệ thống tạo 3 chiến lược tối ưu đối lập để lựa chọn. Thứ ba, ngay trên lịch tuần, em có thể hỏi lịch trực tiếp ở Copilot bên phải, yêu cầu né ngày cho một môn học và bấm Hoàn tác để khôi phục nếu đổi ý."*
 
-#### Bước 4 — Exceptional Flows: Scope Guard, Giờ đã trôi qua & Trùng lịch cố định (60s)
+#### Bước 4 — Exceptional Flows: Scope Guard, Giờ đã qua, Trùng lớp cố định & Đụng bữa ăn (DEF-2/DEF-4) (60s)
 - **Thao tác 1 (Scope Guard):** Gõ `Giải phương trình bậc 2 x^2 - 5x + 6 = 0 giúp mình`
 - **Thao tác 2 (Giờ đã qua):** Gõ `Học bài 1 tiếng vào 7h sáng hôm nay` *(chọn giờ trước giờ hiện tại)*
-- **Thao tác 3 (Trùng lớp cố định):** Gõ `Học nhóm CS252 từ 8h đến 10h thứ 4, và ôn từ vựng Tiếng Anh 45 phút trước 22h thứ 6`
-- **🎙️ Lời thoại:** *"Về các luồng ngoại lệ: Thứ nhất, khi em hỏi bài toán ngoài phạm vi lập lịch, Scope Guard lập tức từ chối lịch sự để không lãng phí tài nguyên AI. Thứ hai, khi em lỡ đặt lịch vào khung giờ đã trôi qua trong ngày, hệ thống cảnh báo ngay thay vì xếp vào quá khứ. Thứ ba, khi em cố đặt một lịch trùng với lớp CS252 cố định sáng thứ 4, hệ thống phát hiện xung đột chính xác và không cho ghi đè lớp học. Như vậy em đã demo đủ Happy Flow và 3 luồng ngoại lệ của Trợ lý Chat. Em cảm ơn thầy!"*
+- **Thao tác 3 (Trùng lớp cố định):** Gõ `Học nhóm CS252 từ 8h đến 10h thứ 4`
+- **Thao tác 4 (Đụng bữa ăn — DEF-2 & DEF-4):** Gõ `Họp nhóm đồ án từ 12h đến 12h45 ngày mai` → chỉ chip **🍽️ Dời bữa ăn để xếp...** kèm 3 khung giờ trống thật được hệ thống kiểm chứng.
+- **🎙️ Lời thoại:** *"Về các luồng ngoại lệ: Thứ nhất, khi hỏi giải toán ngoài phạm vi lập lịch, Scope Guard lập tức từ chối lịch sự. Thứ hai, khi đặt lịch vào khung giờ đã trôi qua trong ngày, hệ thống cảnh báo ngay thay vì xếp vào quá khứ. Thứ ba, khi cố đặt trùng giờ lớp CS252 cố định, hệ thống phát hiện xung đột và không ghi đè lớp học. Cuối cùng, khi đặt trùng giờ ăn trưa, AI không âm thầm xóa bữa ăn mà đưa ra tùy chọn dời bữa ăn kèm 3 khung giờ trống thật đã kiểm chứng. Em cảm ơn thầy!"*
 
-> [!WARNING]
-> **Ghi chú cho team member cần kiểm tra/sửa ở Video 1:**
-> 1. **Câu Copilot né ngày:** Khi test thật, hệ thống cập nhật đúng việc nhưng đôi khi gắn thêm cả ngày deadline thành `(tránh Thứ Tư, Thứ Năm)` → nên kiểm tra parser `avoid_days` (khi quay có thể chọn bài có deadline xa hơn như `Làm slide thuyết trình CS252` để tránh bị gắn dư).
-> 2. **Câu gộp 1 việc trùng lịch cố định + 1 việc hợp lệ:** Hệ thống báo trùng chính xác nhưng hiện chặn cả lượt thay vì xếp trước việc hợp lệ rồi hoãn việc trùng (`smartschedule/api/chat/brain_executor.py`).
+> [!TIP]
+> **Lưu ý nhanh cho Minh trước khi bấm quay Video 1:**
+> - Kiểm tra bật sẵn nút **Tự động xếp khi đủ giờ (Smart Triage)** trong **⚙️ Cài đặt** để Thao tác 2 ở Bước 2 chạy thẳng `AUTO_APPLIED`.
+> - Ở Thao tác 2 của Bước 4 (*Giờ đã qua*), nhớ chọn mốc giờ **sớm hơn đồng hồ thực tế** lúc quay.
 
 ---
 
 ### 🎥 VIDEO 2 (F2) — Phạm Đức Minh (`25125028`)
-**Chức năng:** Thêm việc nhanh (Quick Add 3 trường + AI gợi ý) & Quản lý Lịch cố định / Thói quen  
+**Chức năng:** Thêm việc nhanh (Quick Add 3 trường + AI gợi ý tách buổi) & Quản lý Lịch cố định / Thói quen  
 
 #### Bước 1 — Mở đầu (10s)
-- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028. Video thứ 2 này em demo chức năng Thêm việc nhanh 3 trường có AI gợi ý và quản lý Lịch cố định, Giờ ngủ, Thói quen."*
+- **🎙️ Lời thoại:** *"Chào thầy, em là Phạm Đức Minh, MSSV 25125028. Video thứ 2 này em demo chức năng Thêm việc nhanh 3 trường có AI gợi ý tách buổi, thao tác trực tiếp trên lịch tuần và quản lý Lịch cố định, Giờ ngủ, Thói quen."*
 
-#### Bước 2 — Happy Flow: Nhập đủ 3 trường (35s)
-- **Thao tác:** Bấm **+ Thêm việc** → nhập Tên `Làm báo cáo thí nghiệm Vật Lý`, Thời lượng `90`, Hạn `Thứ 6 20:00` → bấm Lưu → chỉ ô mới hiện trên lịch.
-- **🎙️ Lời thoại:** *"Với những người dùng thích nhập thủ công nhanh gọn, nút Thêm việc chỉ yêu cầu 3 thông tin cơ bản: tên việc, thời lượng và hạn chót. Em nhập đủ 3 trường và lưu — hệ thống lập tức tìm khung giờ trống phù hợp và xếp lên lịch."*
+#### Bước 2 — Happy Flow: Nhập đủ 3 trường bằng Quick Pills & Kéo-thả trực tiếp trên Lịch chính (45s)
+- **Thao tác:** Bấm **+ Thêm việc** → nhập Tên `Làm báo cáo thí nghiệm Vật Lý`, bấm chip nhanh Thời lượng `90p` *(chỉ các pill `30/45/60/90/120p`)* và chọn hạn `Thứ 6 20:00` *(chỉ qua các chip nhanh `Hôm nay / Ngày mai / Cuối tuần / Không hạn`)* → bấm Lưu → chỉ ô mới hiện trên lịch.
+  - Ngay trên **🗓️ Lịch Trình Tuần** *(không mở Workbench của F4)*, kéo-thả nhanh khối vừa tạo sang 1 ô trống gần đó *(bám mốc 15p)*, rồi thử kéo vào 1 ô quá khứ để thấy hệ thống khóa không cho thả vào quá khứ.
+- **🎙️ Lời thoại:** *"Với người dùng thích nhập thủ công nhanh gọn, nút Thêm việc chỉ cần 3 thông tin cơ bản cùng các nút chọn nhanh thời lượng và hạn chót chỉ trong vài giây. Sau khi lưu và xếp lên lịch, em có thể kéo thả trực tiếp khối học ngay trên màn hình Lịch tuần theo từng bước 15 phút, và hệ thống tự động khóa không cho kéo thả ngược về khung giờ đã qua."*
 
-#### Bước 3 — Alternative Flow 1 & 2: AI gợi ý khi bỏ trống + Quản lý Lịch cố định & Thói quen (60s)
-- **Thao tác 1:** Mở lại **+ Thêm việc** → chỉ gõ `Ôn thi giữa kỳ Giải tích`, bỏ trống Thời lượng & Hạn → bấm **Gợi ý AI** → hiện 3 lựa chọn → chọn 1 phương án.
-- **Thao tác 2:** Chuyển sang tab **Lịch cố định & Ngủ** → thêm `Học thêm IELTS` (`T3, T5`, `19:00–20:30`). Chuyển sang tab **Thói quen** → thêm `Tập gym` (3 buổi/tuần, 60 phút, né Thứ 5).
-- **🎙️ Lời thoại:** *"Nếu sinh viên chưa rõ nên học bao lâu hay lúc nào, chỉ cần nhập tên việc rồi bấm Gợi ý AI — hệ thống sẽ dựa trên quỹ giờ trống thật để đề xuất 3 phương án cụ thể. Ngoài ra ngay trong modal này, người dùng có thể thêm hoặc sửa các lớp cố định lặp theo tuần và các thói quen cá nhân linh hoạt."*
+#### Bước 3 — Alternative Flows: AI gợi ý 3 phương án tách buổi + Lịch cố định (`+ Thêm nhanh 3 bữa ăn`) + Thói quen (4 Preset & Né ngày qua Copilot) (75s)
+- **Thao tác 1 (AI gợi ý & tự tách nhiều buổi):** Mở lại **+ Thêm việc** → chỉ gõ `Ôn thi giữa kỳ Giải tích`, bỏ trống Thời lượng & Hạn → bấm **Gợi ý AI** → chỉ 3 phương án, nút `↻ Làm mới`, và phương án sâu (`≥ 150p`) có badge **`✂️ Tách N buổi`** tự chia thành chuỗi phiên liên tiếp vào slot trống thật → chọn phương án này. *(Lưu ý: không bấm nút `📎 Tạo các bước từ file` để tránh trùng F3 của Gia Bảo.)*
+- **Thao tác 2 (Lịch cố định & 3 bữa ăn 1 chạm):** Chuyển sang tab **📌 Lịch cố định** → chỉ nút **`+ Thêm nhanh 3 bữa ăn`** → thêm `Học thêm IELTS` (`T3, T5`, `19:00–20:30`).
+- **Thao tác 3 (Thói quen, 4 Preset & DEF-6 Né ngày không tạo trùng):** Chuyển sang tab **🔁 Thói quen** → chỉ **4 preset 1 chạm** (`🏃 Thể dục`, `📖 Đọc sách`, `🌐 Ngoại ngữ`, `🧘 Giãn cơ`) → thêm `Tập gym` (`3 buổi/tuần`, `60 phút`, buổi `Chiều`). Sau đó đóng modal, nhắn vào Copilot:
+  > `Không tập gym vào thứ 5`
+  - Chỉ trên tab Thói quen / lịch rằng thói quen `Tập gym` đã được cập nhật `né Thứ 5` mà không tạo bản sao trùng lặp (DEF-6 Anti-Echo).
+- **🎙️ Lời thoại:** *"Nếu chưa ước lượng được thời gian, em chỉ cần nhập tên việc rồi bấm Gợi ý AI để nhận 3 phương án theo quỹ trống thật, có nút Làm mới và tự động tách nhiều buổi cho bài nặng. Ngay trong modal này, người dùng có thể thêm nhanh 3 bữa ăn chỉ bằng một nút bấm, quản lý lớp cố định, chọn 4 mẫu thói quen có sẵn hoặc thêm thói quen mới rồi tinh chỉnh né ngày qua Copilot mà không bị tạo trùng."*
 
-#### Bước 4 — Exceptional Flow: Validation & Chặn giờ ngủ < 6 tiếng (35s)
-- **Thao tác:** Để trống tên việc bấm Lưu (chỉ cảnh báo) → sang tab **Lịch cố định & Ngủ**, chỉnh giờ ngủ thành `02:00 → 06:00` (4 tiếng) → bấm Lưu (chỉ thông báo chặn).
-- **🎙️ Lời thoại:** *"Về luồng ngoại lệ, hệ thống kiểm tra dữ liệu đầu vào nếu bỏ trống tên việc; đặc biệt khi em thử ép giờ ngủ xuống còn 4 tiếng mỗi đêm, hệ thống lập tức chặn lại để bảo vệ ngưỡng sức khỏe tối thiểu 6 tiếng ngủ mỗi ngày. Em cảm ơn thầy!"*
+#### Bước 4 — Exceptional Flows: Validation trống tên, Deadline quá khứ, Lịch cố định đè giờ ngủ & Chặn giờ ngủ < 6 tiếng (45s)
+- **Thao tác 1 (Trống tên):** Để trống tên việc bấm Lưu → chỉ cảnh báo bắt buộc.
+- **Thao tác 2 (Deadline quá khứ):** Nhập tên việc nhưng chọn deadline trong quá khứ bấm Lưu → chặn lỗi hạn chót đã qua.
+- **Thao tác 3 (Lịch cố định đè giờ ngủ & Ngủ < 6 tiếng):** Sang tab **📌 Lịch cố định**, thử thêm lịch cố định đè vào khung giờ ngủ *(vd `00:00–01:00`)* → báo lỗi bảo vệ giấc ngủ; sau đó chỉnh giờ ngủ thành `02:00 → 06:00` (4 tiếng) → bấm Lưu → chỉ thông báo chặn.
+- **🎙️ Lời thoại:** *"Về các luồng ngoại lệ, form kiểm tra đầy đủ việc bỏ trống tên hoặc chọn hạn chót trong quá khứ. Tại tab Lịch cố định và Giờ ngủ, hệ thống từ chối nếu thêm lịch trùng vào khung giờ ngủ và kiên quyết chặn khi em thử ép thời lượng ngủ xuống dưới ngưỡng tối thiểu 6 tiếng mỗi đêm. Em cảm ơn thầy!"*
 
 ---
 
