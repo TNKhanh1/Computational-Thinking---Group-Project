@@ -45,6 +45,7 @@ from smartschedule.nlp.intent_classifier import (
 )
 from smartschedule.nlp.parser_controller import WEEKDAYS
 
+ALL_HORIZON_DAYS: Tuple[str, ...] = tuple(WEEKDAYS) + tuple(f"Next {d}" for d in WEEKDAYS)
 DOC_UNDERESTIMATE_RATIO: float = 0.5
 
 P10_RULE: Dict[str, str] = {
@@ -346,7 +347,7 @@ def parse_task_clause(text: str, now_day: str) -> ParsedItem:
     return ParsedItem(
         title=title,
         duration_min=None if dur_inferred else dur,
-        deadline_day=None if day_inferred else (dl_day if dl_day in WEEKDAYS else None),
+        deadline_day=None if day_inferred else (dl_day if dl_day in ALL_HORIZON_DAYS else None),
         deadline_time=None if time_inferred else dl_time,
         category=cat,
         priority=prio,
@@ -761,7 +762,7 @@ def handle_query_schedule(ctx: ChatTurnContext) -> Dict[str, Any]:
         for b in blocks:
             per_day[b.day] = per_day.get(b.day, 0) + 1
         if per_day:
-            parts = [f"{_day_vi(d)}: `{per_day[d]}` phiên" for d in WEEKDAYS if d in per_day]
+            parts = [f"{_day_vi(d)}: `{per_day[d]}` phiên" for d in ALL_HORIZON_DAYS if d in per_day]
             reply = f"🗓️ Tuần này có `{len(blocks)}` phiên học cho `{len(ctx.tasks_raw)}` công việc — " + "; ".join(parts) + "."
         else:
             reply = "🗓️ Tuần này chưa có phiên học nào được xếp. Bạn thử thêm một công việc nhé!"
@@ -938,7 +939,7 @@ def handle_batch_add_tasks(ctx: ChatTurnContext, finalize: Callable[..., Dict[st
         resume_day, inferred = _OFFLINE_NL.extract_deadline_day(ctx.norm, ctx.now_day)
         resume_day = _resolve_day_token(ctx.prompt, ctx.now_day) or (None if inferred else resume_day)
         for it in items:
-            if not it.get("deadline_day") and resume_day in WEEKDAYS:
+            if not it.get("deadline_day") and resume_day in ALL_HORIZON_DAYS:
                 it["deadline_day"] = resume_day
         linked_existing = draft.get("link_existing_dependent")
     else:
@@ -1000,9 +1001,15 @@ def handle_batch_add_tasks(ctx: ChatTurnContext, finalize: Callable[..., Dict[st
     n_edges = sum(len(t.get("depends_on") or []) for t in tasks if t.get("task_id") in created_ids) + (1 if linked_existing else 0)
     order_vi = " → ".join(f"**{t}**" for t in _titles_for(tasks, created_ids))
     default_vi = f" (Mình tạm ước lượng thời lượng cho {', '.join(defaulted)} — bạn có thể sửa lại.)" if defaulted else ""
+    eff_profile = (
+        ctx.profile.model_copy(update={"horizon_days": 14})
+        if any(str(it.get("deadline_day") or "").startswith("Next ") for it in items)
+        and int(getattr(ctx.profile, "horizon_days", 7) or 7) < 14
+        else ctx.profile
+    )
     return finalize(
         intent="BATCH_ADD_TASKS",
-        profile=ctx.profile,
+        profile=eff_profile,
         tasks_raw=tasks,
         pinned_raw=ctx.pinned_raw,
         completed_blocks=ctx.completed_blocks,
@@ -1018,14 +1025,14 @@ def handle_batch_add_tasks(ctx: ChatTurnContext, finalize: Callable[..., Dict[st
 def _parse_batch_items(ctx: ChatTurnContext, result: IntentResult) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Turn a bulleted list or a prerequisite chain into ordered item dicts with dependency refs."""
     global_day, g_inf = _OFFLINE_NL.extract_deadline_day(ctx.norm, ctx.now_day)
-    global_day = None if g_inf or global_day not in WEEKDAYS else global_day
+    global_day = None if g_inf or global_day not in ALL_HORIZON_DAYS else global_day
     linked_existing: Optional[str] = None
 
     if result.batch_lines:
         header = "\n".join(ln for ln in ctx.prompt.splitlines() if ln.strip() and ln not in result.batch_lines)
         ordered = bool(_ORDERED_HEADER_RE.search(fold(header)))
         hdr_day, h_inf = _OFFLINE_NL.extract_deadline_day(fold(header), ctx.now_day) if header else (None, True)
-        global_day = (hdr_day if (not h_inf and hdr_day in WEEKDAYS) else None) or global_day
+        global_day = (hdr_day if (not h_inf and hdr_day in ALL_HORIZON_DAYS) else None) or global_day
         clauses = list(result.batch_lines)
     else:
         ordered = True
