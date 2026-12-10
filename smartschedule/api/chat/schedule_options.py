@@ -1558,6 +1558,18 @@ def _check_hard_slot_collision(
             "reason_vi": "Khung giờ vượt quá giới hạn ngày (24:00).",
         }
 
+    from smartschedule.core.solvers.base_solver import BaseScheduler
+
+    now_slot = BaseScheduler.resolve_now_slot(profile)
+    if start_slot < now_slot:
+        return {
+            "blocked": True,
+            "target_type": "PAST_TIME",
+            "target_id": f"PAST_DAY_{d_idx}",
+            "day_index": d_idx,
+            "reason_vi": "Không thể xếp hoặc kéo công việc vào khung giờ đã qua.",
+        }
+
     gm = TimeGridManager(total_slots=total_slots)
     gm.initialize_from_profile(profile)
 
