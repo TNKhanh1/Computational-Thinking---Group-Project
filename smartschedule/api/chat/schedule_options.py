@@ -2210,22 +2210,24 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
             next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
             or _match_item_by_text(norm, tray_cells, "cell_id")
         )
-        if target is None:
+        cal_target = None if target is not None else _match_item_by_text(norm, scheduled_blocks, "block_id")
+        src_item = target if target is not None else cal_target
+        if src_item is None:
             return {
                 "ok": False,
                 "tool_used": "SPLIT",
-                "reply_vi": "Mình chưa rõ bạn muốn tách ô nào ở khay bên phải. Hãy nêu tên công việc hoặc tích chọn ô cần tách nhé!",
+                "reply_vi": "Mình chưa rõ bạn muốn tách ô nào. Hãy nêu tên công việc trên lịch hoặc tích chọn ô trong khay bên phải nhé!",
                 "scheduled_blocks": scheduled_blocks,
                 "tray_cells": tray_cells,
                 "highlighted_ids": sorted(highlighted_ids),
                 "collision": None,
             }
-        total_dur = _snap_15(target.get("duration_min") or 60)
+        total_dur = _snap_15(src_item.get("duration_min") or 60)
         if total_dur < 30:
             return {
                 "ok": False,
                 "tool_used": "SPLIT",
-                "reply_vi": f"Ô \"{target['title']}\" chỉ dài {total_dur} phút (tối thiểu 15 phút/ô) nên không thể tách nhỏ hơn.",
+                "reply_vi": f"Ô \"{src_item['title']}\" chỉ dài {total_dur} phút (tối thiểu 15 phút/ô) nên không thể tách nhỏ hơn.",
                 "scheduled_blocks": scheduled_blocks,
                 "tray_cells": tray_cells,
                 "highlighted_ids": sorted(highlighted_ids),
@@ -2245,27 +2247,44 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
         base_s, rem_s = divmod(total_slots, n_parts)
         part_durs = [(base_s + (1 if i < rem_s else 0)) * 15 for i in range(n_parts)]
 
-        new_tray: List[Dict[str, Any]] = []
-        base_title = re.sub(r"\s*\(Phần\s*\d+/\d+\)\s*$", "", str(target.get("title") or "Công việc")).strip()
-        for c in tray_cells:
-            if str(c.get("cell_id")) != str(target.get("cell_id")):
-                new_tray.append(c)
-                continue
-            for idx, pd in enumerate(part_durs, start=1):
-                new_tray.append(
-                    dict(
-                        target,
-                        cell_id=f"CELL_{uuid.uuid4().hex[:6].upper()}",
-                        task_id=f"{target.get('task_id') or 'T'}_S{idx}_{uuid.uuid4().hex[:3].upper()}",
-                        title=f"{base_title} (Phần {idx}/{n_parts})",
-                        duration_min=pd,
-                    )
-                )
+        base_title = re.sub(r"\s*\(Phần\s*\d+/\d+\)\s*$", "", str(src_item.get("title") or "Công việc")).strip()
+        split_parts = [
+            {
+                "cell_id": f"CELL_{uuid.uuid4().hex[:6].upper()}",
+                "task_id": f"{src_item.get('task_id') or 'T'}_S{idx}_{uuid.uuid4().hex[:3].upper()}",
+                "title": f"{base_title} (Phần {idx}/{n_parts})",
+                "duration_min": pd,
+                "category": str(src_item.get("category") or "ASSIGNMENT"),
+                "priority": int(src_item.get("priority") or 3),
+                "cognitive_load": int(src_item.get("cognitive_load") or 2),
+                "deadline_day": src_item.get("deadline_day"),
+                "deadline_time": src_item.get("deadline_time") or "23:59",
+                "due": src_item.get("due"),
+            }
+            for idx, pd in enumerate(part_durs, start=1)
+        ]
+
+        if target is not None:
+            new_tray: List[Dict[str, Any]] = []
+            for c in tray_cells:
+                if str(c.get("cell_id")) == str(target.get("cell_id")):
+                    new_tray.extend(split_parts)
+                else:
+                    new_tray.append(c)
+            new_blocks = scheduled_blocks
+            reply_txt = f"✂️ Đã tách **\"{base_title}\"** ({total_dur}p) thành **{n_parts} ô** ({' + '.join(f'{d}p' for d in part_durs)}) trong khay chờ."
+        else:
+            cal_bid = str(cal_target.get("block_id") or "")
+            new_blocks = [b for b in scheduled_blocks if str(b.get("block_id")) != cal_bid]
+            highlighted_ids.discard(cal_bid)
+            new_tray = list(tray_cells) + split_parts
+            reply_txt = f"✂️ Đã đưa **\"{base_title}\"** ({total_dur}p) từ lịch về khay chờ và tách thành **{n_parts} ô** ({' + '.join(f'{d}p' for d in part_durs)})."
+
         return {
             "ok": True,
             "tool_used": "SPLIT",
-            "reply_vi": f"✂️ Đã tách **\"{base_title}\"** ({total_dur}p) thành **{n_parts} ô** ({' + '.join(f'{d}p' for d in part_durs)}) trong khay chờ.",
-            "scheduled_blocks": scheduled_blocks,
+            "reply_vi": reply_txt,
+            "scheduled_blocks": new_blocks,
             "tray_cells": new_tray,
             "highlighted_ids": sorted(highlighted_ids),
             "collision": None,
