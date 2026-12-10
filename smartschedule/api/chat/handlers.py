@@ -1416,7 +1416,10 @@ def _process_chat_turn_impl(
     now_day = _resolve_now_weekday(profile)
     norm_prompt = _strip_accents(prompt).lower()
 
-    if pending_draft and re.match(r"^\s*(?:huy|thoi|bo\s*qua|cancel|lam\s*lai)\s*$", norm_prompt):
+    if pending_draft and re.match(
+        r"^\s*(?:huy(?:\s+(?:thao\s+tac|bo|di|nhe|lenh))?|thoi(?:\s+(?:khong\s+lam|di|nhe))?|bo\s*qua|cancel|lam\s*lai)\s*$",
+        norm_prompt,
+    ):
         return {
             "status": "CANCELLED",
             "intent": "CANCELLED",
