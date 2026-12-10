@@ -92,6 +92,10 @@ export function buildSlotOccupancyMasks(state, options = {}) {
     }
   };
 
+  if (Number.isFinite(Number(options.nowSlot)) && Number(options.nowSlot) > 0) {
+    markRange(0, Number(options.nowSlot), SLOT_LOCKED, "Đã qua giờ hiện tại");
+  }
+
   // Sleep window
   const sleepSegments = Array.isArray(options.sleepSegments) && options.sleepSegments.length > 0
     ? options.sleepSegments

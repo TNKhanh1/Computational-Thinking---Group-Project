@@ -798,7 +798,7 @@ export function renderCalendarView(container, callbacks) {
             endSlot: blk.end_slot,
           })),
         },
-        { numDays: horizonDays, excludeBlockId: blockId, sleepSegments: sleepSegs, wakeBufferSegments: wakeSegs }
+        { numDays: horizonDays, excludeBlockId: blockId, sleepSegments: sleepSegs, wakeBufferSegments: wakeSegs, nowSlot }
       );
       ev.dataTransfer.setData("text/plain", blockId);
       ev.dataTransfer.effectAllowed = "move";
