@@ -164,18 +164,27 @@ def parse_ics_calendar(
     lines = _unfold_ics_lines(ics_text)
     vevents: List[Dict[str, str]] = []
     current: Optional[Dict[str, str]] = None
+    valarm_depth = 0
 
     for line in lines:
         stripped = line.strip()
         if stripped == "BEGIN:VEVENT":
             current = {}
+            valarm_depth = 0
             continue
         if stripped == "END:VEVENT":
             if current is not None:
                 vevents.append(current)
             current = None
+            valarm_depth = 0
             continue
-        if current is None or ":" not in line:
+        if stripped == "BEGIN:VALARM":
+            valarm_depth += 1
+            continue
+        if stripped == "END:VALARM":
+            valarm_depth = max(0, valarm_depth - 1)
+            continue
+        if current is None or valarm_depth > 0 or ":" not in line:
             continue
         prop_part, value = line.split(":", 1)
         prop_name = prop_part.split(";", 1)[0].strip().upper()
