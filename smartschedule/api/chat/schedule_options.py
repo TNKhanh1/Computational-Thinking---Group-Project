@@ -2327,7 +2327,13 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
             or _match_item_by_text(norm, tray_cells, "cell_id")
         )
         if target_tray and not dur_inferred and dur_val:
-            snapped = _snap_15(dur_val)
+            cur_dur = int(target_tray.get("duration_min") or 60)
+            if re.search(r"\b(?:tang\s*them|cong\s*them|them)\b", norm):
+                snapped = _snap_15(cur_dur + dur_val)
+            elif re.search(r"\b(?:giam\s*bot|bot\s*di|tru\s*bot)\b", norm):
+                snapped = max(15, _snap_15(cur_dur - dur_val))
+            else:
+                snapped = _snap_15(dur_val)
             target_tray["duration_min"] = snapped
             return {
                 "ok": True,
