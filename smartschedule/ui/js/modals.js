@@ -790,13 +790,24 @@ export function renderDisruptionModal(modalEl, callbacks) {
   body.querySelector("#btnCancelDisruption").addEventListener("click", () => callbacks.onClose());
   body.querySelector("#frmDisruption").addEventListener("submit", (ev) => {
     ev.preventDefault();
+    const title = body.querySelector("#inpDisTitle").value.trim();
+    const start_time = body.querySelector("#inpDisStart").value;
+    const end_time = body.querySelector("#inpDisEnd").value;
+    if (!title) {
+      showToast("Vui lòng nhập tên sự cố đột xuất.", "warn");
+      return;
+    }
+    if (!start_time || !end_time || end_time <= start_time) {
+      showToast("Giờ kết thúc phải lớn hơn giờ bắt đầu.", "warn");
+      return;
+    }
     callbacks.onRunRepair({
       new_event: {
         event_id: `URG_${Date.now().toString().slice(-4)}`,
-        title: body.querySelector("#inpDisTitle").value.trim(),
+        title,
         day_of_week: body.querySelector("#inpDisDay").value,
-        start_time: body.querySelector("#inpDisStart").value,
-        end_time: body.querySelector("#inpDisEnd").value,
+        start_time,
+        end_time,
       },
       mode: body.querySelector("#inpDisMode").value,
     });
