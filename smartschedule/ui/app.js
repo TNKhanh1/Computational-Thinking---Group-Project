@@ -781,7 +781,7 @@ async function handleChatPrompt(promptText, modeHint = "AUTO", attachments = [],
 
     const scheduleMutated = res.status === "APPLIED" || isAutoApplied;
     const defaultPostActions =
-      scheduleMutated && Array.isArray(res.post_actions) && res.post_actions.length
+      Array.isArray(res.post_actions) && res.post_actions.length
         ? res.post_actions
         : scheduleMutated
           ? [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }]
@@ -1113,22 +1113,28 @@ async function evaluateCurrentScheduleV21(sched = state.currentSchedule, algorit
   }
 }
 
+let _solveRequestSeq = 0;
+
 async function solveActiveSolver(forceFresh = false) {
+  const reqId = ++_solveRequestSeq;
   const key = state.activeSolver;
   if (!forceFresh && state.schedulesBySolver[key]) {
     mergeDeferredIntoSchedule(state.schedulesBySolver[key]);
     state.currentSchedule = state.schedulesBySolver[key];
     state.currentEvaluation = normalizeEvaluation(state.schedulesBySolver[key].evaluation);
     renderAll();
-    return;
+    return true;
   }
 
+  let succeeded = false;
   setBusyState(true);
   try {
     const payload = buildApiPayload(key);
     const sched = await api.plan(payload);
+    if (reqId !== _solveRequestSeq) return false;
     mergeDeferredIntoSchedule(sched);
     const evalReport = await evaluateCurrentScheduleV21(sched, key);
+    if (reqId !== _solveRequestSeq) return false;
     sched.evaluation = evalReport;
     state.schedulesBySolver[key] = sched;
     state.currentSchedule = sched;
@@ -1136,12 +1142,18 @@ async function solveActiveSolver(forceFresh = false) {
     if ((sched?.unplaced_tasks || []).length === 0 && ["DEADLOCK", "PAST_TIME"].includes(state.edgeCaseBanner?.type)) {
       state.edgeCaseBanner = null;
     }
+    succeeded = true;
   } catch (err) {
-    showToast(`Lỗi chạy thuật toán ${key}: ${err.message}`, "danger");
+    if (reqId === _solveRequestSeq) {
+      showToast(`Lỗi chạy thuật toán ${key}: ${err.message}`, "danger");
+    }
   } finally {
-    setBusyState(false);
-    renderAll();
+    if (reqId === _solveRequestSeq) {
+      setBusyState(false);
+      renderAll();
+    }
   }
+  return succeeded;
 }
 
 async function runBenchmarkAll(switchToView = true) {
@@ -2037,11 +2049,12 @@ function _applyResolvedOverloadState(res) {
     );
     state.pinnedBlocks = state.pinnedBlocks.filter((pb) => {
       const pid = String(pb?.task_id || "");
-      const hMatch = pid.match(/^(.+?)_H(\d+)$/);
-      if (hMatch) {
+      const hMatch = pid.match(/^(.+?)_(\d+)$/);
+      if (hMatch && habitFreqMap.has(hMatch[1])) {
         const freq = habitFreqMap.get(hMatch[1]);
         if (!freq || Number(hMatch[2]) > freq) return false;
       }
+      if (habitFreqMap.has(pid) && habitFreqMap.get(pid) <= 0) return false;
       return keptTaskIds.has(pid) || activePreviewTaskIds.has(pid);
     });
   }
@@ -2306,7 +2319,8 @@ async function handleMutateCommitments(mutatorFn, actionLabel = "cập nhật nh
   await mutatorFn();
   syncUserProfileSettingsInputs();
   invalidateSolverCaches();
-  await solveActiveSolver(true);
+  const ok = await solveActiveSolver(true);
+  if (!ok) return;
   await persistWorkspace(true);
   if (toastMsg) {
     showToast(toastMsg, "ok", { onUndo: handleUndo });
@@ -2406,6 +2420,9 @@ function renderAll() {
     },
     onApplyRescheduledPastTask: async (pastBlk, res) => {
       pushUndoSnapshot(state, `xếp lại "${pastBlk.title}"`);
+      state.unconfirmedPastBlocks = (state.unconfirmedPastBlocks || []).filter(
+        (b) => b.block_id !== pastBlk.block_id
+      );
       if (res.updated_commitments) state.commitments = res.updated_commitments;
       if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
       if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
@@ -4221,9 +4238,19 @@ function wireStaticListeners() {
       closeModal(targetModalId);
     });
   });
+  const cleanupIfManualWorkbench = (modalEl) => {
+    if (modalEl?.id === "manualWorkbenchModal") {
+      modalEl._cleanupClick?.();
+      const cm = document.getElementById("wbContextMenu");
+      if (cm) cm.hidden = true;
+    }
+  };
   document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     bg.addEventListener("click", (e) => {
-      if (e.target === bg) bg.classList.remove("open");
+      if (e.target === bg) {
+        bg.classList.remove("open");
+        cleanupIfManualWorkbench(bg);
+      }
     });
   });
   document.addEventListener("click", (e) => {
@@ -4232,7 +4259,10 @@ function wireStaticListeners() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeAllPopovers();
-      document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+      document.querySelectorAll(".modal-backdrop.open").forEach((m) => {
+        m.classList.remove("open");
+        cleanupIfManualWorkbench(m);
+      });
     }
   });
   window.addEventListener("smartschedule:open-task-tracker", (e) => {

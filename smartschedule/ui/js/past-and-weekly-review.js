@@ -247,8 +247,7 @@ export async function handlePastBlockIncomplete(blockId, mode = "AUTO_TRY", call
       return;
     }
 
-    // Successfully rescheduled into present/future!
-    state.unconfirmedPastBlocks = (state.unconfirmedPastBlocks || []).filter((b) => b.block_id !== blockId);
+    // Successfully rescheduled into present/future! (past block removal happens inside onApplyRescheduledPastTask after pushUndoSnapshot)
     document.getElementById("pastConfirmModal")?.classList.remove("open");
     callbacks.onApplyRescheduledPastTask?.(blk, res);
   } catch (err) {
