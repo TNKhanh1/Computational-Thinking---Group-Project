@@ -39,8 +39,10 @@ export function captureUndoSnapshot(appState) {
     completedBlocks: appState.completedBlocks || {},
     completedHistory: appState.completedHistory || [],
     unconfirmedPastBlocks: appState.unconfirmedPastBlocks || [],
+    incompletePastLogs: appState.incompletePastLogs || [],
     deferredUnplacedItems: appState.deferredUnplacedItems || [],
     currentSchedule: appState.currentSchedule || null,
+    edgeCaseBanner: appState.edgeCaseBanner || null,
     proposalStates,
     attachmentPlanStates,
     edgeCaseStates,
@@ -73,8 +75,10 @@ export function popUndoSnapshot(appState) {
     appState.completedBlocks = entry.snapshot.completedBlocks || {};
     appState.completedHistory = entry.snapshot.completedHistory || [];
     appState.unconfirmedPastBlocks = entry.snapshot.unconfirmedPastBlocks || [];
+    appState.incompletePastLogs = entry.snapshot.incompletePastLogs || [];
     appState.deferredUnplacedItems = entry.snapshot.deferredUnplacedItems || [];
     appState.currentSchedule = entry.snapshot.currentSchedule || null;
+    appState.edgeCaseBanner = entry.snapshot.edgeCaseBanner || null;
     const propMap = new Map((entry.snapshot.proposalStates || []).map((p) => [p.id, p]));
     const attMap = new Map((entry.snapshot.attachmentPlanStates || []).map((a) => [a.id, a]));
     const edgeMap = new Map((entry.snapshot.edgeCaseStates || []).map((e) => [e.id, e]));
