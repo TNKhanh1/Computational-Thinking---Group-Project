@@ -119,10 +119,11 @@ app = FastAPI(
     version="0.1.0",
 )
 
+_cors_origins = get_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=get_allowed_origins(),
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=("*" not in _cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -165,13 +166,24 @@ def _extract_profile_and_tasks_impl(
     else:
         # Improve Plan §7.3 contract format
         prof_part = payload.get("profile") or {}
-        sleep_part = prof_part.get("sleep") or payload.get("sleep_schedule") or {"daily_start_time": "23:30", "daily_end_time": "06:30"}
+        sleep_part = (
+            prof_part.get("sleep")
+            or prof_part.get("sleep_schedule")
+            or payload.get("sleep_schedule")
+            or {"daily_start_time": "23:30", "daily_end_time": "06:30"}
+        )
         fixed_list = payload.get("fixed_events") or prof_part.get("fixed_events") or []
         habits_raw = prof_part.get("personal_habits") or payload.get("personal_habits") or []
         profile_kwargs: Dict[str, Any] = {
             "student_id": str(payload.get("student_id") or prof_part.get("student_id") or "STUDENT_01"),
-            "planning_week_start": str(payload.get("week_start") or payload.get("planning_week_start") or "2026-11-02T00:00:00+07:00"),
-            "now": payload.get("now"),
+            "planning_week_start": str(
+                payload.get("week_start")
+                or payload.get("planning_week_start")
+                or prof_part.get("planning_week_start")
+                or prof_part.get("week_start")
+                or "2026-11-02T00:00:00+07:00"
+            ),
+            "now": payload.get("now") if payload.get("now") is not None else prof_part.get("now"),
             "sleep_schedule": SleepSchedule.model_validate(sleep_part),
             "fixed_events": [FixedEvent.model_validate(fe) for fe in fixed_list],
             "estimate_habit": prof_part.get("estimate_habit") or payload.get("estimate_habit"),
@@ -825,13 +837,17 @@ def api_export_schedule(fmt: str, payload: Dict[str, Any] = Body(...)):
                 media_type="text/csv; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="smartschedule_baseline.csv"'},
             )
-        else:
+        elif fmt_clean == "json":
             json_text = export_to_json(schedule)
             return Response(
                 content=json_text,
                 media_type="application/json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="schedule_output.json"'},
             )
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported export format: {fmt}")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1024,65 +1040,68 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
     doc_title = str(payload.get("doc_title") or "").strip()
     existing_ids = {str(t.get("task_id") or "") for t in tasks_list}
     created_ids: List[str] = []
-    default_prio = max(1, min(5, int(payload.get("suggested_priority") or 4)))
+    try:
+        default_prio = max(1, min(5, int(payload.get("suggested_priority") or 4)))
 
-    for idx, st in enumerate(raw_subtasks):
-        tid = f"DOC_{uuid.uuid4().hex[:5].upper()}"
-        while tid in existing_ids:
+        for idx, st in enumerate(raw_subtasks):
             tid = f"DOC_{uuid.uuid4().hex[:5].upper()}"
-        existing_ids.add(tid)
+            while tid in existing_ids:
+                tid = f"DOC_{uuid.uuid4().hex[:5].upper()}"
+            existing_ids.add(tid)
 
-        step_title = str(st.get("title") or f"Bước {idx + 1}").strip()
-        if doc_title and doc_title.lower() not in step_title.lower() and len(doc_title) <= 32:
-            full_title = f"{doc_title} · {step_title}"
-        else:
-            full_title = step_title
+            step_title = str(st.get("title") or f"Bước {idx + 1}").strip()
+            if doc_title and doc_title.lower() not in step_title.lower() and len(doc_title) <= 32:
+                full_title = f"{doc_title} · {step_title}"
+            else:
+                full_title = step_title
 
-        dur = max(15, min(240, round_up_to_15(int(st.get("estimated_min") or 60))))
-        load = max(1, min(3, int(st.get("cognitive_load") or 2)))
-        deps = [created_ids[-1]] if (created_ids and st.get("depends_on_prev")) else []
-        src_att = st.get("source_attachment")
-        if isinstance(src_att, dict) and (src_att.get("filename") or src_att.get("name")):
-            task_atts = [build_task_attachment_meta(src_att, step_title=st.get("title"), step_index=idx + 1, total_steps=len(raw_subtasks), estimated_min=dur)]
-        elif payload.get("filename") or doc_title:
-            task_atts = [
-                build_task_attachment_meta(
-                    {
-                        "filename": str(payload.get("filename") or f"{doc_title or 'attachment'}.txt"),
-                        "doc_title": doc_title or None,
-                        "subtasks": raw_subtasks,
-                    },
-                    step_title=st.get("title"),
-                    step_index=idx + 1,
-                    total_steps=len(raw_subtasks),
-                    estimated_min=dur,
-                )
-            ]
-        else:
-            task_atts = []
+            dur = max(15, min(240, round_up_to_15(int(st.get("estimated_min") or 60))))
+            load = max(1, min(3, int(st.get("cognitive_load") or 2)))
+            deps = [created_ids[-1]] if (created_ids and st.get("depends_on_prev")) else []
+            src_att = st.get("source_attachment")
+            if isinstance(src_att, dict) and (src_att.get("filename") or src_att.get("name")):
+                task_atts = [build_task_attachment_meta(src_att, step_title=st.get("title"), step_index=idx + 1, total_steps=len(raw_subtasks), estimated_min=dur)]
+            elif payload.get("filename") or doc_title:
+                task_atts = [
+                    build_task_attachment_meta(
+                        {
+                            "filename": str(payload.get("filename") or f"{doc_title or 'attachment'}.txt"),
+                            "doc_title": doc_title or None,
+                            "subtasks": raw_subtasks,
+                        },
+                        step_title=st.get("title"),
+                        step_index=idx + 1,
+                        total_steps=len(raw_subtasks),
+                        estimated_min=dur,
+                    )
+                ]
+            else:
+                task_atts = []
 
-        tasks_list.append(
-            {
-                "task_id": tid,
-                "title": full_title[:120],
-                "duration_min": dur,
-                "category": str(st.get("category") or ("CODING" if load == 3 else "ASSIGNMENT")),
-                "priority": default_prio,
-                "cognitive_load": load,
-                "deadline_day": dl_day_label,
-                "deadline_time": dl_time_str if dl_day_label else None,
-                "due": due_iso,
-                "is_splittable": dur >= 90,
-                "depends_on": deps,
-                "buffer_mode": str(comm_dict.get("buffer_mode") or "COGNITIVE_LOAD"),
-                "attachments": task_atts,
-            }
-        )
-        created_ids.append(tid)
+            tasks_list.append(
+                {
+                    "task_id": tid,
+                    "title": full_title[:120],
+                    "duration_min": dur,
+                    "category": str(st.get("category") or ("CODING" if load == 3 else "ASSIGNMENT")),
+                    "priority": default_prio,
+                    "cognitive_load": load,
+                    "deadline_day": dl_day_label,
+                    "deadline_time": dl_time_str if dl_day_label else None,
+                    "due": due_iso,
+                    "is_splittable": dur >= 90,
+                    "depends_on": deps,
+                    "buffer_mode": str(comm_dict.get("buffer_mode") or "COGNITIVE_LOAD"),
+                    "attachments": task_atts,
+                }
+            )
+            created_ids.append(tid)
 
-    profile = CommitmentsProfile.model_validate(comm_dict)
-    task_models = [Task.model_validate(t) for t in tasks_list]
-    pinned_models = [ScheduleBlock.model_validate(pb) for pb in pinned_raw]
+        profile = CommitmentsProfile.model_validate(comm_dict)
+        task_models = [Task.model_validate(t) for t in tasks_list]
+        pinned_models = [ScheduleBlock.model_validate(pb) for pb in pinned_raw]
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     algo = str(payload.get("algorithm") or "SCORED_GREEDY")
     eff_algo = algo if algo in ScheduleController.SOLVER_REGISTRY else "SCORED_GREEDY"
 
@@ -1244,6 +1263,8 @@ def api_task_complete(payload: Dict[str, Any] = Body(...), request: Request = No
             or 60
         )
         actual_min = int(payload.get("actual_duration_min") or payload.get("actual_min") or estimated_min)
+        if estimated_min <= 0 or actual_min <= 0:
+            raise ValueError("estimated_min and actual_duration_min must be positive integers.")
         completed = bool(payload.get("completed", True))
         ratio = round(actual_min / max(1, estimated_min), 2)
 
@@ -1253,12 +1274,16 @@ def api_task_complete(payload: Dict[str, Any] = Body(...), request: Request = No
         elif ratio >= 1.15:
             recommended_habit = "SOMETIMES"
 
-        completion_entry = append_completion_log(
-            task_id=task_id,
-            category=category,
-            estimated_duration_min=estimated_min,
-            actual_duration_min=actual_min,
-            workspace_id=workspace_id,
+        completion_entry = (
+            append_completion_log(
+                task_id=task_id,
+                category=category,
+                estimated_duration_min=estimated_min,
+                actual_duration_min=actual_min,
+                workspace_id=workspace_id,
+            )
+            if completed
+            else None
         )
 
         response: Dict[str, Any] = {
@@ -1894,7 +1919,7 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
     Adapts per-category buffers, revealed chronotype, ultradian pacing, and day-specific advisory buffers.
     """
     try:
-        ws_id, saved_state, profile, fallback_tasks, algorithm, _ = _load_workspace_bundle_for_mutation(
+        ws_id, saved_state, profile, fallback_tasks, algorithm, existing_pins = _load_workspace_bundle_for_mutation(
             payload, request
         )
         raw_next_list = payload.get("next_week_tasks")
@@ -1903,8 +1928,9 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
         else:
             next_tasks = fallback_tasks
 
+        advance_week = bool(payload.get("advance_week", False))
         target_profile = profile.model_copy(deep=True)
-        if bool(payload.get("advance_week", False)):
+        if advance_week:
             try:
                 ws_dt = datetime.fromisoformat(str(target_profile.planning_week_start).replace("Z", "+00:00"))
                 next_monday = ws_dt + timedelta(days=7)
@@ -1912,9 +1938,12 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
                 target_profile.now = next_monday.replace(hour=8, minute=0).isoformat()
 
                 # Shift ISO `due` / `start_after` timestamps belonging to the previous week forward +7 days
+                # and lower relative Week-2 `"Next <Day>"` labels down into Week-1 `"<Day>"`.
                 shifted_tasks: List[Task] = []
                 for nt in next_tasks:
                     upd_fields: Dict[str, Any] = {}
+                    if nt.deadline_day and str(nt.deadline_day).startswith("Next "):
+                        upd_fields["deadline_day"] = str(nt.deadline_day)[5:]
                     if nt.due:
                         try:
                             due_dt = datetime.fromisoformat(str(nt.due).replace("Z", "+00:00"))
@@ -1961,26 +1990,27 @@ def api_adapt_next_week(payload: Dict[str, Any] = Body(default={}), request: Req
         adapted_profile: CommitmentsProfile = adapt_res["adapted_profile"]
         adapted_tasks: List[Task] = adapt_res["adapted_tasks"]
 
+        eff_pins = [] if advance_week else list(existing_pins or [])
         out, _, _ = ScheduleController.solve_adaptive(
             profile=adapted_profile,
             tasks=adapted_tasks,
             algorithm=algorithm,
-            pinned_blocks=[],
+            pinned_blocks=eff_pins,
         )
-        enriched = _enrich_response(out, profile=adapted_profile, raw_tasks=adapted_tasks, pinned_blocks=[])
+        enriched = _enrich_response(out, profile=adapted_profile, raw_tasks=adapted_tasks, pinned_blocks=eff_pins)
 
         apply_changes = bool(payload.get("apply", False))
         if apply_changes:
             next_state = dict(saved_state or {})
-            next_state.update(
-                {
-                    "commitments": adapt_res["adapted_commitments"],
-                    "tasks": adapt_res["adapted_tasks_dump"],
-                    "pinnedBlocks": [],
-                    "completedBlocks": {},
-                    "currentSchedule": enriched,
-                }
-            )
+            state_patch: Dict[str, Any] = {
+                "commitments": adapt_res["adapted_commitments"],
+                "tasks": adapt_res["adapted_tasks_dump"],
+                "currentSchedule": enriched,
+            }
+            if advance_week:
+                state_patch["pinnedBlocks"] = []
+                state_patch["completedBlocks"] = {}
+            next_state.update(state_patch)
             save_workspace_state(next_state, workspace_id=ws_id)
 
         return {
