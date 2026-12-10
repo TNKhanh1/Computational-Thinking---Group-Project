@@ -835,7 +835,7 @@ def apply_conversational_schedule_edit(
 
         if eff_s_t and eff_e_t and (reloc_dst_day or explicit_dl_day or len(target_ids) == 1 or single_start_anchor_hhmm):
             s_t, e_t = eff_s_t, eff_e_t
-            anchor_day = reloc_dst_day or explicit_dl_day or str(upd.get("deadline_day") or now_day)
+            anchor_day = reloc_dst_day or str(upd.get("deadline_day") or explicit_dl_day or now_day)
             day_iso = _date_iso_for_weekday(work_profile, anchor_day)
             if not upd.get("is_splittable", True) or not rel_span:
                 from smartschedule.api.chat.brain_executor import validate_fixed_interval_against_definition
