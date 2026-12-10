@@ -536,7 +536,7 @@ export function dateAndTimeToDeadlineDay(dateStr, weekStartIso) {
   if (diffDays >= 7 && diffDays < 14) {
     return `Next ${WEEKDAYS_EN[diffDays - 7]}`;
   }
-  return WEEKDAYS_EN[((diffDays % 7) + 7) % 7];
+  return null;
 }
 
 export function truncateMiddleFilename(filename, maxLen = 24, headLen = 9, tailLen = 9) {
