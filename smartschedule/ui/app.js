@@ -2624,6 +2624,12 @@ function renderTopBar() {
   const chkTech = document.getElementById("chkSettingTechMeta");
   if (chkSleep) chkSleep.checked = Boolean(state.hideSleepHours);
   if (chkSmart) chkSmart.checked = Boolean(state.smartTriageMode);
+  const undoBtn = document.getElementById("btnTopbarUndo");
+  if (undoBtn) {
+    const hasUndo = canUndo();
+    undoBtn.hidden = !hasUndo;
+    undoBtn.disabled = !hasUndo;
+  }
   if (chkEnergy) chkEnergy.checked = Boolean(state.showEnergyBackdrop);
   if (chkTech) chkTech.checked = Boolean(state.showTechMetaOnBlocks);
   syncSleepScheduleSettingsDom();
@@ -3657,7 +3663,11 @@ async function handleUndo({ silentToast = false } = {}) {
     renderTaskTrackerModal(_latestSharedCallbacks || {});
   }
   if (!silentToast) {
-    showToast(`↩ Đã hoàn tác ${entry.actionLabel}.`, "ok");
+    showToast(
+      `↩ Đã hoàn tác ${entry.actionLabel}.`,
+      "ok",
+      canUndo() ? { onUndo: handleUndo } : undefined
+    );
   }
   return entry;
 }
@@ -3959,6 +3969,20 @@ function wireStaticListeners() {
         onToast: (msg, tone, opts) => showToast(msg, tone, opts),
       }
     );
+  });
+  document.getElementById("btnTopbarUndo")?.addEventListener("click", () => {
+    handleUndo();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey) return;
+    if (String(ev.key || "").toLowerCase() !== "z") return;
+    const tgt = ev.target;
+    const tag = String(tgt?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tgt?.isContentEditable) return;
+    if (document.querySelector(".modal-backdrop.open")) return;
+    if (!canUndo()) return;
+    ev.preventDefault();
+    handleUndo();
   });
   document.getElementById("btnToggleLeftSidebar")?.addEventListener("click", () => {
     setLeftSidebarOpen(!state.leftSidebarOpen);
