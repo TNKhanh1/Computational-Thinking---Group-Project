@@ -335,6 +335,9 @@ export function renderListView(container, callbacks) {
     for (const bid of c.block_ids || []) warningBlockIds.add(bid);
   }
 
+  if (state.listFilter === "unplaced" && allUnplaced.length === 0) {
+    state.listFilter = "all";
+  }
   const filter = state.listFilter || "all";
   const search = (state.listSearch || "").trim().toLowerCase();
   const completedHistory = Array.isArray(state.completedHistory) ? state.completedHistory : [];
@@ -786,6 +789,11 @@ function _wireFixedTab(container, callbacks) {
   container.querySelector("#btnSaveListSleep")?.addEventListener("click", () => {
     const sStart = container.querySelector("#inpListSleepStart")?.value || "23:30";
     const sEnd = container.querySelector("#inpListSleepEnd")?.value || "06:30";
+    const hrs = computeSleepHours(sStart, sEnd);
+    if (sStart === sEnd || hrs < 6 || hrs > 16) {
+      callbacks.onToast?.("Giờ ngủ hợp lệ phải từ 6 đến 16 tiếng mỗi đêm.", "warn");
+      return;
+    }
     callbacks.onMutateCommitments?.(
       () => {
         state.commitments.sleep_schedule = {
@@ -849,6 +857,10 @@ function _wireFixedTab(container, callbacks) {
       c.getAttribute("data-list-fixed-day")
     );
     if (!title || checkedDays.length === 0) return;
+    if (end_time <= start_time) {
+      callbacks.onToast?.("Giờ kết thúc phải lớn hơn giờ bắt đầu.", "warn");
+      return;
+    }
     const day_of_week = checkedDays.length === 7 ? "ALL" : checkedDays;
 
     const editId = editingListFixedId;
