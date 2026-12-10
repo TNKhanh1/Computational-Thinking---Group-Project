@@ -817,8 +817,16 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
 
     for idx, block in enumerate(events_raw, start=1):
         fields: Dict[str, str] = {}
+        valarm_depth = 0
         for line in block.splitlines():
-            if ":" not in line:
+            stripped_l = line.strip().upper()
+            if stripped_l == "BEGIN:VALARM":
+                valarm_depth += 1
+                continue
+            if stripped_l == "END:VALARM":
+                valarm_depth = max(0, valarm_depth - 1)
+                continue
+            if valarm_depth > 0 or ":" not in line:
                 continue
             k, v = line.split(":", 1)
             key_base = k.split(";", 1)[0].strip().upper()
@@ -878,13 +886,18 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
             elif any(w in low_title for w in ("meeting", "clb", "họp", "club")):
                 cat = "MEETING"
 
+            start_hhmm = dtstart.strftime("%H:%M")
+            end_hhmm = end_dt.strftime("%H:%M")
+            if start_hhmm == end_hhmm:
+                end_hhmm = "23:59" if start_hhmm == "00:00" else (dtstart + timedelta(hours=1)).strftime("%H:%M")
+
             fixed_events.append(
                 {
                     "event_id": f"ICS_EV{idx:02d}",
                     "title": summary,
                     "day_of_week": days,
-                    "start_time": dtstart.strftime("%H:%M"),
-                    "end_time": end_dt.strftime("%H:%M"),
+                    "start_time": start_hhmm,
+                    "end_time": end_hhmm,
                     "category": cat,
                 }
             )
