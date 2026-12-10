@@ -564,7 +564,7 @@ function _flashCollisionElement(container, collision) {
   }
 }
 
-export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTrayCell = null } = {}, callbacks) {
+export function openManualWorkbenchModal({ msgId = null, bundle = null, extraTrayCell = null, resolvedPastBlockId = null } = {}, callbacks) {
   const modal = document.getElementById("manualWorkbenchModal");
   const root = document.getElementById("manualWorkbenchBody");
   if (!modal || !root) return;
@@ -1861,6 +1861,7 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       pinnedBlocks: finalPinned,
       blocks: normalizedBlocks,
       unplacedTasks,
+      resolvedPastBlockId,
     });
   });
 }

@@ -206,6 +206,9 @@ export async function handlePastBlockIncomplete(blockId, mode = "AUTO_TRY", call
     harvestUnconfirmedPastBlocks();
     blk = (state.unconfirmedPastBlocks || []).find((b) => b.block_id === blockId);
   }
+  if (!blk) {
+    blk = (state.currentSchedule?.blocks || []).find((b) => b.block_id === blockId);
+  }
   if (!blk) return;
 
   const dur = Math.max(15, Number(blk.duration_min || (blk.end_slot - blk.start_slot) * 15));
@@ -329,7 +332,6 @@ export function openPastConfirmModal(blockId, callbacks, conflictReport = null) 
         const code = btn.getAttribute("data-past-rescue-code");
         if (code === "OPEN_MANUAL_WORKBENCH") {
           modal.classList.remove("open");
-          state.unconfirmedPastBlocks = (state.unconfirmedPastBlocks || []).filter((b) => b.block_id !== blockId);
           openManualWorkbenchModal(
             {
               extraTrayCell: {
@@ -342,10 +344,10 @@ export function openPastConfirmModal(blockId, callbacks, conflictReport = null) 
                 cognitive_load: Number(blk.cognitive_load || 2),
                 due: blk.due || conflictReport.earliest_fit_end_iso || null,
               },
+              resolvedPastBlockId: blockId,
             },
             callbacks
           );
-          callbacks.onPersistAndRender?.();
         } else {
           handlePastBlockIncomplete(blockId, code, callbacks);
         }

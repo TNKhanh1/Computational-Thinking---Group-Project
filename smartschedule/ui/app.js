@@ -992,6 +992,7 @@ async function handleAcceptChatOption(msgId, opt) {
 
   if (opt.schedule && !isStaleBundle) {
     const schedCopy = JSON.parse(JSON.stringify(opt.schedule));
+    mergeDeferredIntoSchedule(schedCopy);
     const nextBlocks = schedCopy.blocks || [];
     const diff = computeScheduleDiff(prevBlocks, nextBlocks);
     const evalReport = await evaluateCurrentScheduleV21(schedCopy, state.activeSolver);
@@ -1030,10 +1031,15 @@ async function handleAcceptChatOption(msgId, opt) {
   });
 }
 
-async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks, unplacedTasks = [] }) {
+async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBlocks, blocks, unplacedTasks = [], resolvedPastBlockId = null }) {
   const prevBlocks = state.currentSchedule?.blocks || [];
   pushUndoSnapshot(state, "lưu bảng tự chỉnh thủ công");
 
+  if (resolvedPastBlockId) {
+    state.unconfirmedPastBlocks = (state.unconfirmedPastBlocks || []).filter(
+      (b) => b.block_id !== resolvedPastBlockId
+    );
+  }
   if (commitments) state.commitments = commitments;
   state.tasks = Array.isArray(tasks) ? tasks : [];
   state.pinnedBlocks = Array.isArray(pinnedBlocks) ? pinnedBlocks : [];
@@ -1066,6 +1072,7 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
   };
 
   const diff = computeScheduleDiff(prevBlocks, placedBlocks);
+  mergeDeferredIntoSchedule(manualSched);
   const evalReport = await evaluateCurrentScheduleV21(manualSched, state.activeSolver);
   manualSched.evaluation = evalReport;
   invalidateSolverCaches();
@@ -1951,6 +1958,7 @@ async function handleRunRepair({ new_event, mode }) {
         pinnedIds.has(b.block_id) ? { ...b, state: "PINNED" } : b
       );
       state.pinnedBlocks = repairedSched.blocks.filter((b) => pinnedIds.has(b.block_id));
+      mergeDeferredIntoSchedule(repairedSched);
       const evalReport = await evaluateCurrentScheduleV21(repairedSched, state.activeSolver);
       repairedSched.evaluation = evalReport;
       state.schedulesBySolver[state.activeSolver] = repairedSched;
@@ -2427,6 +2435,7 @@ function renderAll() {
       if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
       if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
       if (res.schedule) {
+        mergeDeferredIntoSchedule(res.schedule);
         const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
         res.schedule.evaluation = evalReport;
         invalidateSolverCaches();
@@ -3461,6 +3470,7 @@ async function handleCommitAttachmentSubtasks({
     }
 
     if (res.schedule) {
+      mergeDeferredIntoSchedule(res.schedule);
       const nextBlocks = res.schedule.blocks || [];
       const diff = computeScheduleDiff(prevBlocks, nextBlocks);
       const evalReport = await evaluateCurrentScheduleV21(res.schedule, state.activeSolver);
