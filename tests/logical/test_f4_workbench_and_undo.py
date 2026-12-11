@@ -360,3 +360,79 @@ def test_repeated_unhighlighted_drops_keep_week1_tasks_in_week1():
         assert len(blocks) + len(tray) == initial_count
 
 
+def test_workbench_minichat_same_title_disambiguates_side_and_due_day():
+    comm, dl = _real_week_comm()
+    left_blocks = [
+        {
+            "block_id": "BLK_READ_FRI",
+            "task_id": "T_READ_L",
+            "title": "Đọc sách",
+            "duration_min": 60,
+            "day": "Friday",
+            "start_time": "19:00",
+            "end_time": "20:00",
+            "start_slot": 4 * 96 + 76,
+            "end_slot": 4 * 96 + 80,
+            "due": dl,
+        }
+    ]
+    right_cells = [
+        {
+            "cell_id": "CELL_READ_TUE",
+            "task_id": "T_READ_R",
+            "title": "Đọc sách",
+            "duration_min": 60,
+            "deadline_day": None,
+            "due": "2026-12-08T23:59:00+07:00",  # Tuesday ISO only
+        }
+    ]
+
+    # Case 1: User asks to split Tuesday (right tray) -> left Friday block remains untouched
+    r_right = execute_workbench_chat_tool(
+        {
+            "prompt": "tách đọc sách ở hôm thứ 3 (ô phải) thành 2 phiên",
+            "commitments": comm,
+            "scheduled_blocks": left_blocks,
+            "tray_cells": right_cells,
+            "highlighted_ids": ["BLK_READ_FRI"],
+            "selected_tray_ids": [],
+        }
+    )
+    assert r_right["ok"] is True
+    assert len(r_right["scheduled_blocks"]) == 1
+    assert r_right["scheduled_blocks"][0]["block_id"] == "BLK_READ_FRI"
+    assert len(r_right["tray_cells"]) == 2
+
+    # Case 2: User explicitly asks for left calendar ("lịch trái") -> splits left block, keeps right cell intact
+    r_left = execute_workbench_chat_tool(
+        {
+            "prompt": "tách đọc sách ở lịch trái thành 2 phiên",
+            "commitments": comm,
+            "scheduled_blocks": left_blocks,
+            "tray_cells": right_cells,
+            "highlighted_ids": ["BLK_READ_FRI"],
+            "selected_tray_ids": ["CELL_READ_TUE"],
+        }
+    )
+    assert r_left["ok"] is True
+    assert len(r_left["scheduled_blocks"]) == 0
+    assert any(c["cell_id"] == "CELL_READ_TUE" for c in r_left["tray_cells"])
+    assert len(r_left["tray_cells"]) == 3
+
+    # Case 3: Day alone ("hôm thứ 6") picks Friday left block over Tuesday right cell
+    r_fri = execute_workbench_chat_tool(
+        {
+            "prompt": "tách đọc sách hôm thứ 6 thành 2 phiên",
+            "commitments": comm,
+            "scheduled_blocks": left_blocks,
+            "tray_cells": right_cells,
+            "highlighted_ids": ["BLK_READ_FRI"],
+            "selected_tray_ids": [],
+        }
+    )
+    assert r_fri["ok"] is True
+    assert len(r_fri["scheduled_blocks"]) == 0
+    assert len(r_fri["tray_cells"]) == 3
+
+
+

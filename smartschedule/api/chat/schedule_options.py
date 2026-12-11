@@ -2188,6 +2188,28 @@ _WB_TITLE_STOPWORDS = frozenset({
 })
 
 
+def _extract_item_day_lower(item: Dict[str, Any]) -> str:
+    raw_day = str(item.get("day") or item.get("deadline_day") or "").strip().lower()
+    if raw_day:
+        return raw_day
+    due_val = str(item.get("due") or "").strip()
+    if due_val:
+        try:
+            dt = parse_iso_datetime(due_val)
+            return WEEKDAYS[dt.weekday()].lower()
+        except Exception:
+            pass
+    return ""
+
+
+def _detect_workbench_side_hint(prompt_norm: str) -> Optional[str]:
+    if re.search(r"\b(?:ben\s*phai|khay\s*phai|o\s*phai|trong\s*khay|khay\s*cho|tab\s*phai)\b", prompt_norm):
+        return "TRAY"
+    if re.search(r"\b(?:ben\s*trai|lich\s*trai|o\s*trai|tren\s*lich|tab\s*trai|khung\s*lich)\b", prompt_norm):
+        return "CALENDAR"
+    return None
+
+
 def _score_workbench_item(
     prompt_norm: str,
     item: Dict[str, Any],
@@ -2207,9 +2229,13 @@ def _score_workbench_item(
         return 0
     score = len(meaningful_hits) * 10 + len(hits) * 2
     if prefer_day:
-        item_day = str(item.get("day") or item.get("deadline_day") or "").strip().lower()
-        if item_day and item_day == prefer_day.strip().lower():
-            score += 3
+        item_day = _extract_item_day_lower(item)
+        pref_low = prefer_day.strip().lower()
+        if item_day:
+            if item_day == pref_low:
+                score += 4
+            elif item_day.replace("next ", "") == pref_low.replace("next ", ""):
+                score += 2
     return score
 
 
@@ -2217,11 +2243,15 @@ def _match_item_scored(
     prompt_norm: str,
     items: List[Dict[str, Any]],
     prefer_day: Optional[str] = None,
+    selected_ids: Optional[Set[str]] = None,
+    id_key: str = "cell_id",
 ) -> Tuple[Optional[Dict[str, Any]], int]:
     best_item = None
     best_score = 0
     for it in items:
         sc = _score_workbench_item(prompt_norm, it, prefer_day=prefer_day)
+        if sc > 0 and selected_ids and str(it.get(id_key) or "") in selected_ids:
+            sc += 1
         if sc > best_score:
             best_score = sc
             best_item = it
@@ -2236,7 +2266,7 @@ def _match_item_by_text(
     allow_single_fallback: bool = False,
     prefer_day: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    best_item, best_score = _match_item_scored(prompt_norm, items, prefer_day=prefer_day)
+    best_item, best_score = _match_item_scored(prompt_norm, items, prefer_day=prefer_day, id_key=id_key)
     if best_item is not None and best_score > 0:
         return best_item
     return items[0] if (allow_single_fallback and len(items) == 1) else None
@@ -2253,25 +2283,36 @@ def _resolve_workbench_target(
     allow_cal: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """
-    Resolve target cell/block prioritizing explicit text mentions over stale checkbox selection.
-    Only falls back to `selected_tray_ids` when the prompt does not explicitly match any item title.
+    Resolve target cell/block prioritizing explicit text mentions, day hints, and side hints
+    ("khay phải"/"bên trái") over stale checkbox selection.
     """
-    tray_best, tray_score = _match_item_scored(prompt_norm, tray_cells, prefer_day=prefer_day)
+    side_hint = _detect_workbench_side_hint(prompt_norm)
+    tray_best, tray_score = _match_item_scored(
+        prompt_norm,
+        tray_cells,
+        prefer_day=prefer_day,
+        selected_ids=selected_tray_ids,
+        id_key="cell_id",
+    )
     cal_best, cal_score = (
-        _match_item_scored(prompt_norm, scheduled_blocks, prefer_day=prefer_day)
+        _match_item_scored(prompt_norm, scheduled_blocks, prefer_day=prefer_day, id_key="block_id")
         if allow_cal
         else (None, 0)
     )
     if tray_score > 0 or cal_score > 0:
+        if side_hint == "TRAY" and tray_score > 0 and tray_best is not None:
+            return tray_best, None
+        if side_hint == "CALENDAR" and cal_score > 0 and cal_best is not None:
+            return None, cal_best
         if tray_score >= cal_score and tray_best is not None:
             return tray_best, None
         if cal_best is not None:
             return None, cal_best
 
     selected_tray = next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
-    if selected_tray is not None:
+    if selected_tray is not None and side_hint != "CALENDAR":
         return selected_tray, None
-    if len(tray_cells) == 1 and (action_override or not scheduled_blocks):
+    if len(tray_cells) == 1 and side_hint != "CALENDAR" and (action_override or not scheduled_blocks):
         return tray_cells[0], None
     return None, None
 
@@ -2487,7 +2528,7 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # 4. HIGHLIGHT / UNHIGHLIGHT lock toggle via chat
     if re.search(r"\b(?:bo\s*khoa|mo\s*khoa|tat\s*highlight|bo\s*ghim|unpin)\b", norm):
-        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id", prefer_day=day_tok)
         if blk:
             highlighted_ids.discard(str(blk["block_id"]))
             return {
@@ -2500,7 +2541,7 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "collision": None,
             }
     if re.search(r"\b(?:khoa\s*co\s*dinh|bat\s*highlight|ghim\s*o|ghim\s*bai|khoa\s*o)\b", norm):
-        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id", prefer_day=day_tok)
         if blk:
             highlighted_ids.add(str(blk["block_id"]))
             return {
@@ -2515,7 +2556,7 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # 5. Move block back from Left Calendar -> Right Tray
     if re.search(r"\b(?:dua\s*ve|keo\s*ve|tra\s*ve|bo\s*ra\s*khay|sang\s*tab\s*phai|sang\s*ben\s*phai)\b", norm):
-        blk = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        blk = _match_item_by_text(norm, scheduled_blocks, "block_id", prefer_day=day_tok)
         if blk:
             bid = str(blk["block_id"])
             scheduled_blocks = [b for b in scheduled_blocks if str(b.get("block_id")) != bid]
