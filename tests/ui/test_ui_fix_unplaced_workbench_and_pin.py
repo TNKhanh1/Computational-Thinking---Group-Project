@@ -1267,3 +1267,82 @@ def test_conflict_preview_modal_and_workbench_rename():
     assert proc.returncode == 0, f"Conflict preview & workbench rename UI test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
+def test_recurring_fixed_event_collision_flashes_exact_target_day():
+    import subprocess
+
+    wb_js = (REPO_ROOT / "smartschedule" / "ui" / "js" / "chat-options-workbench.js").read_text(encoding="utf-8")
+    app_js = (REPO_ROOT / "smartschedule" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'data-wb-fixed-day="${d}"' in wb_js
+    assert '[data-wb-fixed-day="${collision.day_index}"][data-wb-fixed-id="${CSS.escape(collision.target_id)}"]' in wb_js
+    assert '[data-cal-fixed-day="${day_index}"][data-cal-fixed-id="${escapedFixedId}"]' in app_js
+
+    node_script = r"""
+    globalThis.localStorage = { getItem: () => null };
+    globalThis.CSS = { escape: (s) => String(s) };
+    const noop = () => {};
+    const makeEl = () => ({
+      innerHTML: '',
+      hidden: false,
+      style: {},
+      classList: { add: noop, remove: noop, toggle: noop },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: noop,
+    });
+    const modal = makeEl();
+    const root = makeEl();
+    const ctxMenu = makeEl();
+    globalThis.document = {
+      getElementById: (id) => (
+        id === 'manualWorkbenchModal' ? modal :
+        id === 'manualWorkbenchBody' ? root :
+        id === 'wbContextMenu' ? ctxMenu : null
+      ),
+      addEventListener: noop,
+      removeEventListener: noop,
+      documentElement: { style: { setProperty: noop } },
+    };
+
+    const { state } = await import('./smartschedule/ui/js/state.js');
+    const { openManualWorkbenchModal } = await import('./smartschedule/ui/js/chat-options-workbench.js');
+
+    state.commitments = {
+      planning_week_start: '2026-12-07T00:00:00+07:00',
+      now: '2026-12-07T08:00:00+07:00',
+      horizon_days: 7,
+      sleep_schedule: { daily_start_time: '23:30', daily_end_time: '06:30' },
+      fixed_events: [
+        {
+          event_id: 'ICS-E02',
+          title: 'Ăn trưa',
+          day_of_week: 'ALL',
+          start_time: '12:00',
+          end_time: '12:45',
+          category: 'MEAL',
+        },
+      ],
+    };
+    state.tasks = [];
+    state.pinnedBlocks = [];
+    state.currentSchedule = { blocks: [], unplaced_tasks: [] };
+
+    openManualWorkbenchModal({}, {});
+    const html = root.innerHTML;
+    for (let d = 0; d < 7; d++) {
+      const marker = `data-wb-fixed-day="${d}"`;
+      if (!html.includes(marker)) {
+        throw new Error(`Missing recurring fixed day marker: ${marker}`);
+      }
+    }
+    """
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Recurring fixed-day marker check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+

@@ -277,6 +277,7 @@ function _buildCompactGridHtml({
       if (isNewFixed) {
         cellItems.push(`
           <div class="wb-cal-block prev-cell-new"
+               data-wb-fixed-day="${d}"
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định [Mới]">
@@ -287,6 +288,7 @@ function _buildCompactGridHtml({
       } else {
         cellItems.push(`
           <div class="wb-cal-block prev-cell-fixed"
+               data-wb-fixed-day="${d}"
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
@@ -540,17 +542,30 @@ function _closeWbContextMenu() {
 function _flashCollisionElement(container, collision) {
   if (!container || !collision) return;
   let el = null;
+  const hasDay = Number.isInteger(collision.day_index);
+  const dayScope = hasDay
+    ? container.querySelector(`.wb-day-col[data-wb-day="${collision.day_index}"]`) || container
+    : container;
   if (collision.target_type === "HIGHLIGHTED_BLOCK" && collision.target_id) {
-    el = container.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`);
+    el =
+      dayScope.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`) ||
+      container.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`);
   } else if (
     (collision.target_type === "FIXED_EVENT" ||
       collision.target_type === "SLEEP" ||
       collision.target_type === "WAKE_BUFFER") &&
     collision.target_id
   ) {
-    el = container.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`);
+    el =
+      (hasDay
+        ? container.querySelector(
+            `[data-wb-fixed-day="${collision.day_index}"][data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`
+          )
+        : null) ||
+      dayScope.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`) ||
+      container.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`);
   }
-  if (!el && Number.isInteger(collision.day_index)) {
+  if (!el && hasDay) {
     el = container.querySelector(`.wb-day-col[data-wb-day="${collision.day_index}"]`);
   }
   if (el) {
