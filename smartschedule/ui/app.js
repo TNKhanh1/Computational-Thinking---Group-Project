@@ -1054,6 +1054,9 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
 
   const placedBlocks = Array.isArray(blocks) ? blocks : [];
   const safeUnplaced = Array.isArray(unplacedTasks) ? unplacedTasks : [];
+  if (safeUnplaced.length > 0) {
+    state.unplacedExpanded = true;
+  }
   const totalMin = placedBlocks.reduce(
     (acc, b) => acc + Number(b.duration_min || Math.max(15, (b.end_slot - b.start_slot) * 15)),
     0

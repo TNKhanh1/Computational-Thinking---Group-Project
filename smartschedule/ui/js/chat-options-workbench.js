@@ -1625,16 +1625,18 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
             "warn"
           );
         } else {
-          const outOfWindowReloc = (wbState.scheduledBlocks || []).find((b) => {
-            if (!prevInWindowIds.has(b.block_id) || b.block_id === res.placed_block_id || wbState.highlightedIds.has(b.block_id)) return false;
+          const outOfWindowRelocs = (wbState.scheduledBlocks || []).filter((b) => {
+            if (!prevInWindowIds.has(b.block_id) || b.block_id === res.placed_block_id) return false;
             const dIdx = slotToDayIndex(b.start_slot);
             return dIdx < winStart || dIdx >= winStart + 7;
           });
-          if (outOfWindowReloc) {
-            const dIdx = slotToDayIndex(outOfWindowReloc.start_slot);
+          if (outOfWindowRelocs.length > 0) {
+            const firstReloc = outOfWindowRelocs[0];
+            const dIdx = slotToDayIndex(firstReloc.start_slot);
             const dt = addDays(parseWeekStartDate(wbState.commitments?.planning_week_start), dIdx);
+            const extra = outOfWindowRelocs.length > 1 ? ` (và ${outOfWindowRelocs.length - 1} ô khác)` : "";
             callbacks.onToast?.(
-              `📅 Ô "${outOfWindowReloc.title}" đã dời sang ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} ${outOfWindowReloc.start_time || ""}. Dùng nút ◀/▶ để xem.`,
+              `📅 Ô "${firstReloc.title}"${extra} đã dời sang ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} ${firstReloc.start_time || ""}. Dùng nút ◀/▶ để xem.`,
               "ok"
             );
           }

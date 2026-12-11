@@ -317,3 +317,46 @@ def test_workbench_minichat_explicit_name_beats_ticked_tray_and_splits_phien():
     assert len(res_ticked["tray_cells"]) == 3
     assert sum(c["duration_min"] for c in res_ticked["tray_cells"]) == 105
 
+
+def test_repeated_unhighlighted_drops_keep_week1_tasks_in_week1():
+    client = TestClient(app)
+    init_res = client.post("/api/workspace/init-real-week", json={"save": False}).json()
+    comm = dict(init_res["commitments"])
+    comm["now"] = "2026-12-11T14:18:00+07:00"
+    comm["horizon_days"] = 14
+    ics_text = (ROOT_DIR / "docs" / "demo_kit" / "demo_tkb_full.ics").read_text(encoding="utf-8")
+    ics = client.post("/api/import/ics", json={"ics_content": ics_text, "tz_offset_hours": 7}).json()
+    comm["fixed_events"] = ics.get("fixed_events", [])
+    tasks = ics.get("tasks", [])
+    plan = client.post("/api/plan", json={"commitments": comm, "tasks": tasks, "algorithm": "SCORED_GREEDY"}).json()
+
+    blocks = list(plan["blocks"])
+    tray = []
+    hi = set()
+    initial_count = len(blocks)
+    assert initial_count >= 4
+
+    for day_lbl, start_hhmm in (("Friday", "19:15"), ("Saturday", "12:45"), ("Saturday", "15:30"), ("Saturday", "19:15")):
+        src = next((b for b in blocks if not (b["day"] == day_lbl and b["start_time"] == start_hhmm)), blocks[0])
+        res = execute_workbench_drop_place(
+            {
+                "commitments": comm,
+                "scheduled_blocks": blocks,
+                "tray_cells": tray,
+                "highlighted_ids": list(hi),
+                "source_type": "CALENDAR",
+                "item_id": src["block_id"],
+                "day": day_lbl,
+                "start_time": start_hhmm,
+                "algorithm": "SCORED_GREEDY",
+            }
+        )
+        assert res["ok"] is True
+        blocks = res["scheduled_blocks"]
+        tray = res["tray_cells"]
+        hi = set(res["highlighted_ids"])
+        # Displaced Week-1 blocks must stay in Week 1 instead of silently jumping off-screen to Week 2
+        assert all(b["start_slot"] < 672 for b in blocks)
+        assert len(blocks) + len(tray) == initial_count
+
+

@@ -1722,11 +1722,24 @@ def _repack_workbench_calendar(
         is_hi = orig_bid in highlighted_ids
         should_pin = is_hi or (orig_bid in preserved_unhi_bids)
 
+        orig_s_slot = int(blk.get("start_slot") or 0)
         eff_d_day, eff_d_time, eff_due = (
             _ensure_deadline_covers_slot(blk, e_slot, week_start_iso)
             if should_pin
             else (blk.get("deadline_day"), blk.get("deadline_time") or "23:59", blk.get("due"))
         )
+        if not should_pin and not eff_d_day and not eff_due and blk.get("deadline_slot") is not None:
+            try:
+                dl_s = int(blk["deadline_slot"])
+                if dl_s > 0:
+                    eff_d_day, eff_d_time = slot_to_day_time(dl_s, is_end_time=True)
+            except Exception:
+                pass
+        initial_dl_day = None if should_pin else (eff_d_day or ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday"))
+        initial_dl_time = "23:59" if should_pin else (eff_d_time or "23:59")
+        initial_due = None if should_pin else eff_due
+        # Keep displaced Week-1 unhighlighted tasks within Week 1 on the initial pass
+        # whenever their deadline falls in Week 1 (or if no explicit Week-2 deadline exists).
         meta_by_synth_tid[synth_tid] = dict(
             blk,
             block_id=orig_bid,
@@ -1746,9 +1759,9 @@ def _repack_workbench_calendar(
                 category=str(blk.get("category") or "ASSIGNMENT"),
                 priority=int(blk.get("priority") or 3),
                 cognitive_load=int(blk.get("cognitive_load") or 2),
-                deadline_day=None if should_pin else eff_d_day,
-                deadline_time="23:59" if should_pin else (eff_d_time or "23:59"),
-                due=None if should_pin else eff_due,
+                deadline_day=initial_dl_day,
+                deadline_time=initial_dl_time,
+                due=initial_due,
                 is_splittable=False,
                 buffer_mode="NONE",
                 buffer_multiplier=1.0,
@@ -1787,12 +1800,14 @@ def _repack_workbench_calendar(
                     "state": "PINNED",
                 }
 
+    has_week2_blocks = any(int(b.get("start_slot") or 0) >= 7 * SLOTS_PER_DAY for b in (placed_cells_raw or []))
     clean_prof = profile.model_copy(
         update={"personal_habits": [], "buffer_mode": "HABIT", "estimate_habit": None},
         deep=True,
     )
+    initial_prof = clean_prof if has_week2_blocks else clean_prof.model_copy(update={"horizon_days": 7}, deep=True)
     out, _, _ = ScheduleController.solve_adaptive(
-        profile=clean_prof,
+        profile=initial_prof,
         tasks=synth_tasks,
         algorithm=algorithm,
         pinned_blocks=pinned_models,
@@ -1881,13 +1896,10 @@ def _repack_workbench_calendar(
             dl_day_rescue = (
                 None
                 if allow_next_week
-                else (
-                    m_meta.get("deadline_day")
-                    or ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday")
-                )
+                else ("Sunday" if orig_s_slot < 7 * SLOTS_PER_DAY else "Next Sunday")
             )
-            dl_time_rescue = "23:59" if allow_next_week else str(m_meta.get("deadline_time") or "23:59")
-            due_rescue = None if allow_next_week else m_meta.get("due")
+            dl_time_rescue = "23:59"
+            due_rescue = None
             can_split_here = bool(allow_split and m_dur >= 30)
             pass_tasks.append(
                 Task(
@@ -1908,8 +1920,13 @@ def _repack_workbench_calendar(
                 )
             )
 
+        pass_prof = (
+            clean_prof
+            if (allow_next_week or any(pb.end_slot > 7 * SLOTS_PER_DAY for pb in pass_pins))
+            else clean_prof.model_copy(update={"horizon_days": 7}, deep=True)
+        )
         rescue_out, _, _ = ScheduleController.solve_adaptive(
-            profile=clean_prof,
+            profile=pass_prof,
             tasks=pass_tasks,
             algorithm=algorithm,
             pinned_blocks=pass_pins,
@@ -1939,6 +1956,9 @@ def _repack_workbench_calendar(
         still_missing_unhi = [sid for sid in missing_unhi if sid not in placed_synth_ids]
         if still_missing_unhi:
             _run_unhi_rescue_pass(still_missing_unhi, allow_next_week=False, allow_split=False, unlock_other_unhi=True)
+        still_missing_w1_split = [sid for sid in missing_unhi if sid not in placed_synth_ids]
+        if still_missing_w1_split:
+            _run_unhi_rescue_pass(still_missing_w1_split, allow_next_week=False, allow_split=True, unlock_other_unhi=False)
         still_missing_next = [sid for sid in missing_unhi if sid not in placed_synth_ids]
         if still_missing_next:
             _run_unhi_rescue_pass(still_missing_next, allow_next_week=True, allow_split=False, unlock_other_unhi=False)
