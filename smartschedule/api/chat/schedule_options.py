@@ -2162,21 +2162,98 @@ def execute_workbench_drop_place(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _match_item_by_text(prompt_norm: str, items: List[Dict[str, Any]], id_key: str) -> Optional[Dict[str, Any]]:
+_WB_TITLE_STOPWORDS = frozenset({
+    "bai", "tap", "lam", "viec", "phan", "buoi", "phien", "ngay", "tuan",
+    "trong", "thanh", "gio", "phut", "cho", "cua", "nay", "de", "va", "voi",
+})
+
+
+def _score_workbench_item(
+    prompt_norm: str,
+    item: Dict[str, Any],
+    prefer_day: Optional[str] = None,
+) -> int:
+    raw_title = str(item.get("title") or "")
+    cleaned_title = re.sub(r"\s*\(Phần\s*\d+/\d+\)\s*", " ", raw_title)
+    title_norm = _strip_accents(cleaned_title).lower()
+    tokens = [w for w in re.findall(r"[a-z0-9]+", title_norm) if len(w) >= 2]
+    if not tokens:
+        return 0
+    hits = [tok for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", prompt_norm)]
+    if not hits:
+        return 0
+    meaningful_hits = [tok for tok in hits if tok not in _WB_TITLE_STOPWORDS]
+    if not meaningful_hits and len(hits) < len(tokens):
+        return 0
+    score = len(meaningful_hits) * 10 + len(hits) * 2
+    if prefer_day:
+        item_day = str(item.get("day") or item.get("deadline_day") or "").strip().lower()
+        if item_day and item_day == prefer_day.strip().lower():
+            score += 3
+    return score
+
+
+def _match_item_scored(
+    prompt_norm: str,
+    items: List[Dict[str, Any]],
+    prefer_day: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], int]:
     best_item = None
     best_score = 0
     for it in items:
-        title_norm = _strip_accents(str(it.get("title") or "")).lower()
-        tokens = [w for w in re.findall(r"[a-z0-9]+", title_norm) if len(w) >= 2]
-        if not tokens:
-            continue
-        hits = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", prompt_norm))
-        if hits > best_score:
-            best_score = hits
+        sc = _score_workbench_item(prompt_norm, it, prefer_day=prefer_day)
+        if sc > best_score:
+            best_score = sc
             best_item = it
+    return best_item, best_score
+
+
+def _match_item_by_text(
+    prompt_norm: str,
+    items: List[Dict[str, Any]],
+    id_key: str,
+    *,
+    allow_single_fallback: bool = False,
+    prefer_day: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    best_item, best_score = _match_item_scored(prompt_norm, items, prefer_day=prefer_day)
     if best_item is not None and best_score > 0:
         return best_item
-    return items[0] if len(items) == 1 else None
+    return items[0] if (allow_single_fallback and len(items) == 1) else None
+
+
+def _resolve_workbench_target(
+    prompt_norm: str,
+    tray_cells: List[Dict[str, Any]],
+    scheduled_blocks: List[Dict[str, Any]],
+    selected_tray_ids: Set[str],
+    *,
+    prefer_day: Optional[str] = None,
+    action_override: str = "",
+    allow_cal: bool = True,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    Resolve target cell/block prioritizing explicit text mentions over stale checkbox selection.
+    Only falls back to `selected_tray_ids` when the prompt does not explicitly match any item title.
+    """
+    tray_best, tray_score = _match_item_scored(prompt_norm, tray_cells, prefer_day=prefer_day)
+    cal_best, cal_score = (
+        _match_item_scored(prompt_norm, scheduled_blocks, prefer_day=prefer_day)
+        if allow_cal
+        else (None, 0)
+    )
+    if tray_score > 0 or cal_score > 0:
+        if tray_score >= cal_score and tray_best is not None:
+            return tray_best, None
+        if cal_best is not None:
+            return None, cal_best
+
+    selected_tray = next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
+    if selected_tray is not None:
+        return selected_tray, None
+    if len(tray_cells) == 1 and (action_override or not scheduled_blocks):
+        return tray_cells[0], None
+    return None, None
 
 
 def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -2204,13 +2281,20 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
     selected_tray_ids = {str(x) for x in (raw_sel or []) if x}
     algorithm = str(payload.get("algorithm") or "SCORED_GREEDY")
 
-    # 1. SPLIT tool: "tách / chia [ô] thành N phần" or "mỗi phần 30 phút"
+    now_day = _resolve_now_weekday(profile)
+    day_tok = _resolve_day_token(prompt, now_day)
+
+    # 1. SPLIT tool: "tách / chia [ô] thành N phần/phiên" or "mỗi phần 30 phút"
     if re.search(r"\b(?:tach|chia(?:\s*nho)?|split)\b", norm):
-        target = (
-            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
-            or _match_item_by_text(norm, tray_cells, "cell_id")
+        target, cal_target = _resolve_workbench_target(
+            norm,
+            tray_cells,
+            scheduled_blocks,
+            selected_tray_ids,
+            prefer_day=day_tok,
+            action_override=action_override,
+            allow_cal=True,
         )
-        cal_target = None if target is not None else _match_item_by_text(norm, scheduled_blocks, "block_id")
         src_item = target if target is not None else cal_target
         if src_item is None:
             return {
@@ -2233,7 +2317,7 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "highlighted_ids": sorted(highlighted_ids),
                 "collision": None,
             }
-        m_parts = re.search(r"\b(?:thanh\s*)?(\d+)\s*(?:phan|o|cell|buoi|chang|khuc)\b", norm)
+        m_parts = re.search(r"\b(?:thanh\s*)?(\d+)\s*(?:phan|phien|o|cell|buoi|chang|khuc|dot|lan)\b", norm)
         dur_hint, dur_inferred = _extract_flexible_duration_min(norm)
         if m_parts:
             n_parts = max(2, min(total_dur // 15, int(m_parts.group(1))))
@@ -2353,9 +2437,14 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
     # 3. RESIZE duration tool: "đổi thời lượng ... thành 90 phút"
     if re.search(r"\b(?:thoi\s*luong|doi\s*gio\s*lam|tang\s*them|giam\s*xuong|set\s*duration|keo\s*dai)\b", norm):
         dur_val, dur_inferred = _extract_flexible_duration_min(norm)
-        target_tray = (
-            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
-            or _match_item_by_text(norm, tray_cells, "cell_id")
+        target_tray, _ = _resolve_workbench_target(
+            norm,
+            tray_cells,
+            scheduled_blocks,
+            selected_tray_ids,
+            prefer_day=day_tok,
+            action_override=action_override,
+            allow_cal=False,
         )
         if target_tray and not dur_inferred and dur_val:
             cur_dur = int(target_tray.get("duration_min") or 60)
@@ -2436,8 +2525,6 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
 
     # 6. Place cell at specific day + time ("xếp/đặt ... vào 8h sáng thứ 4")
-    now_day = _resolve_now_weekday(profile)
-    day_tok = _resolve_day_token(prompt, now_day)
     s_range, _ = _extract_time_range(norm)
     single_m = re.search(
         r"\b(?:luc|vao|tu)?\s*(\d{1,2})\s*(?::|h|gio)\s*(\d{1,2}|ruoi)?\s*(am|pm)?\s*(sang|trua|chieu|toi|dem)?\b",
@@ -2454,9 +2541,14 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
                 start_hhmm = f"{hh + 12:02d}:{mm:02d}"
 
     if day_tok and start_hhmm:
-        tray_item = (
-            next((c for c in tray_cells if str(c.get("cell_id")) in selected_tray_ids), None)
-            or _match_item_by_text(norm, tray_cells, "cell_id")
+        tray_item, cal_item = _resolve_workbench_target(
+            norm,
+            tray_cells,
+            scheduled_blocks,
+            selected_tray_ids,
+            prefer_day=day_tok,
+            action_override=action_override,
+            allow_cal=True,
         )
         if tray_item is not None:
             drop_res = execute_workbench_drop_place(
@@ -2493,7 +2585,8 @@ def execute_workbench_chat_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "collision": None,
             }
 
-        cal_item = _match_item_by_text(norm, scheduled_blocks, "block_id")
+        if cal_item is None:
+            cal_item = _match_item_by_text(norm, scheduled_blocks, "block_id", prefer_day=day_tok)
         if cal_item is not None:
             drop_res = execute_workbench_drop_place(
                 {

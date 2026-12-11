@@ -250,3 +250,70 @@ def test_workbench_drop_place_collision_highlight_sleep_fixed_and_soft_rescue():
     assert r_soft["collision"] is None
     total_preserved = len(r_soft["scheduled_blocks"]) + len(r_soft["tray_cells"])
     assert total_preserved == 2
+
+
+def test_workbench_minichat_explicit_name_beats_ticked_tray_and_splits_phien():
+    comm, dl = _real_week_comm()
+    res = execute_workbench_chat_tool(
+        {
+            "prompt": "làm slide thuyết trình CN tách thành 3 phiên trong ngày",
+            "commitments": comm,
+            "scheduled_blocks": [
+                {
+                    "block_id": "BLK_SLIDE",
+                    "task_id": "ICS-T07",
+                    "title": "Làm slide thuyết trình CS252",
+                    "duration_min": 105,
+                    "day": "Sunday",
+                    "start_time": "12:45",
+                    "end_time": "14:30",
+                    "start_slot": 6 * 96 + 51,
+                    "end_slot": 6 * 96 + 58,
+                    "due": dl,
+                }
+            ],
+            "tray_cells": [
+                {
+                    "cell_id": "CELL_READ",
+                    "task_id": "T_READ",
+                    "title": "Đọc sách (Phần 3/3) + Đọc sách",
+                    "duration_min": 105,
+                    "due": dl,
+                }
+            ],
+            "highlighted_ids": ["BLK_SLIDE"],
+            "selected_tray_ids": ["CELL_READ"],
+        }
+    )
+    assert res["ok"] is True
+    assert res["tool_used"] == "SPLIT"
+    # Must split the explicitly named CS252 block (NOT the stale ticked reading cell)
+    assert len(res["scheduled_blocks"]) == 0
+    assert any(c["cell_id"] == "CELL_READ" for c in res["tray_cells"])
+    slide_parts = [c for c in res["tray_cells"] if "Làm slide thuyết trình CS252" in c["title"]]
+    assert len(slide_parts) == 3
+    assert sum(c["duration_min"] for c in slide_parts) == 105
+
+    # When prompt omits task title, fallback cleanly uses the ticked tray cell
+    res_ticked = execute_workbench_chat_tool(
+        {
+            "prompt": "tách thành 3 phiên",
+            "commitments": comm,
+            "scheduled_blocks": [],
+            "tray_cells": [
+                {
+                    "cell_id": "CELL_READ",
+                    "task_id": "T_READ",
+                    "title": "Đọc sách",
+                    "duration_min": 105,
+                    "due": dl,
+                }
+            ],
+            "highlighted_ids": [],
+            "selected_tray_ids": ["CELL_READ"],
+        }
+    )
+    assert res_ticked["ok"] is True
+    assert len(res_ticked["tray_cells"]) == 3
+    assert sum(c["duration_min"] for c in res_ticked["tray_cells"]) == 105
+

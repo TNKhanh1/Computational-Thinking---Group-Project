@@ -1707,6 +1707,9 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       });
       wbState.scheduledBlocks = res.scheduled_blocks || wbState.scheduledBlocks;
       wbState.trayCells = res.tray_cells || wbState.trayCells;
+      wbState.selectedTrayIds = new Set(
+        [...wbState.selectedTrayIds].filter((id) => wbState.trayCells.some((c) => c.cell_id === id))
+      );
       wbState.highlightedIds = new Set(res.highlighted_ids || []);
       wbState.miniChat.push({ role: "ai", text: res.reply_vi || "Đã thực hiện." });
       wbState.busy = false;
