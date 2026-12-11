@@ -33,9 +33,10 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from smartschedule.core.calibration import compute_ewma_calibration, format_pilot_markdown_report
 from smartschedule.core.controller import ScheduleController
 from smartschedule.core.cross_week_adapter import adapt_preferences_for_next_week
-from smartschedule.core.exporter import export_to_csv, export_to_ics, export_to_json
+from smartschedule.core.exporter import export_to_csv, export_to_ics, export_to_json, export_to_printable_html
 from smartschedule.core.pretty_exporter import (
     export_biorhythm_to_pdf,
+    export_biorhythm_to_printable_html,
     export_schedule_to_pdf,
     export_to_xlsx,
 )
@@ -817,7 +818,7 @@ def api_determinism_check(payload: Dict[str, Any] = Body(...)):
 
 @app.post("/api/export/{fmt}")
 def api_export_schedule(fmt: str, payload: Dict[str, Any] = Body(...)):
-    """Export schedule as .json, .csv, or .ics."""
+    """Export schedule as .json, .csv, .ics, .xlsx, .pdf, or printable A4 HTML."""
     try:
         profile, tasks, algorithm, pinned_blocks = _extract_profile_and_tasks(payload)
         if "schedule" in payload and isinstance(payload["schedule"], dict):
@@ -829,18 +830,35 @@ def api_export_schedule(fmt: str, payload: Dict[str, Any] = Body(...)):
 
         fmt_clean = fmt.strip().lower()
         if fmt_clean == "ics":
-            ics_text = export_to_ics(schedule, profile=profile)
+            friendly = bool(payload.get("friendly", False))
+            ics_text = export_to_ics(
+                schedule,
+                profile=profile,
+                friendly=friendly,
+                tasks=tasks,
+                pinned_blocks=pinned_blocks,
+            )
             return Response(
                 content=ics_text,
                 media_type="text/calendar; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="smartschedule_baseline.ics"'},
             )
         elif fmt_clean == "csv":
-            csv_text = export_to_csv(schedule)
+            layout = str(payload.get("layout") or "raw").strip().lower()
+            hide_sleep = bool(payload.get("hide_sleep", True))
+            csv_text = export_to_csv(schedule, profile=profile, layout=layout, hide_sleep=hide_sleep)
             return Response(
                 content=csv_text,
                 media_type="text/csv; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="smartschedule_baseline.csv"'},
+            )
+        elif fmt_clean in ("html", "print"):
+            hide_sleep = bool(payload.get("hide_sleep", True))
+            html_text = export_to_printable_html(schedule, profile=profile, hide_sleep=hide_sleep)
+            return Response(
+                content=html_text,
+                media_type="text/html; charset=utf-8",
+                headers={"Content-Disposition": 'inline; filename="smartschedule_timetable.html"'},
             )
         elif fmt_clean == "json":
             json_text = export_to_json(schedule)
@@ -850,26 +868,55 @@ def api_export_schedule(fmt: str, payload: Dict[str, Any] = Body(...)):
                 headers={"Content-Disposition": 'attachment; filename="schedule_output.json"'},
             )
         elif fmt_clean == "xlsx":
-            xlsx_bytes = export_to_xlsx(schedule, profile=profile, tasks=tasks)
+            hide_sleep = bool(payload.get("hide_sleep", True))
+            xlsx_bytes = export_to_xlsx(schedule, profile=profile, tasks=tasks, hide_sleep=hide_sleep)
             return Response(
                 content=xlsx_bytes,
                 media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 headers={"Content-Disposition": 'attachment; filename="smartschedule_lich_tuan.xlsx"'},
             )
+        elif fmt_clean in ("html_biorhythm", "print_biorhythm"):
+            html_text = export_biorhythm_to_printable_html(profile=profile, tasks=tasks, schedule=schedule)
+            return Response(
+                content=html_text,
+                media_type="text/html; charset=utf-8",
+                headers={"Content-Disposition": 'inline; filename="smartschedule_nhip_sinh_hoc.html"'},
+            )
         elif fmt_clean in ("pdf_schedule", "pdf"):
-            pdf_bytes = export_schedule_to_pdf(schedule, profile=profile, tasks=tasks)
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": 'attachment; filename="smartschedule_lich_tuan.pdf"'},
-            )
+            try:
+                pdf_bytes = export_schedule_to_pdf(schedule, profile=profile, tasks=tasks)
+                return Response(
+                    content=pdf_bytes,
+                    media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="smartschedule_lich_tuan.pdf"'},
+                )
+            except RuntimeError:
+                if bool(payload.get("allow_html_fallback", False)):
+                    hide_sleep = bool(payload.get("hide_sleep", True))
+                    html_text = export_to_printable_html(schedule, profile=profile, hide_sleep=hide_sleep)
+                    return Response(
+                        content=html_text,
+                        media_type="text/html; charset=utf-8",
+                        headers={"Content-Disposition": 'inline; filename="smartschedule_lich_tuan.html"'},
+                    )
+                raise
         elif fmt_clean == "pdf_biorhythm":
-            pdf_bytes = export_biorhythm_to_pdf(profile=profile, tasks=tasks, schedule=schedule)
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": 'attachment; filename="smartschedule_nhip_sinh_hoc.pdf"'},
-            )
+            try:
+                pdf_bytes = export_biorhythm_to_pdf(profile=profile, tasks=tasks, schedule=schedule)
+                return Response(
+                    content=pdf_bytes,
+                    media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="smartschedule_nhip_sinh_hoc.pdf"'},
+                )
+            except RuntimeError:
+                if bool(payload.get("allow_html_fallback", False)):
+                    html_text = export_biorhythm_to_printable_html(profile=profile, tasks=tasks, schedule=schedule)
+                    return Response(
+                        content=html_text,
+                        media_type="text/html; charset=utf-8",
+                        headers={"Content-Disposition": 'inline; filename="smartschedule_nhip_sinh_hoc.html"'},
+                    )
+                raise
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported export format: {fmt}")
     except HTTPException:
@@ -1594,7 +1641,10 @@ def api_import_ics(payload: Dict[str, Any] = Body(...)):
         if not ics_raw:
             raise HTTPException(status_code=400, detail="Field 'content' cannot be empty.")
         try:
-            return parse_ics_content(ics_raw)
+            return parse_ics_content(
+                ics_raw,
+                planning_week_start=payload.get("planning_week_start"),
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

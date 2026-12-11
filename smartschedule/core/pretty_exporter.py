@@ -16,8 +16,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 import zipfile
 
-import pymupdf
+try:
+    import pymupdf
+except ImportError:
+    pymupdf = None
 
+from smartschedule.core.exporter import _WEEKDAYS_VI as _TT_WEEKDAYS_VI, _collect_timetable_data, _fmt_min
 from smartschedule.core.models import CommitmentsProfile, ScheduleOutput, Task
 from smartschedule.core.utils import SLOTS_PER_DAY, parse_day_to_index, parse_iso_datetime, parse_time_to_slot_offset
 
@@ -587,6 +591,8 @@ def _xlsx_styles_xml() -> str:
         '<font><sz val="10.5"/><color rgb="FF7F1D1D"/><name val="Calibri"/></font>',
         # 16: muted energy low
         '<font><sz val="10.5"/><color rgb="FF4A6353"/><name val="Calibri"/></font>',
+        # 17: muted sleep italic
+        '<font><i/><sz val="9.5"/><color rgb="FF475569"/><name val="Calibri"/></font>',
     ]
 
     fills = [
@@ -608,6 +614,8 @@ def _xlsx_styles_xml() -> str:
         '<fill><patternFill patternType="solid"><fgColor rgb="FFFFF7F7"/></patternFill></fill>',  # 15: alert light
         '<fill><patternFill patternType="solid"><fgColor rgb="FFDCF2E3"/></patternFill></fill>',  # 16: energy high
         '<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F2"/></patternFill></fill>',  # 17: energy low
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFE6EDF9"/></patternFill></fill>',  # 18: sleep cool band
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>',  # 19: fixed other slate
     ]
 
     borders = [
@@ -675,6 +683,14 @@ def _xlsx_styles_xml() -> str:
         '<xf numFmtId="0" fontId="9" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
         # 21: energy low
         '<xf numFmtId="0" fontId="16" fillId="17" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
+        # 22: timetable time axis
+        '<xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
+        # 23: timetable sleep block
+        '<xf numFmtId="0" fontId="17" fillId="18" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
+        # 24: timetable fixed other / work
+        '<xf numFmtId="0" fontId="7" fillId="19" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
+        # 25: timetable blank grid slot
+        '<xf numFmtId="0" fontId="0" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>',
     ]
 
     return (
@@ -696,21 +712,24 @@ def _build_worksheet_xml(
     merges: Optional[List[str]] = None,
     freeze_row: Optional[int] = None,
     landscape: bool = True,
+    tab_selected: bool = False,
+    fit_height: int = 0,
 ) -> str:
     cols_xml = "".join(
         f'<col min="{idx}" max="{idx}" width="{w}" customWidth="1"/>'
         for idx, w in enumerate(col_widths, start=1)
     )
 
+    tab_attr = ' tabSelected="1"' if tab_selected else ""
     freeze_xml = ""
     if freeze_row and freeze_row > 1:
         freeze_xml = (
-            '<sheetViews><sheetView workbookViewId="0">'
+            f'<sheetViews><sheetView{tab_attr} workbookViewId="0">'
             f'<pane ySplit="{freeze_row - 1}" topLeftCell="A{freeze_row}" activePane="bottomLeft" state="frozen"/>'
             '</sheetView></sheetViews>'
         )
     else:
-        freeze_xml = '<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
+        freeze_xml = f'<sheetViews><sheetView{tab_attr} workbookViewId="0"/></sheetViews>'
 
     row_xml_parts: List[str] = []
     for r_idx, (ht, cells) in enumerate(rows, start=1):
@@ -737,8 +756,163 @@ def _build_worksheet_xml(
         f"<cols>{cols_xml}</cols>"
         f'<sheetData>{"".join(row_xml_parts)}</sheetData>'
         f"{merge_xml}"
-        f'<pageSetup paperSize="9" orientation="{orient}" fitToWidth="1" fitToHeight="0"/>'
+        f'<pageSetup paperSize="9" orientation="{orient}" fitToWidth="1" fitToHeight="{int(fit_height)}"/>'
         "</worksheet>"
+    )
+
+
+def _build_timetable_grid_sheet_xml(
+    schedule: ScheduleOutput,
+    profile: Optional[CommitmentsProfile],
+    hide_sleep: bool = True,
+) -> str:
+    """Build a visual 2D weekly timetable grid worksheet matching the printable PDF layout."""
+    data = _collect_timetable_data(schedule, profile, hide_sleep=hide_sleep)
+    ws_dt: datetime = data["ws_dt"]
+    total_days: int = data["total_days"]
+    start_h: int = data["visible_start_hour"]
+    end_h: int = data["visible_end_hour"]
+    entries: List[Dict[str, Any]] = data["entries"]
+
+    by_day: Dict[int, List[Dict[str, Any]]] = {d: [] for d in range(total_days)}
+    for entry in entries:
+        by_day.setdefault(entry["day_idx"], []).append(entry)
+
+    kind_style_map = {
+        "ACADEMIC_CLASS": 14,
+        "MEAL": 15,
+        "FIXED_OTHER": 24,
+        "DISRUPTION": 11,
+        "STUDY_HIGH": 11,
+        "STUDY_MED": 12,
+        "STUDY_LOW": 13,
+        "HABIT": 16,
+    }
+
+    rows: List[Tuple[Optional[float], List[Tuple[str, int]]]] = []
+    merges: List[str] = []
+    used_merge_cells: set[Tuple[int, int]] = set()
+
+    def _add_merge(r1: int, c1: int, r2: int, c2: int) -> None:
+        if r2 < r1 or c2 < c1 or (r1 == r2 and c1 == c2):
+            return
+        coords = [(r, c) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
+        if any(rc in used_merge_cells for rc in coords):
+            return
+        used_merge_cells.update(coords)
+        merges.append(f"{_col_letter(c1)}{r1}:{_col_letter(c2)}{r2}")
+
+    week_count = 2 if data["show_week2"] else 1
+    slot_start = start_h * 4
+    slot_end = end_h * 4
+    num_slots = max(1, slot_end - slot_start)
+    row_ht = 13.5 if not hide_sleep else 16.0
+
+    for w_idx in range(week_count):
+        w_start_day = w_idx * 7
+        w_start_dt = ws_dt + timedelta(days=w_start_day)
+        w_end_dt = ws_dt + timedelta(days=w_start_day + 6)
+        week_range = f"{w_start_dt.strftime('%d/%m/%Y')} – {w_end_dt.strftime('%d/%m/%Y')}"
+        week_prefix = f"Tuần {w_idx + 1}: " if week_count > 1 else "Tuần: "
+
+        banner_r = len(rows) + 1
+        rows.append((24.0, [(f"{week_prefix}{week_range}", 3)] + [("", 3)] * 7))
+        _add_merge(banner_r, 1, banner_r, 8)
+
+        day_headers = ["Khung giờ"] + [
+            f"{_TT_WEEKDAYS_VI[d_off]} ({(ws_dt + timedelta(days=w_start_day + d_off)).strftime('%d/%m')})"
+            for d_off in range(7)
+        ]
+        rows.append((26.0, [(h_txt, 4) for h_txt in day_headers]))
+
+        first_slot_row = len(rows) + 1
+        slot_cells: List[List[Tuple[str, int]]] = [
+            [("", 22)] + [("", 25)] * 7
+            for _ in range(num_slots)
+        ]
+
+        for h in range(start_h, end_h):
+            s_off = (h - start_h) * 4
+            r1 = first_slot_row + s_off
+            r2 = r1 + 3
+            slot_cells[s_off][0] = (f"{h:02d}:00 - {h + 1:02d}:00", 22)
+            _add_merge(r1, 1, r2, 1)
+
+        for d_off in range(7):
+            d_abs = w_start_day + d_off
+            day_entries = by_day.get(d_abs, [])
+            day_tokens: List[Tuple[str, Any]] = []
+            for s_idx in range(num_slots):
+                abs_slot = slot_start + s_idx
+                s_m = abs_slot * 15
+                e_m = s_m + 15
+                hits = [e for e in day_entries if e["start_min"] < e_m and e["end_min"] > s_m]
+                if len(hits) == 1:
+                    day_tokens.append(("EV", hits[0]))
+                elif len(hits) > 1:
+                    day_tokens.append(("MULTI", tuple(hits)))
+                elif not hide_sleep:
+                    sleep_hit = next(
+                        ((seg_s, seg_e) for seg_s, seg_e in data["sleep_segments"] if seg_s < e_m and seg_e > s_m),
+                        None,
+                    )
+                    if sleep_hit is not None:
+                        day_tokens.append(("SLEEP", sleep_hit))
+                    else:
+                        day_tokens.append(("EMPTY", None))
+                else:
+                    day_tokens.append(("EMPTY", None))
+
+            col0 = 1 + d_off
+            col1 = col0 + 1
+            s_idx = 0
+            while s_idx < num_slots:
+                tok_type, tok_val = day_tokens[s_idx]
+                if tok_type == "EV":
+                    end_idx = s_idx + 1
+                    while end_idx < num_slots and day_tokens[end_idx][0] == "EV" and day_tokens[end_idx][1] is tok_val:
+                        end_idx += 1
+                    st_id = kind_style_map.get(tok_val["kind"], 12)
+                    label = f"{tok_val['start_time']}–{tok_val['end_time']}\n{tok_val['title']}"
+                    slot_cells[s_idx][col0] = (label, st_id)
+                    for k in range(s_idx + 1, end_idx):
+                        slot_cells[k][col0] = ("", st_id)
+                    if end_idx - s_idx > 1:
+                        _add_merge(first_slot_row + s_idx, col1, first_slot_row + end_idx - 1, col1)
+                    s_idx = end_idx
+                elif tok_type == "SLEEP":
+                    end_idx = s_idx + 1
+                    while end_idx < num_slots and day_tokens[end_idx][0] == "SLEEP" and day_tokens[end_idx][1] == tok_val:
+                        end_idx += 1
+                    label = f"🌙 Ngủ {_fmt_min(tok_val[0])}–{_fmt_min(tok_val[1])}"
+                    slot_cells[s_idx][col0] = (label, 23)
+                    for k in range(s_idx + 1, end_idx):
+                        slot_cells[k][col0] = ("", 23)
+                    if end_idx - s_idx > 1:
+                        _add_merge(first_slot_row + s_idx, col1, first_slot_row + end_idx - 1, col1)
+                    s_idx = end_idx
+                elif tok_type == "MULTI":
+                    label = "\n".join(f"{e['start_time']}–{e['end_time']} {e['title']}" for e in tok_val)
+                    st_id = kind_style_map.get(tok_val[0]["kind"], 12)
+                    slot_cells[s_idx][col0] = (label, st_id)
+                    s_idx += 1
+                else:
+                    s_idx += 1
+
+        for row_cells in slot_cells:
+            rows.append((row_ht, row_cells))
+
+        if w_idx < week_count - 1:
+            rows.append((12.0, [("", 0)] * 8))
+
+    return _build_worksheet_xml(
+        rows,
+        col_widths=[14, 24, 24, 24, 24, 24, 24, 24],
+        merges=merges,
+        freeze_row=3,
+        landscape=True,
+        tab_selected=True,
+        fit_height=1 if week_count == 1 else 0,
     )
 
 
@@ -746,8 +920,10 @@ def export_to_xlsx(
     schedule: ScheduleOutput,
     profile: Optional[CommitmentsProfile] = None,
     tasks: Optional[List[Task]] = None,
+    *,
+    hide_sleep: bool = True,
 ) -> bytes:
-    """Export a richly styled, human-language 2-sheet Excel (.xlsx) workbook."""
+    """Export a richly styled, human-language 3-sheet Excel (.xlsx) workbook (Timetable grid first)."""
     data = _collect_human_schedule_data(schedule, profile, tasks)
     bio = _collect_human_biorhythm_data(profile, schedule, tasks)
 
@@ -919,6 +1095,8 @@ def export_to_xlsx(
         landscape=True,
     )
 
+    sheet3_xml = _build_timetable_grid_sheet_xml(schedule, profile, hide_sleep=hide_sleep)
+
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -927,6 +1105,7 @@ def export_to_xlsx(
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
         '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
         '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
         '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         '</Types>'
     )
@@ -940,7 +1119,9 @@ def export_to_xlsx(
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<bookViews><workbookView activeTab="0"/></bookViews>'
         '<sheets>'
+        '<sheet name="Thoi Khoa Bieu" sheetId="3" r:id="rId4"/>'
         '<sheet name="Lich Trinh Tuan" sheetId="1" r:id="rId1"/>'
         '<sheet name="Nhip Sinh Hoc" sheetId="2" r:id="rId2"/>'
         '</sheets>'
@@ -952,6 +1133,7 @@ def export_to_xlsx(
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
         '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>'
         '</Relationships>'
     )
 
@@ -964,6 +1146,7 @@ def export_to_xlsx(
         zf.writestr("xl/styles.xml", _xlsx_styles_xml().encode("utf-8"))
         zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml.encode("utf-8"))
         zf.writestr("xl/worksheets/sheet2.xml", sheet2_xml.encode("utf-8"))
+        zf.writestr("xl/worksheets/sheet3.xml", sheet3_xml.encode("utf-8"))
     return out_buf.getvalue()
 
 
@@ -978,6 +1161,8 @@ def _render_html_story_to_pdf(
     margin_x: float = 28.0,
     margin_y: float = 26.0,
 ) -> bytes:
+    if pymupdf is None:
+        raise RuntimeError("Thiếu thư viện PyMuPDF (pymupdf). Vui lòng dùng nút 'In / Xuất PDF (Thời khóa biểu)' hoặc cài pymupdf.")
     story = pymupdf.Story(html=html_text)
     buf = io.BytesIO()
     writer = pymupdf.DocumentWriter(buf)
@@ -1019,6 +1204,8 @@ def export_schedule_to_pdf(
     Export an aesthetic A4 Landscape PDF presenting the weekly timetable
     visually across 7-day columns in warm Botanical human language.
     """
+    if pymupdf is None:
+        raise RuntimeError("Thiếu thư viện PyMuPDF (pymupdf). Vui lòng dùng nút 'In / Xuất PDF (Thời khóa biểu)' hoặc cài pymupdf.")
     data = _collect_human_schedule_data(schedule, profile, tasks)
     bio = _collect_human_biorhythm_data(profile, schedule, tasks)
     ws_dt = data["ws_dt"]
@@ -1266,6 +1453,8 @@ def export_biorhythm_to_pdf(
     Export an aesthetic A4 Portrait PDF simulating the user's 24h Biorhythm,
     energy zones, sleep protection, habits, and personalized advice in human language.
     """
+    if pymupdf is None:
+        raise RuntimeError("Thiếu thư viện PyMuPDF (pymupdf). Vui lòng dùng nút 'In / Xuất PDF (Thời khóa biểu)' hoặc cài pymupdf.")
     bio = _collect_human_biorhythm_data(profile, schedule, tasks)
 
     period_html = ""
@@ -1377,3 +1566,239 @@ body {{ font-family: sans-serif; color: #1b2a21; margin: 0; font-size: 9pt; line
     final_bytes = doc.tobytes(garbage=4, deflate=True)
     doc.close()
     return final_bytes
+
+
+def export_biorhythm_to_printable_html(
+    profile: Optional[CommitmentsProfile] = None,
+    tasks: Optional[List[Task]] = None,
+    schedule: Optional[ScheduleOutput] = None,
+) -> str:
+    """
+    Pure-stdlib fallback producing an A4 Portrait printable HTML report (with inline 24h
+    Energy Wave SVG) so users can print or Save as PDF even when PyMuPDF is absent.
+    """
+    bio = _collect_human_biorhythm_data(profile, schedule, tasks)
+    wave_svg = _build_biorhythm_wave_svg(bio).decode("utf-8")
+
+    period_html = ""
+    for p in bio["periods"]:
+        lvl = p["level"]
+        if lvl == 0:
+            bar_col, badge_bg, badge_fg = "#6482b8", "#e6edf9", "#2c4a7a"
+        elif lvl >= 3:
+            bar_col, badge_bg, badge_fg = "#2e6f40", "#eaf7ee", "#1e6b3a"
+        elif lvl == 2:
+            bar_col, badge_bg, badge_fg = "#d4952a", "#fef6e6", "#8a5300"
+        else:
+            bar_col, badge_bg, badge_fg = "#7b9384", "#f1f5f2", "#4a6353"
+        period_html += (
+            "<tr>"
+            f'<td style="width:30%;font-weight:700;">{html.escape(p["label"])}</td>'
+            '<td style="width:34%;">'
+            f'<div class="bar-track"><div class="bar-fill" style="width:{p["pct"]}%;background:{bar_col};"></div></div>'
+            "</td>"
+            f'<td style="width:36%;"><span class="pill" style="background:{badge_bg};color:{badge_fg};">{html.escape(p["word_vi"])}</span></td>'
+            "</tr>"
+        )
+
+    habits_rows = ""
+    for m in bio["meals"]:
+        habits_rows += f'<tr><td>🍽️ {html.escape(m["title"])}</td><td>Hằng ngày</td><td>{html.escape(m["time"])}</td><td>Khung bữa ăn được khóa cứng</td></tr>'
+    for h in bio["habits"]:
+        habits_rows += f'<tr><td>🔁 {html.escape(h["name"])}</td><td>{html.escape(h["freq"])}</td><td>{html.escape(h["duration"])}</td><td>{html.escape(h["window"])}</td></tr>'
+    if not habits_rows:
+        habits_rows = '<tr><td colspan="4" style="text-align:center;color:#6b8072;font-style:italic;">Chưa thêm bữa ăn hoặc thói quen lặp cá nhân</td></tr>'
+
+    tips_html = "".join(f"<li>{html.escape(t)}</li>" for t in bio["tips"])
+
+    return f"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hồ Sơ Nhịp Sinh Học — SmartSchedule</title>
+  <style>
+    @page {{
+      size: A4 portrait;
+      margin: 10mm;
+    }}
+    * {{
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }}
+    body {{
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", "Inter", Arial, sans-serif;
+      color: #1b2a21;
+      background: #eef3ef;
+      font-size: 11px;
+      line-height: 1.42;
+    }}
+    .print-toolbar {{
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 16px;
+      background: #173b24;
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+    }}
+    .toolbar-tip {{ font-size: 12px; opacity: 0.92; }}
+    .toolbar-actions {{ display: flex; gap: 8px; flex-shrink: 0; }}
+    .tb-btn {{
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    .tb-btn-primary {{ background: #38a169; border-color: #48bb78; }}
+    .sheet {{
+      max-width: 760px;
+      margin: 12px auto;
+      padding: 18px 20px;
+      background: #ffffff;
+      border-radius: 10px;
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+    }}
+    .hero {{
+      background: #f3f9f4;
+      border: 1px solid #cfe0d4;
+      border-left: 5px solid #2e6f40;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }}
+    .hero h1 {{ margin: 0 0 4px 0; font-size: 17px; color: #2e6f40; }}
+    .hero p {{ margin: 0; font-size: 11px; color: #384f40; }}
+    .chart-slot {{ margin-bottom: 12px; }}
+    .chart-slot svg {{ width: 100%; height: auto; display: block; }}
+    .sec-title {{
+      font-size: 12px;
+      font-weight: 700;
+      color: #2e6f40;
+      margin: 12px 0 6px 0;
+      border-bottom: 1.5px solid #dceee1;
+      padding-bottom: 3px;
+    }}
+    .grid-2 {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }}
+    .info-card {{
+      background: #fbfdfb;
+      border: 1px solid #cfe0d4;
+      border-radius: 6px;
+      padding: 8px 10px;
+    }}
+    .info-lbl {{
+      font-size: 9.5px;
+      color: #5a7262;
+      font-weight: 700;
+      text-transform: uppercase;
+      margin-bottom: 2px;
+    }}
+    .info-val {{ font-size: 11px; font-weight: 700; color: #1b2a21; }}
+    .tbl {{ width: 100%; border-collapse: collapse; margin-top: 4px; }}
+    .tbl th {{
+      background: #2e6f40;
+      color: #ffffff;
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 10.5px;
+      border: 1px solid #cfe0d4;
+    }}
+    .tbl td {{
+      padding: 6px 8px;
+      border: 1px solid #cfe0d4;
+      font-size: 10.5px;
+      vertical-align: middle;
+    }}
+    .bar-track {{ width: 100%; height: 9px; background: #e8efe9; border-radius: 5px; overflow: hidden; }}
+    .bar-fill {{ height: 9px; border-radius: 5px; }}
+    .pill {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 9.5px;
+      font-weight: 700;
+    }}
+    .tips-box {{
+      margin-top: 12px;
+      background: #f4f9f2;
+      border: 1px solid #cfe0d4;
+      border-radius: 6px;
+      padding: 10px 14px;
+    }}
+    .tips-box ul {{ margin: 5px 0 0 0; padding-left: 16px; }}
+    .tips-box li {{ margin-bottom: 4px; font-size: 10.5px; }}
+    @media print {{
+      body {{ background: #ffffff; }}
+      .print-toolbar {{ display: none !important; }}
+      .sheet {{
+        margin: 0;
+        padding: 0;
+        max-width: none;
+        border-radius: 0;
+        box-shadow: none;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <div class="toolbar-tip">
+      <strong>Hồ sơ Nhịp sinh học — Sẵn sàng In / Lưu PDF</strong> — Chọn đích <em>"Lưu dưới dạng PDF (Save as PDF)"</em> và bật <em>"Đồ họa nền"</em> để giữ màu.
+    </div>
+    <div class="toolbar-actions">
+      <button type="button" class="tb-btn tb-btn-primary" onclick="window.print()">🖨️ In / Lưu thành PDF</button>
+      <button type="button" class="tb-btn" onclick="window.close()">✕ Đóng</button>
+    </div>
+  </div>
+  <main class="sheet">
+    <div class="hero">
+      <h1>Hồ Sơ Mô Phỏng Nhịp Sinh Học &amp; Năng Lượng 24 Giờ</h1>
+      <p>Phong cách nổi bật: <b>{html.escape(bio["chronotype_vi"])}</b> · Giờ ngủ bảo vệ: <b>{html.escape(bio["sleep_start"])} – {html.escape(bio["sleep_end"])} ({bio["sleep_hours"]} tiếng/đêm)</b></p>
+    </div>
+    <div class="chart-slot">{wave_svg}</div>
+    <div class="sec-title">1. Mô phỏng độ tỉnh táo qua 4 buổi trong ngày</div>
+    <table class="tbl"><tbody>{period_html}</tbody></table>
+    <div class="sec-title">2. Gu học tập &amp; thói quen sắp xếp thời gian</div>
+    <div class="grid-2">
+      <div class="info-card"><div class="info-lbl">Thời lượng mỗi ca học</div><div class="info-val">{html.escape(bio["work_rhythm_vi"])}</div></div>
+      <div class="info-card"><div class="info-lbl">Ước lượng thời gian</div><div class="info-val">{html.escape(bio["estimate_vi"])}</div></div>
+      <div class="info-card"><div class="info-lbl">Phong cách chạy hạn chót</div><div class="info-val">{html.escape(bio["pacing_vi"])}</div></div>
+      <div class="info-card"><div class="info-lbl">Nhịp nghỉ sau giờ học</div><div class="info-val">{html.escape(bio["recovery_vi"])}</div></div>
+    </div>
+    <div class="sec-title">3. Bữa ăn được giữ &amp; Thói quen cá nhân</div>
+    <table class="tbl">
+      <thead><tr><th>Hoạt động</th><th>Tần suất</th><th>Thời gian / Thời lượng</th><th>Ghi chú</th></tr></thead>
+      <tbody>{habits_rows}</tbody>
+    </table>
+    <div class="tips-box">
+      <div style="font-weight:700;color:#2e6f40;font-size:11.5px;">Gợi ý sắp xếp dành riêng cho bạn</div>
+      <ul>{tips_html}</ul>
+    </div>
+  </main>
+  <script>
+    window.addEventListener("load", function () {{
+      if (window.name === "SMARTSCHEDULE_AUTOPRINT" || window.location.hash === "#autoprint") {{
+        setTimeout(function () {{
+          try {{ window.print(); }} catch (e) {{}}
+        }}, 250);
+      }}
+    }});
+  </script>
+</body>
+</html>
+"""

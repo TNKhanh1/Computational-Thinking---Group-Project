@@ -2252,6 +2252,72 @@ async function handleApplyOverloadPreview() {
   showToast("✔️ Đã áp dụng phương án gỡ kẹt và chốt lịch mới.", "ok", { onUndo: handleUndo });
 }
 
+function _resolveExportDateTag() {
+  try {
+    return fmtISODate(parseWeekStartDate(state.commitments?.planning_week_start));
+  } catch {
+    return "schedule";
+  }
+}
+
+function _openPrintableHtmlDocument(htmlText, preOpenedWin, toastMsg) {
+  if (preOpenedWin && !preOpenedWin.closed) {
+    preOpenedWin.document.open();
+    preOpenedWin.document.write(htmlText);
+    preOpenedWin.document.close();
+    preOpenedWin.focus();
+    showToast(toastMsg || "🖨️ Đã mở bản in — chọn 'Lưu dưới dạng PDF' để tải file PDF.", "ok");
+    return;
+  }
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.onload = () => {
+    try {
+      const w = iframe.contentWindow;
+      const cleanup = () => {
+        setTimeout(() => iframe.remove(), 500);
+      };
+      if (w) {
+        w.addEventListener?.("afterprint", cleanup, { once: true });
+        w.focus();
+        w.print();
+        setTimeout(cleanup, 60000);
+      } else {
+        cleanup();
+      }
+    } catch {
+      iframe.remove();
+    }
+  };
+  iframe.srcdoc = htmlText;
+  document.body.appendChild(iframe);
+  showToast("🖨️ Đang mở hộp thoại In / Lưu PDF...", "ok");
+}
+
+function _preOpenPrintWindow() {
+  let printWin = null;
+  try {
+    printWin = window.open("", "SMARTSCHEDULE_AUTOPRINT");
+    if (printWin && !printWin.closed) {
+      printWin.document.open();
+      printWin.document.write(
+        '<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>Đang chuẩn bị bản PDF...</title></head><body style="font-family:sans-serif;padding:24px;color:#173b24;">⏳ Đang tạo bản xem trước để in / lưu PDF...</body></html>'
+      );
+      printWin.document.close();
+    }
+  } catch {
+    printWin = null;
+  }
+  return printWin;
+}
+
 async function handleExport(fmt) {
   closeAllPopovers();
   const prettyDownloadMeta = {
@@ -2260,19 +2326,55 @@ async function handleExport(fmt) {
     pdf: { filename: "smartschedule_lich_tuan.pdf", label: "PDF Lịch tuần" },
     pdf_biorhythm: { filename: "smartschedule_nhip_sinh_hoc.pdf", label: "PDF Nhịp sinh học" },
   }[fmt];
+  const isPdfVariant = fmt === "pdf_biorhythm" || fmt === "pdf_schedule" || fmt === "pdf";
+  let printWin = isPdfVariant ? _preOpenPrintWindow() : null;
   try {
-    const blob = await api.exportFile(fmt, {
+    const payload = {
       commitments: state.commitments,
       tasks: state.tasks,
       algorithm: state.activeSolver,
       schedule: state.currentSchedule,
-    });
+      pinned_blocks: state.pinnedBlocks || [],
+    };
+    if (fmt === "csv" || fmt === "xlsx") {
+      if (fmt === "csv") payload.layout = "timetable";
+      payload.hide_sleep = Boolean(state.hideSleepHours);
+    }
+    if (fmt === "ics") {
+      payload.friendly = true;
+    }
+    if (isPdfVariant) {
+      payload.allow_html_fallback = true;
+      payload.hide_sleep = Boolean(state.hideSleepHours);
+    }
+
+    const blob = await api.exportFile(fmt, payload);
+    if (isPdfVariant && String(blob.type || "").toLowerCase().includes("text/html")) {
+      const htmlText = await blob.text();
+      _openPrintableHtmlDocument(
+        htmlText,
+        printWin,
+        `🖨️ Đã mở bản ${prettyDownloadMeta ? prettyDownloadMeta.label : "PDF"} — chọn 'Lưu dưới dạng PDF' để lưu.`
+      );
+      return;
+    }
+    try {
+      if (printWin && !printWin.closed) printWin.close();
+    } catch { }
+
+    const dateTag = _resolveExportDateTag();
+    const defaultFilename =
+      fmt === "ics"
+        ? `SmartSchedule_TKB_${dateTag}.ics`
+        : fmt === "csv"
+          ? `SmartSchedule_TKB_${dateTag}.csv`
+          : `SmartSchedule_${dateTag}.${fmt}`;
+    const filename = prettyDownloadMeta ? prettyDownloadMeta.filename : defaultFilename;
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = prettyDownloadMeta
-      ? prettyDownloadMeta.filename
-      : `smartschedule_${state.activeSolver.toLowerCase()}.${fmt}`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -2280,11 +2382,39 @@ async function handleExport(fmt) {
     showToast(
       prettyDownloadMeta
         ? `Đã xuất ${prettyDownloadMeta.label} thành công.`
-        : `Đã xuất tệp .${fmt} thành công.`,
+        : `Đã xuất tệp ${filename} thành công.`,
       "ok"
     );
   } catch (err) {
+    try {
+      if (printWin && !printWin.closed) printWin.close();
+    } catch { }
     showToast(`Lỗi xuất ${prettyDownloadMeta ? prettyDownloadMeta.label : `.${fmt}`}: ${err.message}`, "danger");
+  }
+}
+
+async function handleExportPrintablePdf() {
+  closeAllPopovers();
+  const printWin = _preOpenPrintWindow();
+  try {
+    const blob = await api.exportFile("html", {
+      commitments: state.commitments,
+      tasks: state.tasks,
+      algorithm: state.activeSolver,
+      schedule: state.currentSchedule,
+      hide_sleep: Boolean(state.hideSleepHours),
+    });
+    const htmlText = await blob.text();
+    _openPrintableHtmlDocument(
+      htmlText,
+      printWin,
+      "🖨️ Đã mở Thời khóa biểu — chọn 'Lưu dưới dạng PDF' để tải file PDF."
+    );
+  } catch (err) {
+    try {
+      if (printWin && !printWin.closed) printWin.close();
+    } catch { }
+    showToast(`Lỗi xuất bản in / PDF: ${err.message}`, "danger");
   }
 }
 
@@ -3778,30 +3908,41 @@ async function handleImportIcsFile(filename, content, channel = "main") {
     return;
   }
   try {
-    const parsed = await api.importIcs(content);
+    const parsed = await api.importIcs(content, state.commitments?.planning_week_start || null);
     const fixedAdded = Array.isArray(parsed.fixed_events) ? parsed.fixed_events : [];
     const tasksAdded = Array.isArray(parsed.tasks) ? parsed.tasks : [];
-    const merged = mergeImportedIcsItems(state.commitments.fixed_events, state.tasks, fixedAdded, tasksAdded);
+    const pinnedAdded = Array.isArray(parsed.pinned_blocks) ? parsed.pinned_blocks : [];
+    const merged = mergeImportedIcsItems(
+      state.commitments.fixed_events,
+      state.tasks,
+      fixedAdded,
+      tasksAdded,
+      state.pinnedBlocks,
+      pinnedAdded
+    );
     const targetStream = channel === "copilot" ? state.copilotMessages : state.chatMessages;
-    if (merged.addedFixedCount === 0 && merged.addedTaskCount === 0) {
+    if (merged.addedFixedCount === 0 && merged.addedTaskCount === 0 && merged.addedPinnedCount === 0) {
       showToast("📅 Toàn bộ sự kiện trong tệp .ics đã có sẵn trên lịch (không thêm trùng).", "ok");
       return;
     }
     pushUndoSnapshot(state, `nhập lịch ${filename}`);
     state.commitments.fixed_events = merged.fixedEvents;
     state.tasks = merged.tasks;
-    const skippedTotal = merged.skippedFixedCount + merged.skippedTaskCount;
+    state.pinnedBlocks = merged.pinnedBlocks;
+    const skippedTotal = merged.skippedFixedCount + merged.skippedTaskCount + merged.skippedPinnedCount;
     const skipNote = skippedTotal > 0 ? ` (bỏ qua **${skippedTotal}** mục trùng)` : "";
+    const pinText = merged.addedPinnedCount > 0 ? ` và **${merged.addedPinnedCount}** phiên đã ghim` : "";
+    const pinToast = merged.addedPinnedCount > 0 ? ` & ${merged.addedPinnedCount} phiên ghim` : "";
     targetStream.push({
       id: `a_${Date.now()}`,
       role: "assistant",
-      text: `Đã đọc tệp **${filename}**: thêm **${merged.addedFixedCount}** lịch cố định và **${merged.addedTaskCount}** deadline vào lịch tuần của bạn${skipNote}.`,
+      text: `Đã đọc tệp **${filename}**: thêm **${merged.addedFixedCount}** lịch cố định, **${merged.addedTaskCount}** công việc/deadline${pinText} vào lịch tuần của bạn${skipNote}.`,
       postActions: [{ action: "OPEN_CALENDAR", label: "🗓️ Kiểm tra lịch trình" }],
     });
     invalidateSolverCaches();
     await solveActiveSolver(true);
     await persistWorkspace(true);
-    showToast(`📅 Đã nhập ${merged.addedFixedCount} lịch cố định & ${merged.addedTaskCount} deadline.`, "ok", {
+    showToast(`📅 Đã nhập ${merged.addedFixedCount} lịch cố định, ${merged.addedTaskCount} công việc${pinToast}.`, "ok", {
       onUndo: handleUndo,
     });
   } catch (err) {
@@ -4248,7 +4389,7 @@ function wireStaticListeners() {
   document.getElementById("btnExportCsv")?.addEventListener("click", () => handleExport("csv"));
   document.getElementById("btnExportJson")?.addEventListener("click", () => handleExport("json"));
   document.getElementById("btnExportXlsx")?.addEventListener("click", () => handleExport("xlsx"));
-  document.getElementById("btnExportPdfSchedule")?.addEventListener("click", () => handleExport("pdf_schedule"));
+  document.getElementById("btnExportPdfSchedule")?.addEventListener("click", () => handleExportPrintablePdf());
   document.getElementById("btnExportPdfBiorhythm")?.addEventListener("click", () => handleExport("pdf_biorhythm"));
   document.getElementById("btnClearAllChats")?.addEventListener("click", async () => {
     closeAllPopovers();

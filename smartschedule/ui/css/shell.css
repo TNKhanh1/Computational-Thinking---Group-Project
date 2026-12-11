@@ -1600,3 +1600,31 @@ body:not(.view-calendar-active):not(.app-developer-mode) .calendar-context-only 
   color: var(--p-muted);
   line-height: 1.4;
 }
+
+@media print {
+  .topbar,
+  .left-nav-sidebar,
+  .calendar-right-rail,
+  .copilot-expand-fab,
+  .dev-side-panel,
+  .toast-container,
+  .daily-progress-strip,
+  .scrubber-bar,
+  .modal-backdrop {
+    display: none !important;
+  }
+  .workspace-layout,
+  .workspace-main,
+  .calendar-with-copilot-layout,
+  .calendar-main-stage {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}

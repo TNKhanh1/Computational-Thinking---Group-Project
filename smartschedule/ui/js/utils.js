@@ -593,12 +593,25 @@ export function renderAttachmentBoxHtml(
 }
 
 
-export function mergeImportedIcsItems(existingFixed = [], existingTasks = [], importedFixed = [], importedTasks = []) {
+export function mergeImportedIcsItems(
+  existingFixed = [],
+  existingTasks = [],
+  importedFixed = [],
+  importedTasks = [],
+  existingPinned = [],
+  importedPinned = []
+) {
   const baseFixed = Array.isArray(existingFixed) ? [...existingFixed] : [];
   const baseTasks = Array.isArray(existingTasks) ? [...existingTasks] : [];
+  const basePinned = Array.isArray(existingPinned) ? [...existingPinned] : [];
+
   const canonDays = (daySpec) => {
     const raw = Array.isArray(daySpec) ? daySpec : String(daySpec || "").split(",");
-    return raw.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean).sort().join(",");
+    const toks = raw.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean);
+    if (toks.length === 1 && toks[0] === "all") {
+      return WEEKDAYS_EN.map((d) => d.toLowerCase()).sort().join(",");
+    }
+    return toks.sort().join(",");
   };
   const fixedSig = (ev) =>
     `${String(ev?.title || "").trim().toLowerCase()}|${String(ev?.start_time || "").trim()}|${String(ev?.end_time || "").trim()}|${canonDays(ev?.day_of_week)}`;
@@ -607,8 +620,16 @@ export function mergeImportedIcsItems(existingFixed = [], existingTasks = [], im
 
   const seenFixedSigs = new Set(baseFixed.map(fixedSig));
   const usedFixedIds = new Set(baseFixed.map((e) => String(e?.event_id || "")).filter(Boolean));
+  const existingTaskIdBySig = new Map();
+  for (const t of baseTasks) {
+    const sig = taskSig(t);
+    if (!existingTaskIdBySig.has(sig) && t?.task_id) {
+      existingTaskIdBySig.set(sig, String(t.task_id));
+    }
+  }
   const seenTaskSigs = new Set(baseTasks.map(taskSig));
   const usedTaskIds = new Set(baseTasks.map((t) => String(t?.task_id || "")).filter(Boolean));
+  const taskIdMap = new Map();
 
   const nextUniqueId = (rawId, usedSet, fallbackPrefix) => {
     const base = String(rawId || `${fallbackPrefix}_${usedSet.size + 1}`).trim() || `${fallbackPrefix}_1`;
@@ -643,22 +664,68 @@ export function mergeImportedIcsItems(existingFixed = [], existingTasks = [], im
   for (const t of importedTasks || []) {
     if (!t || typeof t !== "object") continue;
     const sig = taskSig(t);
+    const origId = String(t.task_id || "");
     if (seenTaskSigs.has(sig)) {
+      if (origId && existingTaskIdBySig.has(sig)) {
+        taskIdMap.set(origId, existingTaskIdBySig.get(sig));
+      }
       skippedTaskCount += 1;
       continue;
     }
     seenTaskSigs.add(sig);
     const tid = nextUniqueId(t.task_id, usedTaskIds, "ICS_T");
+    existingTaskIdBySig.set(sig, tid);
+    if (origId) taskIdMap.set(origId, tid);
     baseTasks.push({ ...t, task_id: tid });
     addedTaskCount += 1;
+  }
+
+  const seenPinKeys = new Set(
+    basePinned.map((p) => `${String(p?.task_id || "")}|${Number(p?.chunk_index || p?.part || 1)}`)
+  );
+  const seenPinSlots = new Set(
+    basePinned
+      .filter((p) => p?.start_slot != null && p?.end_slot != null)
+      .map((p) => `${p.start_slot}-${p.end_slot}`)
+  );
+  let addedPinnedCount = 0;
+  let skippedPinnedCount = 0;
+  for (const pb of importedPinned || []) {
+    if (!pb || typeof pb !== "object") continue;
+    const origTid = String(pb.task_id || "");
+    const mappedTid = taskIdMap.get(origTid) || origTid;
+    const chunkIdx = Math.max(1, Number(pb.chunk_index || pb.part || 1));
+    const pinKey = `${mappedTid}|${chunkIdx}`;
+    const slotKey =
+      pb.start_slot != null && pb.end_slot != null ? `${pb.start_slot}-${pb.end_slot}` : "";
+    if (seenPinKeys.has(pinKey) || (slotKey && seenPinSlots.has(slotKey))) {
+      skippedPinnedCount += 1;
+      continue;
+    }
+    seenPinKeys.add(pinKey);
+    if (slotKey) seenPinSlots.add(slotKey);
+    const mappedBlockId =
+      mappedTid === origTid && pb.block_id ? String(pb.block_id) : `${mappedTid}_P${chunkIdx}`;
+    basePinned.push({
+      ...pb,
+      task_id: mappedTid,
+      block_id: mappedBlockId,
+      chunk_index: chunkIdx,
+      part: chunkIdx,
+      state: "PINNED",
+    });
+    addedPinnedCount += 1;
   }
 
   return {
     fixedEvents: baseFixed,
     tasks: baseTasks,
+    pinnedBlocks: basePinned,
     addedFixedCount,
     addedTaskCount,
+    addedPinnedCount,
     skippedFixedCount,
     skippedTaskCount,
+    skippedPinnedCount,
   };
 }

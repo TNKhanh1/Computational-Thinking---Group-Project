@@ -801,19 +801,50 @@ def _parse_ics_dt(raw: str, tz_offset_hours: int = 7) -> Optional[datetime]:
     return None
 
 
-def parse_ics_content(ics_text: str) -> Dict[str, Any]:
-    """Parse standard iCalendar (.ics) VEVENT entries into previewable FixedEvents & Tasks."""
+def parse_ics_content(ics_text: str, planning_week_start: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Parse standard iCalendar (.ics) VEVENT entries into previewable FixedEvents,
+    Tasks, and PinnedBlocks (with lossless `X-SMARTSCHEDULE-*` round-trip support).
+    """
     if not ics_text or "BEGIN:VEVENT" not in ics_text:
         raise ValueError("Tệp .ics không chứa sự kiện VEVENT hợp lệ.")
 
     # Unfold folded iCal lines (RFC 5545)
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text)
+    header_part = unfolded.split("BEGIN:VEVENT", 1)[0]
+    ics_week_start = ""
+    ws_match = re.search(r"^X-SMARTSCHEDULE-WEEK-START:(.+)$", header_part, flags=re.IGNORECASE | re.MULTILINE)
+    if ws_match:
+        ics_week_start = _unescape_v3_ics_text(ws_match.group(1))
+    same_week = (
+        not planning_week_start
+        or not ics_week_start
+        or str(ics_week_start).strip()[:10] == str(planning_week_start).strip()[:10]
+    )
+
     events_raw = re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", unfolded, flags=re.DOTALL)
     weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    weekday_set = set(weekday_names)
     rrule_map = {"MO": "Monday", "TU": "Tuesday", "WE": "Wednesday", "TH": "Thursday", "FR": "Friday", "SA": "Saturday", "SU": "Sunday"}
+    meal_re = re.compile(
+        r"(?:^|\W)(?:meal|lunch|dinner|breakfast|ăn\s+sáng|ăn\s+trưa|ăn\s+tối|ăn\s+nhẹ|bữa\s+ăn|cơm\s+trưa|cơm\s+tối)(?:$|\W)",
+        flags=re.IGNORECASE,
+    )
+    dl_str_re = re.compile(
+        r"^(Next\s+)?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+(\d{1,2}:\d{2})$",
+        flags=re.IGNORECASE,
+    )
 
     fixed_events: List[Dict[str, Any]] = []
+    seen_smart_fixed_ids: set[str] = set()
+    generic_fixed_index: Dict[Tuple[str, str, str, str], int] = {}
+
+    smart_tasks_by_id: Dict[str, Dict[str, Any]] = {}
+    smart_task_chunk_dur_sum: Dict[str, int] = {}
+    smart_task_has_explicit_dur: set[str] = set()
     tasks: List[Dict[str, Any]] = []
+    pinned_blocks: List[Dict[str, Any]] = []
+    seen_pinned_keys: set[Tuple[str, int]] = set()
 
     for idx, block in enumerate(events_raw, start=1):
         fields: Dict[str, str] = {}
@@ -838,6 +869,201 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
         if dtstart is None:
             continue
 
+        x_type = fields.get("X-SMARTSCHEDULE-TYPE", "").strip().upper()
+        cat_field = _unescape_v3_ics_text(fields.get("CATEGORIES", "")).strip().upper()
+
+        # Case 1: SmartSchedule exported Study Block (with or without pin)
+        if x_type == "STUDY_BLOCK" or "STUDY_TASK" in cat_field:
+            tid = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-TASK-ID", "")) or f"ICS_T{idx:02d}"
+            raw_title = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-TITLE", ""))
+            if not raw_title:
+                raw_title = re.sub(r"^\[[^\]]+\]\s*", "", summary)
+                raw_title = re.sub(r"\s*\((?:Phần\s+)?\d+/\d+\)\s*$", "", raw_title).strip() or summary
+
+            chunk_idx, total_chunks = 1, 1
+            chunk_raw = fields.get("X-SMARTSCHEDULE-CHUNK", "").strip()
+            m_chunk = re.match(r"^(\d+)\s*/\s*(\d+)$", chunk_raw)
+            if m_chunk:
+                chunk_idx = max(1, int(m_chunk.group(1)))
+                total_chunks = max(chunk_idx, int(m_chunk.group(2)))
+
+            end_dt = dtend if (dtend and dtend > dtstart) else (dtstart + timedelta(hours=1))
+            block_dur_min = max(15, int(round((end_dt - dtstart).total_seconds() / 60.0)))
+
+            slots_raw = fields.get("X-SMARTSCHEDULE-SLOTS", "").strip()
+            m_slots = re.match(r"^(\d+)\s*-\s*(\d+)$", slots_raw)
+            if m_slots:
+                s_slot = int(m_slots.group(1))
+                e_slot = int(m_slots.group(2))
+                if not (0 <= s_slot < e_slot <= 1344):
+                    m_slots = None
+            if not m_slots:
+                s_slot = dtstart.weekday() * 96 + (dtstart.hour * 60 + dtstart.minute) // 15
+                e_slot = s_slot + max(1, (block_dur_min + 14) // 15)
+
+            day_label = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DAY", ""))
+            if not day_label:
+                day_prefix = "Next " if s_slot >= 672 else ""
+                day_label = f"{day_prefix}{weekday_names[(s_slot // 96) % 7]}"
+
+            try:
+                prio = max(1, min(5, int(fields.get("X-SMARTSCHEDULE-PRIORITY", "3"))))
+            except ValueError:
+                prio = 3
+            try:
+                cog_load = max(1, min(3, int(fields.get("X-SMARTSCHEDULE-LOAD", "2"))))
+            except ValueError:
+                cog_load = 2
+
+            task_cat = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-CATEGORY", "")) or "DEADLINE"
+            spl_raw = fields.get("X-SMARTSCHEDULE-SPLITTABLE", "").strip()
+            is_splittable = (spl_raw == "1") if spl_raw in ("0", "1") else (total_chunks > 1)
+
+            min_chunk, max_chunk = 45, 90
+            bounds_raw = fields.get("X-SMARTSCHEDULE-CHUNK-BOUNDS", "").strip()
+            m_bounds = re.match(r"^(\d+)\s*-\s*(\d+)$", bounds_raw)
+            if m_bounds:
+                min_chunk = max(15, int(m_bounds.group(1)))
+                max_chunk = max(min_chunk, int(m_bounds.group(2)))
+
+            dl_day = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DEADLINE-DAY", "")) or None
+            dl_time = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DEADLINE-TIME", "")) or None
+            dl_str = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DEADLINE", ""))
+            if dl_day is None and dl_str:
+                m_dl = dl_str_re.match(dl_str)
+                if m_dl:
+                    nxt = "Next " if m_dl.group(1) else ""
+                    wd_norm = m_dl.group(2).capitalize()
+                    dl_day = f"{nxt}{wd_norm}"
+                    dl_time = dl_time or m_dl.group(3)
+
+            raw_due = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DUE", "")) or None
+            eff_due = raw_due if (raw_due and (same_week or dl_day is None)) else None
+
+            explicit_dur: Optional[int] = None
+            raw_tdur = fields.get("X-SMARTSCHEDULE-TASK-DURATION", "").strip()
+            if raw_tdur.isdigit() and int(raw_tdur) > 0:
+                explicit_dur = int(raw_tdur)
+
+            if tid not in smart_tasks_by_id:
+                task_dict: Dict[str, Any] = {
+                    "task_id": tid,
+                    "title": raw_title,
+                    "duration_min": explicit_dur if explicit_dur is not None else block_dur_min,
+                    "priority": prio,
+                    "category": task_cat,
+                    "cognitive_load": cog_load,
+                    "is_splittable": is_splittable,
+                    "min_chunk_min": min_chunk,
+                    "max_chunk_min": max_chunk,
+                }
+                if dl_day:
+                    task_dict["deadline_day"] = dl_day
+                    task_dict["deadline_time"] = dl_time or "23:59"
+                elif dl_time:
+                    task_dict["deadline_time"] = dl_time
+                if eff_due:
+                    task_dict["due"] = eff_due
+
+                pref_win = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-PREFERRED-WINDOW", ""))
+                if pref_win:
+                    task_dict["preferred_window"] = pref_win.upper()
+                start_after = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-START-AFTER", ""))
+                if start_after:
+                    task_dict["start_after"] = start_after
+                deps_raw = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DEPENDS-ON", ""))
+                if deps_raw:
+                    task_dict["depends_on"] = [d.strip() for d in deps_raw.split(",") if d.strip()]
+                aw_raw = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-AVOID-WINDOWS", ""))
+                if aw_raw:
+                    task_dict["avoid_windows"] = [w.strip().upper() for w in aw_raw.split(",") if w.strip()]
+                ad_raw = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-AVOID-DAYS", ""))
+                if ad_raw:
+                    task_dict["avoid_days"] = [d.strip() for d in ad_raw.split(",") if d.strip()]
+
+                smart_tasks_by_id[tid] = task_dict
+                if explicit_dur is not None:
+                    smart_task_has_explicit_dur.add(tid)
+                else:
+                    smart_task_chunk_dur_sum[tid] = block_dur_min
+            else:
+                if tid not in smart_task_has_explicit_dur:
+                    smart_task_chunk_dur_sum[tid] = smart_task_chunk_dur_sum.get(tid, 0) + block_dur_min
+                    smart_tasks_by_id[tid]["duration_min"] = smart_task_chunk_dur_sum[tid]
+
+            is_pinned = fields.get("X-SMARTSCHEDULE-PINNED", "").strip().upper() in ("1", "TRUE", "YES")
+            if is_pinned and (tid, chunk_idx) not in seen_pinned_keys:
+                seen_pinned_keys.add((tid, chunk_idx))
+                block_id = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-BLOCK-ID", "")) or f"{tid}_P{chunk_idx}"
+                pinned_blocks.append(
+                    {
+                        "block_id": block_id,
+                        "task_id": tid,
+                        "title": raw_title,
+                        "day": day_label,
+                        "start_time": dtstart.strftime("%H:%M"),
+                        "end_time": end_dt.strftime("%H:%M"),
+                        "start_slot": s_slot,
+                        "end_slot": e_slot,
+                        "duration_min": max(15, (e_slot - s_slot) * 15),
+                        "priority": prio,
+                        "category": task_cat,
+                        "cognitive_load": cog_load,
+                        "deadline_str": dl_str or (f"{dl_day} {dl_time or '23:59'}" if dl_day else ""),
+                        "chunk_index": chunk_idx,
+                        "total_chunks": total_chunks,
+                        "part": chunk_idx,
+                        "parts": total_chunks,
+                        "state": "PINNED",
+                    }
+                )
+            continue
+
+        # Case 2: SmartSchedule exported Fixed Event (deduplicate multi-day expansion)
+        if x_type == "FIXED_EVENT":
+            eid = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-EVENT-ID", "")) or f"ICS_EV{idx:02d}"
+            if eid in seen_smart_fixed_ids:
+                continue
+            seen_smart_fixed_ids.add(eid)
+
+            fe_title = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-TITLE", "")) or re.sub(r"^\[FIXED\]\s*", "", summary)
+            fe_cat = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-CATEGORY", "")) or cat_field or "ACADEMIC_CLASS"
+            fe_cat = fe_cat.strip().upper()
+
+            end_dt = dtend if (dtend and dtend > dtstart) else (dtstart + timedelta(hours=1))
+            start_hhmm = dtstart.strftime("%H:%M")
+            end_hhmm = end_dt.strftime("%H:%M")
+            if start_hhmm == end_hhmm:
+                end_hhmm = "23:59" if start_hhmm == "00:00" else (dtstart + timedelta(hours=1)).strftime("%H:%M")
+
+            days_raw = _unescape_v3_ics_text(fields.get("X-SMARTSCHEDULE-DAYS", ""))
+            fe_days: Any
+            if days_raw.upper() == "ALL":
+                fe_days = "ALL"
+            elif days_raw:
+                toks = [d.strip() for d in days_raw.split(",") if d.strip()]
+                if not toks:
+                    fe_days = weekday_names[dtstart.weekday()]
+                elif len(toks) == 1:
+                    fe_days = toks[0]
+                else:
+                    fe_days = toks
+            else:
+                fe_days = weekday_names[dtstart.weekday()]
+
+            fixed_events.append(
+                {
+                    "event_id": eid,
+                    "title": fe_title,
+                    "day_of_week": fe_days,
+                    "start_time": start_hhmm,
+                    "end_time": end_hhmm,
+                    "category": fe_cat,
+                }
+            )
+            continue
+
+        # Case 3: External / Generic ICS VEVENT (Moodle / Canvas / Portal / Google Calendar)
         rrule = fields.get("RRULE", "")
         is_deadline_like = (dtend is None) or (dtend <= dtstart) or any(
             kw in summary.lower() for kw in ("due", "deadline", "nộp", "bài tập", "assignment", "quiz", "exam", "thi")
@@ -866,46 +1092,69 @@ def parse_ics_content(ics_text: str) -> Dict[str, Any]:
             )
         else:
             end_dt = dtend if (dtend and dtend > dtstart) else (dtstart + timedelta(hours=1))
-            days: Any = weekday_names[dtstart.weekday()]
+            parsed_days: List[str] = []
             byday_match = re.search(r"BYDAY=([0-9A-Z,+\-]+)", rrule.upper())
             if byday_match:
-                parsed_days: List[str] = []
                 for tok in byday_match.group(1).split(","):
                     code = tok.strip()[-2:]
                     if code in rrule_map and rrule_map[code] not in parsed_days:
                         parsed_days.append(rrule_map[code])
-                if parsed_days:
-                    days = parsed_days if len(parsed_days) > 1 else parsed_days[0]
+            if not parsed_days:
+                parsed_days = [weekday_names[dtstart.weekday()]]
+            days: Any = parsed_days if len(parsed_days) > 1 else parsed_days[0]
 
             low_title = summary.lower()
-            cat = "ACADEMIC_CLASS"
-            if any(w in low_title for w in ("meal", "lunch", "dinner", "breakfast", "ăn")):
-                cat = "MEAL"
-            elif any(w in low_title for w in ("work", "shift", "làm thêm", "part-time")):
-                cat = "WORK"
-            elif any(w in low_title for w in ("meeting", "clb", "họp", "club")):
-                cat = "MEETING"
+            known_fixed_cats = {"ACADEMIC_CLASS", "MEAL", "WORK", "WORK_SHIFT", "MEETING", "DISRUPTION", "DISRUPTION_EVENT", "PERSONAL"}
+            first_cat = cat_field.split(",")[0].strip() if cat_field else ""
+            if first_cat in known_fixed_cats:
+                cat = first_cat
+            else:
+                cat = "ACADEMIC_CLASS"
+                if meal_re.search(low_title):
+                    cat = "MEAL"
+                elif any(w in low_title for w in ("work", "shift", "làm thêm", "part-time")):
+                    cat = "WORK"
+                elif any(w in low_title for w in ("meeting", "clb", "họp", "club")):
+                    cat = "MEETING"
 
             start_hhmm = dtstart.strftime("%H:%M")
             end_hhmm = end_dt.strftime("%H:%M")
             if start_hhmm == end_hhmm:
                 end_hhmm = "23:59" if start_hhmm == "00:00" else (dtstart + timedelta(hours=1)).strftime("%H:%M")
 
-            fixed_events.append(
-                {
-                    "event_id": f"ICS_EV{idx:02d}",
-                    "title": summary,
-                    "day_of_week": days,
-                    "start_time": start_hhmm,
-                    "end_time": end_hhmm,
-                    "category": cat,
-                }
-            )
+            merge_key = (low_title, start_hhmm, end_hhmm, cat)
+            if merge_key in generic_fixed_index:
+                existing_fe = fixed_events[generic_fixed_index[merge_key]]
+                cur_days = existing_fe["day_of_week"]
+                cur_list = list(weekday_names) if cur_days == "ALL" else (list(cur_days) if isinstance(cur_days, list) else [cur_days])
+                for d_tok in parsed_days:
+                    if d_tok not in cur_list:
+                        cur_list.append(d_tok)
+                if weekday_set.issubset(set(cur_list)) and len(cur_list) == 7:
+                    existing_fe["day_of_week"] = "ALL"
+                else:
+                    existing_fe["day_of_week"] = cur_list if len(cur_list) > 1 else cur_list[0]
+            else:
+                generic_fixed_index[merge_key] = len(fixed_events)
+                fixed_events.append(
+                    {
+                        "event_id": f"ICS_EV{idx:02d}",
+                        "title": summary,
+                        "day_of_week": days,
+                        "start_time": start_hhmm,
+                        "end_time": end_hhmm,
+                        "category": cat,
+                    }
+                )
+
+    if smart_tasks_by_id:
+        tasks = list(smart_tasks_by_id.values()) + tasks
 
     return {
         "total_parsed": len(fixed_events) + len(tasks),
         "fixed_events": fixed_events,
         "tasks": tasks,
+        "pinned_blocks": pinned_blocks,
     }
 
 

@@ -561,10 +561,12 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
 
   let icsPreviewHtml = "";
   if (icsPreviewData) {
+    const previewPins = Array.isArray(icsPreviewData.pinned_blocks) ? icsPreviewData.pinned_blocks : [];
+    const pinPreviewTitle = previewPins.length > 0 ? ` & ${previewPins.length} phiên đã ghim` : "";
     icsPreviewHtml = `
       <div class="card" style="padding:12px;background:var(--p-accent-soft);border-color:var(--p-accent-border);display:flex;flex-direction:column;gap:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <strong>Xem trước tệp .ics: ${icsPreviewData.fixed_events.length} lịch cố định & ${icsPreviewData.tasks.length} bài tập/deadline</strong>
+          <strong>Xem trước tệp .ics: ${icsPreviewData.fixed_events.length} lịch cố định, ${icsPreviewData.tasks.length} bài tập/deadline${pinPreviewTitle}</strong>
           <div style="display:flex;gap:6px;">
             <button type="button" class="btn btn-primary btn-sm" id="btnApplyIcsImport">✔️ Nạp tất cả vào lịch</button>
             <button type="button" class="btn btn-sm" id="btnDiscardIcs">Hủy</button>
@@ -572,7 +574,8 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
         </div>
         <div style="font-size:12px;color:var(--p-ink-soft);max-height:130px;overflow-y:auto;">
           ${icsPreviewData.fixed_events.map((e) => `<div>• [Lịch cố định] ${esc(e.title)} (${esc(Array.isArray(e.day_of_week) ? e.day_of_week.join(",") : e.day_of_week)} ${esc(e.start_time)}–${esc(e.end_time)})</div>`).join("")}
-          ${icsPreviewData.tasks.map((t) => `<div>• [Deadline] ${esc(t.title)} (Hạn ${esc(t.deadline_day)} ${esc(t.deadline_time)})</div>`).join("")}
+          ${icsPreviewData.tasks.map((t) => `<div>• [Công việc] ${esc(t.title)} (${t.deadline_day ? `Hạn ${esc(t.deadline_day)} ${esc(t.deadline_time || "23:59")}` : "Linh hoạt"})</div>`).join("")}
+          ${previewPins.map((p) => `<div>• [Đã ghim] ${esc(p.title)} (${esc(p.day)} ${esc(p.start_time)}–${esc(p.end_time)})</div>`).join("")}
         </div>
       </div>`;
   }
@@ -809,7 +812,7 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
     if (!file) return;
     try {
       const text = await file.text();
-      icsPreviewData = await api.importIcs(text);
+      icsPreviewData = await api.importIcs(text, state.commitments?.planning_week_start || null);
       renderInputModal(modalRoot, callbacks);
     } catch (err) {
       callbacks.onToast(`Lỗi đọc tệp .ics: ${err.message}`, "danger");
@@ -822,16 +825,20 @@ function renderCommitmentsTab(bodyEl, modalRoot, callbacks) {
       state.commitments.fixed_events,
       state.tasks,
       icsPreviewData.fixed_events || [],
-      icsPreviewData.tasks || []
+      icsPreviewData.tasks || [],
+      state.pinnedBlocks,
+      icsPreviewData.pinned_blocks || []
     );
     state.commitments.fixed_events = merged.fixedEvents;
     state.tasks = merged.tasks;
+    state.pinnedBlocks = merged.pinnedBlocks;
     icsPreviewData = null;
     invalidateSolverCaches();
     renderInputModal(modalRoot, callbacks);
+    const pinMsg = merged.addedPinnedCount > 0 ? ` & ${merged.addedPinnedCount} phiên ghim` : "";
     callbacks.onDataMutated(
-      merged.addedFixedCount + merged.addedTaskCount > 0
-        ? `Đã nạp ${merged.addedFixedCount} lịch cố định & ${merged.addedTaskCount} deadline từ tệp .ics.`
+      merged.addedFixedCount + merged.addedTaskCount + merged.addedPinnedCount > 0
+        ? `Đã nạp ${merged.addedFixedCount} lịch cố định, ${merged.addedTaskCount} công việc${pinMsg} từ tệp .ics.`
         : "Toàn bộ sự kiện trong tệp .ics đã có sẵn trên lịch."
     );
   });

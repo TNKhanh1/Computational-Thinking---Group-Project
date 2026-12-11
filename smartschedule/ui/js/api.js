@@ -161,10 +161,13 @@ export const api = {
   getCalibration: (workspaceId = "default") =>
     request(`/api/tasks/calibration?workspace_id=${encodeURIComponent(workspaceId)}`),
 
-  importIcs: (content) =>
+  importIcs: (content, planningWeekStart = null) =>
     request("/api/import/ics", {
       method: "POST",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(planningWeekStart ? { planning_week_start: planningWeekStart } : {}),
+      }),
     }),
 
   decomposeAttachment: (payload) =>
