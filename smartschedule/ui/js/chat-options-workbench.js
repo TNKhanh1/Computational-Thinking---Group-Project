@@ -281,9 +281,9 @@ function _buildCompactGridHtml({
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định [Mới]">
-            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📌 ${esc(ev.title)}</div>
-            ${height >= 32 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
-            ${height >= 50 ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">📌 ${esc(ev.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;opacity:.85;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+            ${height >= 54 ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
           </div>`);
       } else {
         cellItems.push(`
@@ -292,8 +292,8 @@ function _buildCompactGridHtml({
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
-            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
-            ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">🔒 ${esc(ev.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
           </div>`);
       }
     }
@@ -305,32 +305,37 @@ function _buildCompactGridHtml({
 
       if (!interactive) {
         const cls = isHi ? "prev-cell-new" : "prev-cell-existing";
-        const showPreviewNewTag = isHi && height >= 52;
+        const showPreviewNewTag = isHi && height >= 54;
         cellItems.push(`
           <div class="wb-cal-block ${cls}"
                style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}"
                title="${esc(b.title)} (${b.start_time}–${b.end_time})${isHi ? " [Mới]" : ""}">
-            <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</div>
-            ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">${esc(b.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;opacity:.85;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
             ${showPreviewNewTag ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
           </div>`);
       } else {
+        const pinBtnHtml = `<button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>`;
+        const renameBtnHtml = `<button type="button" class="wb-pin-toggle-btn" data-wb-rename-block="${esc(b.block_id)}" title="Đổi tên công việc">✏️</button>`;
+        const bodyHtml =
+          height >= 36
+            ? `<div class="wb-blk-head">
+                 <span class="wb-blk-time mono">${esc(b.start_time)}–${esc(b.end_time)}</span>
+                 <span class="wb-blk-actions">${renameBtnHtml}${pinBtnHtml}</span>
+               </div>
+               <div class="wb-blk-title">${esc(b.title)}</div>`
+            : `<div class="wb-blk-head">
+                 <span class="wb-blk-title-inline">${esc(b.title)}</span>
+                 <span class="wb-blk-actions">${pinBtnHtml}</span>
+               </div>`;
         cellItems.push(`
           <div class="wb-cal-block wb-interactive-task ${isHi ? "is-lock-highlighted" : ""}"
                draggable="true"
                data-wb-cal-block="${esc(b.block_id)}"
                data-wb-dur-min="${durMin}"
                style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}"
-               title="${esc(b.title)} (${b.start_time}–${b.end_time}) — Kéo thả để dời/trả về khay phải · Chuột phải để Bật/Tắt khóa Highlight">
-            <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;">
-              <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${isHi ? "📌 " : ""}${esc(b.title)}</span>
-              <span style="display:inline-flex;align-items:center;gap:2px;">
-                <span class="mono" style="font-size:9.5px;opacity:.8;">${durMin}p</span>
-                <button type="button" class="wb-pin-toggle-btn" data-wb-rename-block="${esc(b.block_id)}" title="Đổi tên công việc">✏️</button>
-                <button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>
-              </span>
-            </div>
-            ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.82;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
+               title="${esc(b.title)} (${b.start_time}–${b.end_time} · ${durMin}p) — Kéo thả để dời/trả về khay phải · Chuột phải để Bật/Tắt khóa Highlight">
+            ${bodyHtml}
           </div>`);
       }
     }

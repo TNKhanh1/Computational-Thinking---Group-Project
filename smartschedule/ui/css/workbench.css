@@ -989,12 +989,58 @@ body:not([data-active-view="chat"]):not([data-active-view="calendar"]) .chat-or-
   background: transparent;
   cursor: pointer;
   font-size: 11px;
-  padding: 0 3px;
+  padding: 0 2px;
+  line-height: 1;
   opacity: 0.78;
 }
 .wb-pin-toggle-btn:hover,
 .wb-pin-toggle-btn.is-pinned {
   opacity: 1;
+}
+.wb-cal-block.wb-interactive-task {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-blk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+.wb-blk-time {
+  font-size: 9.5px;
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.wb-blk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.wb-blk-title {
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 1.24;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.wb-blk-title-inline {
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
 }
 .is-dragging-wb-block {
   opacity: 0.55;
