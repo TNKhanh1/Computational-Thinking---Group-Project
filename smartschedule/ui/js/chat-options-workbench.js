@@ -277,21 +277,23 @@ function _buildCompactGridHtml({
       if (isNewFixed) {
         cellItems.push(`
           <div class="wb-cal-block prev-cell-new"
+               data-wb-fixed-day="${d}"
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định [Mới]">
-            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📌 ${esc(ev.title)}</div>
-            ${height >= 32 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
-            ${height >= 50 ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">📌 ${esc(ev.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;opacity:.85;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+            ${height >= 54 ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
           </div>`);
       } else {
         cellItems.push(`
           <div class="wb-cal-block prev-cell-fixed"
+               data-wb-fixed-day="${d}"
                data-wb-fixed-id="${esc(ev.event_id)}"
                style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}${pastDim}"
                title="${esc(ev.title)} (${ev.start_time}–${ev.end_time}) — Lịch cố định">
-            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔒 ${esc(ev.title)}</div>
-            ${height >= 32 ? `<div class="mono" style="font-size:10px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">🔒 ${esc(ev.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;">${esc(ev.start_time)}–${esc(ev.end_time)}</div>` : ""}
           </div>`);
       }
     }
@@ -303,32 +305,37 @@ function _buildCompactGridHtml({
 
       if (!interactive) {
         const cls = isHi ? "prev-cell-new" : "prev-cell-existing";
-        const showPreviewNewTag = isHi && height >= 52;
+        const showPreviewNewTag = isHi && height >= 54;
         cellItems.push(`
           <div class="wb-cal-block ${cls}"
                style="top:${top}px;height:${height}px;display:flex;flex-direction:column;${wbLaneStyle(laneId)}"
                title="${esc(b.title)} (${b.start_time}–${b.end_time})${isHi ? " [Mới]" : ""}">
-            <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.title)}</div>
-            ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.85;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
+            <div style="font-weight:600;${height >= 38 ? "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"}">${esc(b.title)}</div>
+            ${height >= 42 ? `<div class="mono" style="font-size:9.5px;opacity:.85;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
             ${showPreviewNewTag ? `<div style="margin-top:auto;padding-top:2px;display:flex;"><span class="badge badge-ok" style="font-size:9px;padding:0 5px;">Mới</span></div>` : ""}
           </div>`);
       } else {
+        const pinBtnHtml = `<button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>`;
+        const renameBtnHtml = `<button type="button" class="wb-pin-toggle-btn" data-wb-rename-block="${esc(b.block_id)}" title="Đổi tên công việc">✏️</button>`;
+        const bodyHtml =
+          height >= 36
+            ? `<div class="wb-blk-head">
+                 <span class="wb-blk-time mono">${esc(b.start_time)}–${esc(b.end_time)}</span>
+                 <span class="wb-blk-actions">${renameBtnHtml}${pinBtnHtml}</span>
+               </div>
+               <div class="wb-blk-title">${esc(b.title)}</div>`
+            : `<div class="wb-blk-head">
+                 <span class="wb-blk-title-inline">${esc(b.title)}</span>
+                 <span class="wb-blk-actions">${pinBtnHtml}</span>
+               </div>`;
         cellItems.push(`
           <div class="wb-cal-block wb-interactive-task ${isHi ? "is-lock-highlighted" : ""}"
                draggable="true"
                data-wb-cal-block="${esc(b.block_id)}"
                data-wb-dur-min="${durMin}"
                style="top:${top}px;height:${height}px;${wbLaneStyle(laneId)}"
-               title="${esc(b.title)} (${b.start_time}–${b.end_time}) — Kéo thả để dời/trả về khay phải · Chuột phải để Bật/Tắt khóa Highlight">
-            <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;">
-              <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${isHi ? "📌 " : ""}${esc(b.title)}</span>
-              <span style="display:inline-flex;align-items:center;gap:2px;">
-                <span class="mono" style="font-size:9.5px;opacity:.8;">${durMin}p</span>
-                <button type="button" class="wb-pin-toggle-btn" data-wb-rename-block="${esc(b.block_id)}" title="Đổi tên công việc">✏️</button>
-                <button type="button" class="wb-pin-toggle-btn ${isHi ? "is-pinned" : ""}" data-wb-pin-btn="${esc(b.block_id)}" title="Bật/Tắt khóa Highlight">${isHi ? "📌" : "📍"}</button>
-              </span>
-            </div>
-            ${height >= 34 ? `<div class="mono" style="font-size:10px;opacity:.82;">${esc(b.start_time)}–${esc(b.end_time)}</div>` : ""}
+               title="${esc(b.title)} (${b.start_time}–${b.end_time} · ${durMin}p) — Kéo thả để dời/trả về khay phải · Chuột phải để Bật/Tắt khóa Highlight">
+            ${bodyHtml}
           </div>`);
       }
     }
@@ -540,17 +547,30 @@ function _closeWbContextMenu() {
 function _flashCollisionElement(container, collision) {
   if (!container || !collision) return;
   let el = null;
+  const hasDay = Number.isInteger(collision.day_index);
+  const dayScope = hasDay
+    ? container.querySelector(`.wb-day-col[data-wb-day="${collision.day_index}"]`) || container
+    : container;
   if (collision.target_type === "HIGHLIGHTED_BLOCK" && collision.target_id) {
-    el = container.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`);
+    el =
+      dayScope.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`) ||
+      container.querySelector(`[data-wb-cal-block="${CSS.escape(collision.target_id)}"]`);
   } else if (
     (collision.target_type === "FIXED_EVENT" ||
       collision.target_type === "SLEEP" ||
       collision.target_type === "WAKE_BUFFER") &&
     collision.target_id
   ) {
-    el = container.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`);
+    el =
+      (hasDay
+        ? container.querySelector(
+            `[data-wb-fixed-day="${collision.day_index}"][data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`
+          )
+        : null) ||
+      dayScope.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`) ||
+      container.querySelector(`[data-wb-fixed-id="${CSS.escape(collision.target_id)}"]`);
   }
-  if (!el && Number.isInteger(collision.day_index)) {
+  if (!el && hasDay) {
     el = container.querySelector(`.wb-day-col[data-wb-day="${collision.day_index}"]`);
   }
   if (el) {
@@ -1605,16 +1625,18 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
             "warn"
           );
         } else {
-          const outOfWindowReloc = (wbState.scheduledBlocks || []).find((b) => {
-            if (!prevInWindowIds.has(b.block_id) || b.block_id === res.placed_block_id || wbState.highlightedIds.has(b.block_id)) return false;
+          const outOfWindowRelocs = (wbState.scheduledBlocks || []).filter((b) => {
+            if (!prevInWindowIds.has(b.block_id) || b.block_id === res.placed_block_id) return false;
             const dIdx = slotToDayIndex(b.start_slot);
             return dIdx < winStart || dIdx >= winStart + 7;
           });
-          if (outOfWindowReloc) {
-            const dIdx = slotToDayIndex(outOfWindowReloc.start_slot);
+          if (outOfWindowRelocs.length > 0) {
+            const firstReloc = outOfWindowRelocs[0];
+            const dIdx = slotToDayIndex(firstReloc.start_slot);
             const dt = addDays(parseWeekStartDate(wbState.commitments?.planning_week_start), dIdx);
+            const extra = outOfWindowRelocs.length > 1 ? ` (và ${outOfWindowRelocs.length - 1} ô khác)` : "";
             callbacks.onToast?.(
-              `📅 Ô "${outOfWindowReloc.title}" đã dời sang ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} ${outOfWindowReloc.start_time || ""}. Dùng nút ◀/▶ để xem.`,
+              `📅 Ô "${firstReloc.title}"${extra} đã dời sang ${WEEKDAYS_VI_SHORT[dIdx % 7]} ${fmtDDMM(dt)} ${firstReloc.start_time || ""}. Dùng nút ◀/▶ để xem.`,
               "ok"
             );
           }
@@ -1692,6 +1714,9 @@ function _wireWorkbenchEvents(root, modal, callbacks) {
       });
       wbState.scheduledBlocks = res.scheduled_blocks || wbState.scheduledBlocks;
       wbState.trayCells = res.tray_cells || wbState.trayCells;
+      wbState.selectedTrayIds = new Set(
+        [...wbState.selectedTrayIds].filter((id) => wbState.trayCells.some((c) => c.cell_id === id))
+      );
       wbState.highlightedIds = new Set(res.highlighted_ids || []);
       wbState.miniChat.push({ role: "ai", text: res.reply_vi || "Đã thực hiện." });
       wbState.busy = false;

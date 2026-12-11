@@ -1054,6 +1054,9 @@ async function handleSaveManualWorkbench({ msgId, commitments, tasks, pinnedBloc
 
   const placedBlocks = Array.isArray(blocks) ? blocks : [];
   const safeUnplaced = Array.isArray(unplacedTasks) ? unplacedTasks : [];
+  if (safeUnplaced.length > 0) {
+    state.unplacedExpanded = true;
+  }
   const totalMin = placedBlocks.reduce(
     (acc, b) => acc + Number(b.duration_min || Math.max(15, (b.end_slot - b.start_slot) * 15)),
     0
@@ -1340,7 +1343,13 @@ function _flashMainCalendarCollision(collision) {
   } else if (target_type === "WAKE_BUFFER") {
     targetEls = [...stage.querySelectorAll(`[data-cal-wake-day="${day_index}"]`)];
   } else if (target_type === "FIXED_EVENT") {
-    targetEls = [...stage.querySelectorAll(`[data-cal-fixed-id="${CSS.escape(String(target_id || ""))}"]`)];
+    const escapedFixedId = CSS.escape(String(target_id || ""));
+    const dayScopedEls = Number.isInteger(day_index)
+      ? [...stage.querySelectorAll(`[data-cal-fixed-day="${day_index}"][data-cal-fixed-id="${escapedFixedId}"]`)]
+      : [];
+    targetEls = dayScopedEls.length
+      ? dayScopedEls
+      : [...stage.querySelectorAll(`[data-cal-fixed-id="${escapedFixedId}"]`)];
   } else if (target_type === "HIGHLIGHTED_BLOCK") {
     targetEls = [...stage.querySelectorAll(`.task-block[data-block-id="${CSS.escape(String(target_id || ""))}"]`)];
   }
