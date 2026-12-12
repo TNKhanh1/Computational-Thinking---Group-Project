@@ -1,0 +1,8 @@
+/* Modular CSS Entrypoint — SmartSchedule UI */
+@import url("./shell.css");
+@import url("./dev-panel.css");
+@import url("./calendar.css");
+@import url("./chat.css");
+@import url("./onboarding.css");
+@import url("./biorhythm.css");
+@import url("./workbench.css");

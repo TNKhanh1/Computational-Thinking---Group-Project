@@ -1,13 +1,14 @@
-# ⚡ SmartSchedule — Intelligent Study Scheduling Assistant (Chat-First AI Scheduler)
+# ⚡ SmartSchedule — Personal Productivity Assistant for Automated Task & Timetable Scheduling  
 
-Course Project for **Computational Thinking (CS252)** — Class 25A01 - APCS, Faculty of Information Technology, VNUHCM - University of Science (FIT-HCMUS).
+Course Project for **Computational Thinking (CS252)** — Class 25A01 - APCS, Faculty of Information Technology, VNUHCM - University of Science (FIT-HCMUS).  
+**GitHub Repository:** [https://github.com/TNKhanh1/Computational-Thinking---Group-Project](https://github.com/TNKhanh1/Computational-Thinking---Group-Project)
 
 ---
 
 ## 1. Team & Member Information
 
 - **Team Name:** Group 03 (*The Seven Dwarfs*)
-- **Project Title:** **SmartSchedule** — A Personalized Study Scheduling System Combining Ergonomic Constraints and a Conversational AI Interface
+- **Project Title:** **SmartSchedule** — Personal Productivity Assistant for Automated Task & Timetable Scheduling
 
 | Role | Full Name | Student ID | Email |
 | :--- | :--- | :---: | :--- |
@@ -25,10 +26,12 @@ Course Project for **Computational Thinking (CS252)** — Class 25A01 - APCS, Fa
 
 **SmartSchedule** is an intelligent study scheduling web application designed for university students to overcome time underestimation (*Planning Fallacy*), last-minute deadline cramming, and schedule collisions with sleep or fixed classes:
 
-- **Natural Chat-First Interface:** Students interact using everyday natural language in the **Scheduling Assistant** view or the **Live Calendar Copilot** panel next to the **Weekly Schedule** (two independent chat histories), instead of filling out complex technical forms.
-- **15-Minute Time Grid & 6 Ergonomic Solvers:** Discretizes the planning horizon into `672` slots (7 days) or `1344` slots (14 days) backed by 6 scheduling algorithms (`SCORED_GREEDY`, `HYBRID_ALNS`, `BACKTRACK`, `EDF`, `LST`, `WSPT`). The engine enforces hard locks on biological sleep ($\ge 6\text{h}$/night) and fixed commitments, inserts mandatory $15\text{-minute}$ recovery breaks after deep study blocks, and caps daily heavy workload.
-- **Biorhythm Personalization & Automatic Time Buffering:** A concise lifestyle assessment quiz and interactive 24-hour energy wave chart align demanding tasks with peak alertness windows while automatically adding *Planning Fallacy* time buffers tailored to individual estimation habits.
-- **Multi-Option Proposals, Manual Workbench & Document Decomposition:** Generates 1–3 visual schedule options with 1-click `Undo`, provides an interactive drag-and-drop **Manual Workbench**, supports `.ics` timetable imports, and automatically decomposes `.pdf`, `.md`, and `.txt` assignment handouts into actionable subtask checklists.
+- **Natural Chat-First Interface & Guardrails:** Students interact using everyday natural language in the **Scheduling Assistant** view or the **Live Calendar Copilot** panel next to the **Weekly Schedule** (two independent chat histories), protected by Scope Guard, past-time checks, fixed-event/meal collision detection, and minimum $\ge 6\text{h}$ sleep enforcement.
+- **15-Minute Time Grid & 6 Ergonomic Solvers:** Discretizes the planning horizon into `672` slots (7 days) or `1344` slots (14 days) backed by 6 scheduling algorithms (`SCORED_GREEDY`, `HYBRID_ALNS`, `BACKTRACK`, `EDF`, `LST`, `WSPT`), supporting multi-view browsing (`1 / 3 / 5 / 7` days, overnight sleep toggle, Botanical/Light/Dark themes).
+- **Biorhythm Personalization, Weekly Review & Cross-Week Calibration:** A 6-question lifestyle quiz and interactive 24-hour energy wave chart align demanding tasks with peak alertness windows, automatically adjust *Planning Fallacy* buffers, and refine category buffers week-over-week via **Weekly Review** and **Actual-Time Check-in** completion logs.
+- **Multi-Option Proposals, Manual Workbench & 10-Step Undo:** Generates 1–3 visual schedule options, provides a `2/3–1/3` **Manual Workbench** (15-min drag-and-drop, split/merge tray cells, direct Mini-Chat cell tools, Highlight position locks, soft-relocation rescue), and supports 10-step `Undo` (`Ctrl+Z` / Topbar / Toast).
+- **Disruption Local Repair, Overload Triage & Daily Tracking:** Handles sudden schedule disruptions with high-stability local repair, resolves capacity crunches via interactive **Overload Triage (`O1–O4`)**, and tracks daily progress with daily actual-minute check-ins, `+30m` overrun extension, and a collapsible past-task confirmation drawer.
+- **Handout Decomposition, `.ics` Sync & Rich Human-Language Exports:** Decomposes `.pdf`, `.md`, and `.txt` assignment handouts into dependency-checked subtask checklists (`Cycle Guard`), imports university `.ics` feeds cleanly, and exports schedules to **styled Excel (`.xlsx`)**, **Weekly Timetable PDF**, **24h Biorhythm Simulation PDF**, **RFC 5545 `.ics`**, `.csv`, and `.json`.
 
 ---
 
@@ -73,6 +76,9 @@ The application supports **Google Gemini** (get a free API key at https://aistud
      GEMINI_API_KEY=AIzaSy...
      ```
      *(Or set `DEEPSEEK_API_KEY=sk-...` and `LLM_PROVIDER=deepseek` if using DeepSeek).*
+
+- **Offline Mode (No API Key Required):**
+  If both `GEMINI_API_KEY` and `DEEPSEEK_API_KEY` are left blank (default `LLM_PROVIDER=auto`), or if an external API is unavailable/over quota, SmartSchedule automatically falls back to its **deterministic Offline NLP parser**. All scheduling algorithms, constraints, Manual Workbench, `.ics` import/export, Excel/PDF exports, and core Vietnamese chat commands continue working normally without an API key.
 
 ---
 

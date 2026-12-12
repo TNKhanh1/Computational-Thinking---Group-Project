@@ -8,5 +8,6 @@ google-genai>=0.1.0
 python-dotenv>=1.0.0
 PyYAML>=6.0
 pypdf>=4.0.0
+pymupdf>=1.24.0
 # Optional heavy NLLB-200 neural translation dependencies were moved to requirements-nllb.txt
 
