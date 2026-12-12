@@ -1099,7 +1099,13 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
     if dl_date_str:
         try:
             ws_dt = parse_iso_datetime(str(comm_dict.get("planning_week_start")))
+            now_dt = parse_iso_datetime(str(comm_dict.get("now")))
             dl_dt = parse_iso_datetime(f"{dl_date_str}T{dl_time_str}:00+07:00")
+            if dl_dt <= now_dt:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"⏰ Hạn chót ({dl_time_str} {dl_dt.strftime('%d/%m/%Y')}) đã qua thời gian hiện tại rồi. Vui lòng đổi hạn chót sang tương lai!",
+                )
             day_offset = (dl_dt.date() - ws_dt.date()).days
             if 0 <= day_offset < 7:
                 dl_day_label = WEEKDAYS[day_offset]
@@ -1107,6 +1113,8 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
                 dl_day_label = f"Next {WEEKDAYS[day_offset - 7]}"
                 comm_dict["horizon_days"] = 14
             due_iso = f"{dl_date_str}T{dl_time_str}:00+07:00"
+        except HTTPException:
+            raise
         except Exception:
             due_iso = None
 
@@ -1210,9 +1218,18 @@ def api_attachments_commit_subtasks(request: Request, payload: Dict[str, Any] = 
         )
         save_workspace_state(next_state, workspace_id=ws_id)
 
+    unplaced_ids = {
+        str(u.get("task_id") if isinstance(u, dict) else getattr(u, "task_id", "") or "")
+        for u in (sched_dict.get("unplaced_tasks") or [])
+    }
+    unplaced_created = sum(1 for tid in created_ids if tid in unplaced_ids)
+    placed_created = len(created_ids) - unplaced_created
+
     return {
         "ok": True,
         "added_count": len(created_ids),
+        "placed_count": placed_created,
+        "unplaced_created_count": unplaced_created,
         "created_task_ids": created_ids,
         "updated_commitments": prof_dump,
         "updated_tasks": tasks_list,

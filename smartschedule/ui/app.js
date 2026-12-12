@@ -3631,11 +3631,17 @@ async function handleCommitAttachmentSubtasks({
     if (Array.isArray(res.updated_tasks)) state.tasks = res.updated_tasks;
     if (Array.isArray(res.updated_pinned_blocks)) state.pinnedBlocks = res.updated_pinned_blocks;
 
+    const totalAdded = Number(res.added_count || subtasks.length);
+    const unplacedCreated = Number(res.unplaced_created_count || 0);
+    const placedCreated = res.placed_count !== undefined ? Number(res.placed_count) : (totalAdded - unplacedCreated);
+
     if (msgId) {
       const targetMsg = findChatMessageById(msgId);
       if (targetMsg?.attachmentPlan) {
         targetMsg.attachmentPlan.committed = true;
-        targetMsg.attachmentPlan.committedCount = res.added_count || subtasks.length;
+        targetMsg.attachmentPlan.committedCount = totalAdded;
+        targetMsg.attachmentPlan.placedCount = placedCreated;
+        targetMsg.attachmentPlan.unplacedCount = unplacedCreated;
       }
     }
 
@@ -3652,7 +3658,9 @@ async function handleCommitAttachmentSubtasks({
       state.lastScheduleDiff = {
         ...diff,
         finalizedAt: Date.now(),
-        finalizedMessage: `✅ Đã tách và xếp ${res.added_count || subtasks.length} bước từ tệp vào lịch!`,
+        finalizedMessage: unplacedCreated > 0
+          ? `⚠️ Đã xếp ${placedCreated}/${totalAdded} bước từ tệp (${unplacedCreated} bước vượt quỹ giờ trống).`
+          : `✅ Đã tách và xếp ${totalAdded} bước từ tệp vào lịch!`,
       };
       ensureCalendarShowsBlocks(nextBlocks.filter((b) => diff.added.includes(b.block_id)));
     }
@@ -3662,9 +3670,17 @@ async function handleCommitAttachmentSubtasks({
     }
     await persistWorkspace(true);
     renderAll();
-    showToast(`✨ Đã xếp ${res.added_count || subtasks.length} bước từ tài liệu vào lịch!`, "ok", {
-      onUndo: handleUndo,
-    });
+    if (unplacedCreated > 0) {
+      showToast(
+        `⚠️ Đã xếp ${placedCreated}/${totalAdded} bước; còn ${unplacedCreated} bước không đủ chỗ trước hạn chót (xem Lịch Tuần / Chưa xếp được).`,
+        "warn",
+        { onUndo: handleUndo }
+      );
+    } else {
+      showToast(`✨ Đã xếp ${totalAdded} bước từ tài liệu vào lịch!`, "ok", {
+        onUndo: handleUndo,
+      });
+    }
   } catch (err) {
     showToast(`Lỗi xếp các bước từ tệp: ${err.message}`, "danger");
   }

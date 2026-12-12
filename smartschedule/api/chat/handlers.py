@@ -1511,6 +1511,29 @@ def _process_chat_turn_impl(
                         api_key_override=str(payload.get("gemini_api_key") or "").strip() or None,
                     )
                 if plan.get("ok") and plan.get("subtasks"):
+                    now_dt_att = _resolve_profile_now_dt(profile)
+                    dl_d_str = str(plan.get("detected_deadline_date") or "").strip()
+                    dl_t_str = str(plan.get("detected_deadline_time") or "23:59").strip() or "23:59"
+                    warn_lines: List[str] = []
+                    if dl_d_str and now_dt_att is not None:
+                        try:
+                            dl_dt_att = parse_iso_datetime(f"{dl_d_str}T{dl_t_str}:00+07:00")
+                            dl_dmy = dl_dt_att.strftime("%d/%m/%Y")
+                            if dl_dt_att <= now_dt_att:
+                                msg_past = f"⚠️ Hạn nộp trong tài liệu ({dl_t_str} {dl_dmy}) đã qua thời gian hiện tại — hãy đổi hạn chót sang tương lai trước khi xếp lịch!"
+                                plan["deadline_is_past"] = True
+                                plan["deadline_warning_vi"] = msg_past
+                                warn_lines.append(msg_past)
+                            else:
+                                rem_min = (dl_dt_att - now_dt_att).total_seconds() / 60.0
+                                tot_min = float(plan.get("suggested_total_min") or 0)
+                                if tot_min > rem_min:
+                                    msg_cap = f"⚠️ Tổng thời lượng (~{int(tot_min)} phút) vượt quá quỹ giờ còn lại trước hạn ({dl_t_str} {dl_dmy}) — hệ thống sẽ chỉ xếp phần đủ chỗ và cảnh báo phần dư."
+                                    plan["capacity_warning_vi"] = msg_cap
+                                    warn_lines.append(msg_cap)
+                        except Exception:
+                            pass
+
                     steps_vi = "\n".join(
                         f"{i + 1}. **{st['title']}** — `{st['estimated_min']}p`"
                         + (" _(làm sau bước trước)_" if st.get("depends_on_prev") else "")
@@ -1518,6 +1541,7 @@ def _process_chat_turn_impl(
                     )
                     n_files = len(plan.get("filenames") or [plan.get("filename")])
                     head_desc = f"**{n_files} tệp đính kèm**" if n_files > 1 else f"**{plan['filename']}**"
+                    warn_block = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
                     return {
                         "status": "INFO_ONLY",
                         "intent": "DECOMPOSE_ATTACHMENT",
@@ -1525,7 +1549,8 @@ def _process_chat_turn_impl(
                         "finalized_message_vi": "",
                         "reply_vi": (
                             f"📑 Đã đọc {head_desc} và tách thành **{len(plan['subtasks'])} bước** "
-                            f"(tổng ~**{plan['suggested_total_min']} phút**):\n{steps_vi}\n\n"
+                            f"(tổng ~**{plan['suggested_total_min']} phút**):\n{steps_vi}"
+                            f"{warn_block}\n\n"
                             "Bạn có thể bỏ tick các bước đã làm xong hoặc sửa số phút ngay bên dưới trước khi bấm xếp lịch!"
                         ),
                         "attachment_plan": plan,

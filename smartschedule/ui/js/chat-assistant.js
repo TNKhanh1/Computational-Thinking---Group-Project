@@ -271,12 +271,20 @@ function _renderMessageBubble(msg) {
     const plan = msg.attachmentPlan;
     const planFiles = Array.isArray(plan.filenames) && plan.filenames.length ? plan.filenames : [plan.filename];
     if (plan.committed) {
+      const totalC = plan.committedCount || plan.subtasks.length;
+      const unplacedC = Number(plan.unplacedCount || 0);
+      const placedC = plan.placedCount !== undefined ? Number(plan.placedCount) : totalC;
+      const isPartialOrZero = unplacedC > 0;
       metaParts.push(
-        `<div class="chat-meta-card" style="background:var(--p-ok-bg);border-color:rgba(46,111,64,.35);">
+        `<div class="chat-meta-card${isPartialOrZero ? " is-warn" : ""}" style="${isPartialOrZero ? "" : "background:var(--p-ok-bg);border-color:rgba(46,111,64,.35);"}">
            <div class="att-file-tray" style="margin-bottom:6px;">
              ${planFiles.map((fn) => renderAttachmentBoxHtml({ filename: fn }, { compact: true })).join("")}
            </div>
-           <div>✅ Đã xếp <strong>${plan.committedCount || plan.subtasks.length} bước</strong> từ ${planFiles.length > 1 ? `${planFiles.length} tệp` : `tệp <strong>${esc(plan.filename)}</strong>`} vào lịch trình!</div>
+           <div>${
+             isPartialOrZero
+               ? `⚠️ Đã xếp <strong>${placedC}/${totalC} bước</strong> từ ${planFiles.length > 1 ? `${planFiles.length} tệp` : `tệp <strong>${esc(plan.filename)}</strong>`} (${unplacedC} bước không đủ giờ trống trước hạn — xem mục <strong>Chưa xếp được</strong> / Đề xuất gia hạn).`
+               : `✅ Đã xếp <strong>${totalC} bước</strong> từ ${planFiles.length > 1 ? `${planFiles.length} tệp` : `tệp <strong>${esc(plan.filename)}</strong>`} vào lịch trình!`
+           }</div>
          </div>`
       );
     } else {
@@ -295,6 +303,7 @@ function _renderMessageBubble(msg) {
         </div>`
         )
         .join("");
+      const docWarnMsg = plan.deadline_warning_vi || plan.capacity_warning_vi || "";
       metaParts.push(`
         <div class="doc-plan-card" data-doc-plan-wrap="${esc(msg.id)}">
           <div class="doc-plan-head">
@@ -303,6 +312,7 @@ function _renderMessageBubble(msg) {
           </div>
           <div class="att-file-tray">${planFiles.map((fn) => renderAttachmentBoxHtml({ filename: fn }, { compact: true })).join("")}</div>
           <div class="doc-plan-list">${stepRows}</div>
+          ${docWarnMsg ? `<div class="chat-meta-card is-warn" style="margin:6px 0 2px;">${esc(docWarnMsg)}</div>` : ""}
           <div class="doc-plan-footer">
             <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;">
               <span>Hạn chót:</span>
