@@ -148,6 +148,12 @@ _SEQUENTIAL_STAGE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DOC_SEQUENTIAL_HEADER_RE = re.compile(
+    r"\b(?:theo\s+thu\s+tu|theo\s+trinh\s+tu|dung\s+thu\s+tu|tuan\s+tu|"
+    r"in\s+order|sequentially|step[\s\-]+by[\s\-]+step)\b",
+    re.IGNORECASE,
+)
+
 _VERIFICATION_AFTER_BUILD_RE = re.compile(
     r"\b(?:test|testing|unit\s*test|benchmark|evaluate|evaluation|final\s+report|"
     r"integration|verify|verification|kiểm\s*thử|kiem\s*thu|đánh\s*giá|báo\s*cáo\s*tổng\s*kết)\b",
@@ -708,6 +714,9 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
 
     sections = _segment_milestones(extracted_text, safe_name)
     is_exam_paper = _is_exam_or_quiz_paper(safe_name, extracted_text, sections)
+    has_doc_seq_cue = (not is_exam_paper) and bool(
+        _DOC_SEQUENTIAL_HEADER_RE.search(_strip_accents(extracted_text))
+    )
     exam_header_min = _extract_exam_header_duration_min(extracted_text) if is_exam_paper else None
     milestones: List[Dict[str, Any]] = []
     has_explicit_ms_durations = False
@@ -731,7 +740,7 @@ def parse_document_constraint_digest(filename: str, raw_bytes_or_text: bytes | s
             is_post_build_verify = (prev_load == 3 or has_prior_deep) and bool(
                 _VERIFICATION_AFTER_BUILD_RE.search(title + " " + body)
             )
-            depends_on_prev = bool(has_explicit_dep or is_seq_stage or is_post_build_verify)
+            depends_on_prev = bool(has_explicit_dep or is_seq_stage or is_post_build_verify or has_doc_seq_cue)
 
         milestones.append(
             {
@@ -1035,7 +1044,7 @@ def _try_gemini_doc_decomposition(
         "1. Bỏ qua mục đã hoàn thành hoặc nội quy/tài liệu tham khảo.\n"
         "2. estimated_min là bội số của 15 trong khoảng 15..240.\n"
         "3. cognitive_load: 1=nhẹ (cài đặt/đọc lướt), 2=vừa (báo cáo/kiểm thử), 3=tập trung sâu (lập trình/chứng minh).\n"
-        "4. depends_on_prev=true nếu bước này cần làm sau bước ngay trước đó."
+        "4. depends_on_prev=true nếu bước này cần làm sau bước ngay trước đó; nếu tài liệu ghi thực hiện theo thứ tự / tuần tự / trình tự thì đặt depends_on_prev=true cho mọi bước từ bước 2 trở đi."
     )
 
     try:
@@ -1154,6 +1163,10 @@ def decompose_attachment_to_tasks(
     digest["page_count"] = meta["page_count"]
     dl_date, dl_time = extract_document_deadline_hint(extracted_text)
     doc_title = _derive_doc_title(safe_name, extracted_text)
+    is_exam_doc = _is_exam_or_quiz_paper(safe_name, extracted_text, _segment_milestones(extracted_text, safe_name))
+    enforce_seq_order = (not is_exam_doc) and bool(
+        _DOC_SEQUENTIAL_HEADER_RE.search(_strip_accents(extracted_text))
+    )
 
     has_key = False
     if allow_llm:
@@ -1205,7 +1218,7 @@ def decompose_attachment_to_tasks(
                     "title": str(item.get("title") or f"Bước {idx + 1}").strip()[:110],
                     "estimated_min": est,
                     "cognitive_load": load,
-                    "depends_on_prev": bool(item.get("depends_on_prev")) if idx > 0 else False,
+                    "depends_on_prev": (bool(item.get("depends_on_prev")) or enforce_seq_order) if idx > 0 else False,
                     "weight_pct": None,
                     "category": str(item.get("category") or "ASSIGNMENT"),
                     "checked": True,
@@ -1221,7 +1234,7 @@ def decompose_attachment_to_tasks(
                     "title": str(ms.get("title") or f"Bước {idx + 1}").strip()[:110],
                     "estimated_min": est,
                     "cognitive_load": load,
-                    "depends_on_prev": bool(ms.get("depends_on_prev")) if idx > 0 else False,
+                    "depends_on_prev": (bool(ms.get("depends_on_prev")) or enforce_seq_order) if idx > 0 else False,
                     "weight_pct": ms.get("weight_pct"),
                     "category": "CODING" if load == 3 else "ASSIGNMENT",
                     "checked": True,
